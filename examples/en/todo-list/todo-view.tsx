@@ -14,7 +14,7 @@ function TodoInput({ app }: { readonly app: TodoApp }) {
   if (input === undefined) return null;
   return (
     <form onSubmit={(event) => { event.preventDefault(); app.submit(); }}>
-      <input aria-label="Task" value={input.draft} onChange={(event) => app.setDraft(event.target.value)} />
+      <input aria-label="Task" placeholder="What needs doing?" value={input.draft} onChange={(event) => app.setDraft(event.target.value)} />
       <button type="submit" disabled={!input.canSubmit}>Add</button>
     </form>
   );

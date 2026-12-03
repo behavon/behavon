@@ -29,13 +29,13 @@ function TaskList({ board }: { readonly board: Board }) {
   return (
     <section aria-label="할 일">
       <form onSubmit={(event) => { event.preventDefault(); board.add(title); setTitle(""); }}>
-        <input aria-label="새 할 일" value={title} onChange={(event) => setTitle(event.target.value)} />
+        <input aria-label="새 할 일" placeholder="새 할 일" value={title} onChange={(event) => setTitle(event.target.value)} />
         <button type="submit" disabled={title.trim() === "" || view.loading}>
           {view.assignee === undefined ? "추가" : `${view.assignee.name}에게 추가`}
         </button>
       </form>
-      <button type="button" disabled={view.loading} onClick={() => board.load()}>불러오기</button>
-      {view.loading && <p role="status">저장 중…</p>}
+      <button type="button" disabled={view.loading} onClick={() => board.load()}>서버에서 다시 불러오기</button>
+      {view.loading && <p role="status">서버와 통신 중…</p>}
       {view.error !== undefined && <p role="alert">{view.error}</p>}
       <ul>
         {view.tasks.map((task) => (

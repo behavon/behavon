@@ -9,12 +9,24 @@
       header { display: flex; gap: 12px; align-items: center; border-bottom: 1px solid #ccc; padding-bottom: 12px; margin-bottom: 16px; }
       table { border-collapse: collapse; }
       td, th { border: 1px solid #ddd; padding: 4px 8px; }
+      [data-guide] { background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; padding: 4px 16px 12px; margin-bottom: 16px; }
+      [data-guide] h2 { font-size: 1rem; margin: 12px 0 4px; }
+      [data-guide] ol { margin: 0; padding-left: 20px; }
+      [data-guide] li { margin: 4px 0; }
+      [data-guide] details { margin-top: 12px; }
+      [data-guide] pre { background: #fff; border: 1px solid #d0d7de; border-radius: 4px; padding: 8px; overflow-x: auto; }
+      pre, code { font-family: ui-monospace, Consolas, monospace; font-size: 0.9rem; }
+      [data-case] h3 { font-size: 1rem; margin: 16px 0 4px; }
+      [data-case] label { margin-right: 8px; }
+      [data-case] code { overflow-wrap: anywhere; }
+      button[aria-pressed="true"] { background: #0969da; border-color: #0969da; color: #fff; }
     </style>
   </head>
   <body>
     <header>
       <strong>Behavon 예제</strong>
       <label>사례 <select id="case"></select></label>
+      <button id="restart" type="button">처음부터 다시</button>
     </header>
     <div id="app"></div>
     <script type="module" src="./main.tsx"></script>

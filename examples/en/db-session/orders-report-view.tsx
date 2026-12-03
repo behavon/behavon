@@ -22,12 +22,17 @@ export function OrdersReportView({ report }: { readonly report: TypedModelRef<Or
   const [minTotal, setMinTotal] = useState("10000");
   if (view === undefined) return null;
   const open = view.connection === "open";
+  // An empty or non-numeric minimum is not sent to the query.
+  const valid = minTotal.trim() !== "" && Number.isFinite(Number(minTotal));
   return (
     <section>
       <p aria-label="Connection">{connectionText[view.connection]}</p>
       <form onSubmit={(event) => { event.preventDefault(); report.run(Number(minTotal)); }}>
-        <input aria-label="Minimum total" inputMode="numeric" value={minTotal} onChange={(event) => setMinTotal(event.target.value)} />
-        <button type="submit" disabled={!open || view.status === "running"}>Run query</button>
+        <label>
+          Minimum total{" "}
+          <input aria-label="Minimum total" inputMode="numeric" value={minTotal} onChange={(event) => setMinTotal(event.target.value)} />
+        </label>
+        <button type="submit" disabled={!open || !valid || view.status === "running"}>Run query</button>
       </form>
       <button type="button" disabled={view.status !== "running"} onClick={() => report.cancel()}>Cancel</button>
       {view.connection === "closed"
@@ -36,6 +41,7 @@ export function OrdersReportView({ report }: { readonly report: TypedModelRef<Or
       <p role="status">{statusText[view.status]}</p>
       {view.error !== undefined && <p role="alert">{view.error}</p>}
       <table>
+        <thead><tr><th>Customer</th><th>Total</th></tr></thead>
         <tbody>
           {view.rows.map((row) => (
             <tr key={String(row.id)}>

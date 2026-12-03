@@ -8,6 +8,7 @@ export const behavonPublicHookNames = Object.freeze([
   "useEffect",
   "useFuture",
   "useResource",
+  "useMachine",
   "useSyncExternalStore",
   "useSignal",
   "useSlot",
@@ -19,7 +20,12 @@ export const behavonPublicHookNames = Object.freeze([
 ]);
 
 const publicHooks = new Set(behavonPublicHookNames);
-const valueHooks = new Set(["useState", "useLabelState", "useReducer", "useMutable", "useMemo", "useCallback", "useModel", "usePort", "useFuture", "useResource"]);
+const valueHooks = new Set(["useState", "useLabelState", "useReducer", "useMutable", "useMemo", "useCallback", "useModel", "usePort", "useFuture", "useResource", "useMachine"]);
+// Definitions that must be created by a direct module-scope call, with the messages each one reports.
+const staticDefinitionApis = new Map([
+  ["createResource", { dynamic: "dynamicResourceDefinition", indirect: "indirectResourceDefinition" }],
+  ["createMachine", { dynamic: "dynamicMachineDefinition", indirect: "indirectMachineDefinition" }],
+]);
 const customHookName = /^use[A-Z0-9]/;
 const modelName = /^[A-Z]/;
 const functionTypes = new Set([
@@ -688,6 +694,8 @@ const staticModelDefinitionRule = {
       reservedPortMemberName: "Behavon.createPort declarations cannot use an empty top-level member name or the reserved '__proto__' name.",
       indirectPortDefinition: "Use a canonical Behavon.createPort<Port>(...) or named createPort<Port>(...) direct call; do not extract, wrap, re-export, or dynamically load createPort.",
       indirectResourceDefinition: "Use a canonical Behavon.createResource(...) or named createResource(...) direct call; do not extract, wrap, re-export, or dynamically load createResource.",
+      dynamicMachineDefinition: "Declare Behavon.createMachine(...) at module scope so its definition identity stays static.",
+      indirectMachineDefinition: "Use a canonical Behavon.createMachine(...) or named createMachine(...) direct call; do not extract, wrap, re-export, or dynamically load createMachine.",
       nonPreservingModelType: "Use an explicit Model<Input, Output, Port> annotation on the provider variable or contextual container member; satisfies checks assignability but does not carry the Model Port into createModel inference.",
     },
   },
@@ -904,15 +912,18 @@ const staticModelDefinitionRule = {
       const current = innerExpression(node);
       if (current.type === "MemberExpression") {
         const object = innerExpression(current.object);
+        const member = staticallyKnownMemberName(sourceCode, current);
         return object.type === "Identifier" &&
           isBehavonFacadeBinding(importedBinding(sourceCode, object)) &&
-          staticallyKnownMemberName(sourceCode, current) === "createResource"
-          ? { indirect: false }
+          staticDefinitionApis.has(member)
+          ? { indirect: false, api: member }
           : undefined;
       }
       if (current.type !== "Identifier") return undefined;
       const binding = importedBinding(sourceCode, current);
-      if (binding?.kind === "named" && binding.imported === "createResource") return { indirect: false };
+      if (binding?.kind === "named" && staticDefinitionApis.has(binding.imported)) {
+        return { indirect: false, api: binding.imported };
+      }
       const variable = resolvedVariable(sourceCode, current);
       if (variable === undefined || resolving.has(variable)) return undefined;
       const declaration = variableDeclarator(variable);
@@ -920,28 +931,32 @@ const staticModelDefinitionRule = {
       resolving.add(variable);
       const factory = createResourceFactory(declaration.init, resolving);
       resolving.delete(variable);
-      return factory === undefined ? undefined : { indirect: true };
+      return factory === undefined ? undefined : { indirect: true, api: factory.api };
     }
 
+    // The three helpers below return the definition API name (createResource or createMachine), or undefined.
     function behavonCreateResourceMember(node) {
-      if (node.type !== "MemberExpression") return false;
+      if (node.type !== "MemberExpression") return undefined;
       const object = innerExpression(node.object);
+      const member = staticallyKnownMemberName(sourceCode, node);
       return object.type === "Identifier" &&
         isBehavonFacadeBinding(importedBinding(sourceCode, object)) &&
-        staticallyKnownMemberName(sourceCode, node) === "createResource";
+        staticDefinitionApis.has(member)
+        ? member
+        : undefined;
     }
 
     function namedCreateResourceReference(node) {
-      if (node.type !== "Identifier") return false;
+      if (node.type !== "Identifier") return undefined;
       const binding = importedBinding(sourceCode, node);
-      return binding?.kind === "named" && binding.imported === "createResource";
+      return binding?.kind === "named" && staticDefinitionApis.has(binding.imported) ? binding.imported : undefined;
     }
 
     function directCreateResourceCallee(node) {
       const parent = node.parent;
       if (parent?.type !== "CallExpression" || parent.callee !== node || parent.optional) return false;
-      if (node.type === "Identifier") return namedCreateResourceReference(node);
-      return behavonCreateResourceMember(node) && !node.computed && !node.optional;
+      if (node.type === "Identifier") return namedCreateResourceReference(node) !== undefined;
+      return behavonCreateResourceMember(node) !== undefined && !node.computed && !node.optional;
     }
 
     function destructuredCreateResourceProperties(node) {
@@ -953,8 +968,13 @@ const staticModelDefinitionRule = {
         const name = !property.computed && property.key.type === "Identifier"
           ? property.key.name
           : staticallyKnownString(sourceCode, property.key);
-        return name === "createResource";
-      });
+        return staticDefinitionApis.has(name);
+      }).map((property) => ({
+        property,
+        api: !property.computed && property.key.type === "Identifier"
+          ? property.key.name
+          : staticallyKnownString(sourceCode, property.key),
+      }));
     }
 
     function directCreatePortCallee(node) {
@@ -1738,26 +1758,30 @@ const staticModelDefinitionRule = {
         return;
       },
       "Identifier:exit"(node) {
-        if (!namedCreateResourceReference(node)) return;
+        const definitionApi = namedCreateResourceReference(node);
+        if (definitionApi === undefined) return;
         const variable = resolvedVariable(sourceCode, node);
         const reference = variable?.references.find((candidate) => candidate.identifier === node);
         if (reference === undefined || !reference.isRead()) return;
-        if (!directCreateResourceCallee(node)) context.report({ node, messageId: "indirectResourceDefinition" });
+        if (!directCreateResourceCallee(node)) {
+          context.report({ node, messageId: staticDefinitionApis.get(definitionApi).indirect });
+        }
       },
       MemberExpression(node) {
         if (behavonCreatePortMember(node) && !directCreatePortCallee(node)) {
           context.report({ node, messageId: "indirectPortDefinition" });
         }
-        if (behavonCreateResourceMember(node) && !directCreateResourceCallee(node)) {
-          context.report({ node, messageId: "indirectResourceDefinition" });
+        const definitionApi = behavonCreateResourceMember(node);
+        if (definitionApi !== undefined && !directCreateResourceCallee(node)) {
+          context.report({ node, messageId: staticDefinitionApis.get(definitionApi).indirect });
         }
       },
       VariableDeclarator(node) {
         for (const property of destructuredCreatePortProperties(node)) {
           context.report({ node: property, messageId: "indirectPortDefinition" });
         }
-        for (const property of destructuredCreateResourceProperties(node)) {
-          context.report({ node: property, messageId: "indirectResourceDefinition" });
+        for (const { property, api } of destructuredCreateResourceProperties(node)) {
+          context.report({ node: property, messageId: staticDefinitionApis.get(api).indirect });
         }
       },
       TSSatisfiesExpression(node) {
@@ -1793,7 +1817,7 @@ const staticModelDefinitionRule = {
         const resourceInvocation = createResourceFactory(node.callee);
         if (resourceInvocation !== undefined) {
           if (containingFunction(node) !== undefined) {
-            context.report({ node, messageId: "dynamicResourceDefinition" });
+            context.report({ node, messageId: staticDefinitionApis.get(resourceInvocation.api).dynamic });
           }
           return;
         }
@@ -1832,7 +1856,7 @@ const evaluationPurityRule = {
       nonLocalMutation: "Do not mutate a non-local value during Model or custom Hook evaluation.",
       immutableValue: "Do not mutate Model input, props, state, or a value returned by a Hook.",
       impureCall: "Do not call {{name}} during Model or custom Hook evaluation.",
-      evaluationOperation: "Invoke Resource/Future operations, snapshot publication, and Signal/Slot dispatch from an Effect or managed callback after evaluation; invoke transaction lifecycle operations from a managed callback.",
+      evaluationOperation: "Invoke Resource/Future/Machine operations, snapshot publication, and Signal/Slot dispatch from an Effect or managed callback after evaluation; invoke transaction lifecycle operations from a managed callback.",
       asyncTransactionRun: "Behavon.transaction.run requires a synchronous body; do not pass an async function.",
     },
   },
@@ -2452,6 +2476,8 @@ const evaluationPurityRule = {
         if (hook === "useSnapshot" && path.length === 1 && path[0] === "1") return true;
         if (hook === "useFuture" && path.length >= 1 && (path[0] === "start" || path[0] === "abort")) return true;
         if (hook === "useResource" && path.length >= 2 && path[0] === "1") return true;
+        // Every controller member, get included, reads or changes the live machine state.
+        if (hook === "useMachine" && path.length >= 2 && path[0] === "1") return true;
         return undefined;
       }
 
@@ -2890,7 +2916,13 @@ const evaluationPurityRule = {
           }
         }
         if (evaluationOwner(node) !== undefined) {
-          if (invocationMethod !== "bind" && operationExpression(invocationTarget, node)) {
+          // `x.apply(...)` is read as Function.prototype.apply on x first; a controller member that is itself
+          // named apply or call (such as a machine controller's apply) is checked as the operation it is.
+          if (
+            invocationMethod !== "bind" &&
+            (operationExpression(invocationTarget, node) ||
+              (invocationTarget !== callee && operationExpression(callee, node)))
+          ) {
             context.report({ node, messageId: "evaluationOperation" });
           }
           const impureName = impureFunctionExpression(invocationTarget, node);
@@ -3021,7 +3053,7 @@ function directStableBehavonHookValue(sourceCode, variable) {
   if (hook === "useFuture") {
     return declaration.id.type === "Identifier" && variable.identifiers.includes(declaration.id);
   }
-  if (hook !== "useState" && hook !== "useLabelState" && hook !== "useReducer" && hook !== "useModel" && hook !== "useSnapshot" && hook !== "useResource") return false;
+  if (hook !== "useState" && hook !== "useLabelState" && hook !== "useReducer" && hook !== "useModel" && hook !== "useSnapshot" && hook !== "useResource" && hook !== "useMachine") return false;
   if (declaration.id.type !== "ArrayPattern") return false;
   const stableElement = declaration.id.elements[1];
   return stableElement?.type === "Identifier" && variable.identifiers.includes(stableElement);

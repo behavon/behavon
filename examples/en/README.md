@@ -30,6 +30,17 @@ npm test
 | [bank-transfer](./bank-transfer/) | A transaction across several Models, rolling back on failure |
 | [api-server](./api-server/) | Receiving HTTP requests as Signals and handling them with services and stores, shutdown order |
 | [market-simulation](./market-simulation/) | A large Model graph, deterministic reproduction, transactions |
+| [traffic-light](./traffic-light/) | A finite state machine with `useMachine`, one rule for several states |
+| [turnstile](./turnstile/) | Putting inputs into the state for rules to consume |
+| [vending-machine](./vending-machine/) | Coins and stock as tokens that are spent and produced |
+| [elevator](./elevator/) | Rules with conditions, choosing when several rules match |
+| [media-player](./media-player/) | A state inside a state, rules applied inside |
+| [boolean-simplifier](./boolean-simplifier/) | Simplifying expressions with logic laws, seeing the applied rules |
+| [peano-arithmetic](./peano-arithmetic/) | Numbers as structure, addition and multiplication by rules |
+| [lambda-calculus](./lambda-calculus/) | Reducing untyped lambda terms, a step limit for calculations that never finish |
+| [forward-chaining](./forward-chaining/) | Deriving new facts from facts, without making a fact that is already there |
+| [linear-logic-kitchen](./linear-logic-kitchen/) | Reasoning with ingredients that are gone once used |
+| [reflective-order](./reflective-order/) | Running rewrite rules with `useMachine`, changing the rules of another running machine |
 | [demo](./demo/) | Picking the cases above in one React app |
 
 ## Common rules

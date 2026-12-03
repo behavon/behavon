@@ -14,16 +14,19 @@ export function UploadQueueView({ queue }: { readonly queue: TypedModelRef<Uploa
   const view = useSyncExternalStore(Behavon.subscribe(queue.view), Behavon.getSnapshot(queue.view));
   const [names, setNames] = useState("");
   if (view === undefined) return null;
+  const list = names.split(",").map((name) => name.trim()).filter((name) => name !== "");
   const submit = () => {
-    const list = names.split(",").map((name) => name.trim()).filter((name) => name !== "");
     if (list.length > 0) queue.enqueue(list);
     setNames("");
   };
   return (
     <section>
       <form onSubmit={(event) => { event.preventDefault(); submit(); }}>
-        <input aria-label="File names (comma-separated)" value={names} onChange={(event) => setNames(event.target.value)} />
-        <button type="submit">Upload</button>
+        <label>
+          File names (comma-separated){" "}
+          <input aria-label="File names (comma-separated)" placeholder="a, b, c" value={names} onChange={(event) => setNames(event.target.value)} />
+        </label>
+        <button type="submit" disabled={list.length === 0}>Upload</button>
       </form>
       <p role="status">
         {view.done}/{view.total} done{view.current === undefined ? "" : ` · uploading ${view.current}`}

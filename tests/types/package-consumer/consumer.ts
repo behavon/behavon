@@ -797,3 +797,50 @@ import type { ModelRef } from "behavon";
 
 // @ts-expect-error The built package exposes only the hard-renamed createModel API.
 Behavon.createModelRoot;
+
+import { bag as packedBag, createMachine as packedCreateMachine, rl as packedRl, term as packedTerm, v as packedV } from "behavon";
+import type {
+  MachineController as packedMachineController,
+  MachineMeta as packedMachineMeta,
+  MachineRef as packedMachineRef,
+  MachineTraceEntry as packedMachineTraceEntry,
+  MachineType as packedMachineType,
+  RuleTerm as packedRuleTerm,
+  StepResult as packedStepResult,
+  Term as packedTerm_,
+} from "behavon";
+
+const packedMachine = packedCreateMachine<{ readonly seed: number }>({
+  initial: (input) => packedBag("idle", packedTerm("seed", input.seed)),
+  rules: [packedRl("start", packedBag("idle", packedV("X")), packedBag("running", packedV("X")))],
+});
+const packedInputlessMachine = Behavon.createMachine({ initial: "idle", rules: [] });
+
+export function usePackedMachineContract(seed: number) {
+  const [meta, machine] = Behavon.useMachine(packedMachine, { seed }, { notify: "manual", trace: { limit: 10 } });
+  const type: packedMachineType<{ readonly seed: number }> = packedMachine;
+  const exactMeta: packedMachineMeta = meta;
+  const exactController: packedMachineController = machine;
+  const current: packedTerm_ = meta.term;
+  const rules: readonly packedRuleTerm[] = meta.rules;
+  const ref: packedMachineRef = [machine.get, machine];
+  const step = undefined as unknown as ReturnType<typeof machine.apply>;
+  const checkedStep: packedStepResult = step;
+  const entries = undefined as unknown as ReturnType<typeof machine.trace.read>;
+  const checkedEntries: readonly packedMachineTraceEntry[] = entries;
+  const [, inputless] = Behavon.useMachine(packedInputlessMachine, undefined, { modules: { other: ref } });
+  // @ts-expect-error useMachine preserves the input shape of its machine type.
+  // eslint-disable-next-line behavon-hooks/canonical-api -- type-negative probe intentionally discards the invalid call
+  Behavon.useMachine(packedMachine, { seed: "wrong" });
+  // @ts-expect-error notify accepts only the three publication policies.
+  // eslint-disable-next-line behavon-hooks/canonical-api -- type-negative probe intentionally discards the invalid call
+  Behavon.useMachine(packedMachine, { seed }, { notify: "sometimes" });
+  // @ts-expect-error A machine controller does not expose arbitrary members.
+  // eslint-disable-next-line behavon-hooks/evaluation-purity -- type-only invalid member probe is never executed
+  machine.missing();
+  // @ts-expect-error apply requires a rule label.
+  const wrongApplyArguments: Parameters<typeof machine.apply> = [1];
+  // @ts-expect-error A term cannot be a plain object.
+  const wrongTerm: packedTerm_ = { value: 1 };
+  void [type, exactMeta, exactController, current, rules, checkedStep, checkedEntries, inputless, wrongApplyArguments, wrongTerm];
+}

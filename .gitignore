@@ -2,6 +2,7 @@ node_modules/
 dist/
 demo-dist/
 coverage/
+plan/
 .vite/
 .vitest/
 test-results/

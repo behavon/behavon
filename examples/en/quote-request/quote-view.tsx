@@ -16,12 +16,17 @@ export function QuoteView({ board }: { readonly board: TypedModelRef<QuoteScreen
   const [item, setItem] = useState("");
   const [quantity, setQuantity] = useState(1);
   if (view === undefined) return null;
+  // A quantity that is not a whole number of at least 1 is not sent to the suppliers.
+  const valid = item.trim() !== "" && Number.isInteger(quantity) && quantity >= 1;
   return (
     <section>
       <form onSubmit={(event) => { event.preventDefault(); board.request(item, quantity); }}>
-        <input aria-label="Item" value={item} onChange={(event) => setItem(event.target.value)} />
-        <input aria-label="Quantity" type="number" min={1} value={quantity} onChange={(event) => setQuantity(Number(event.target.value))} />
-        <button type="submit" disabled={item.trim() === ""}>Request quotes</button>
+        <label>Item <input aria-label="Item" value={item} onChange={(event) => setItem(event.target.value)} /></label>
+        <label>
+          Quantity{" "}
+          <input aria-label="Quantity" type="number" min={1} value={quantity} onChange={(event) => setQuantity(Number(event.target.value))} />
+        </label>
+        <button type="submit" disabled={!valid}>Request quotes</button>
       </form>
       {view.round > 0 && <p role="status">{view.item} × {view.quantity}: {view.answers.length} answers</p>}
       <ol aria-label="Answers">

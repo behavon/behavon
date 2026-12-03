@@ -30,6 +30,17 @@ npm test
 | [bank-transfer](./bank-transfer/) | 여러 Model에 걸친 transaction, 실패 시 되돌리기 |
 | [api-server](./api-server/) | HTTP 요청을 Signal로 받아 서비스·저장소로 처리, 종료 순서 |
 | [market-simulation](./market-simulation/) | 큰 Model graph, 결정적 재현, transaction |
+| [traffic-light](./traffic-light/) | `useMachine`으로 유한 상태기계, 규칙 하나로 여러 상태 처리 |
+| [turnstile](./turnstile/) | 입력을 상태에 넣고 규칙이 꺼내 쓰기 |
+| [vending-machine](./vending-machine/) | 동전과 재고를 토큰으로 두고 쓰고 얻기 |
+| [elevator](./elevator/) | 조건이 있는 규칙, 맞는 규칙이 여럿일 때 고르기 |
+| [media-player](./media-player/) | 상태 안의 상태, 안쪽에 적용되는 규칙 |
+| [boolean-simplifier](./boolean-simplifier/) | 논리 법칙으로 식 줄이기, 적용된 규칙 보기 |
+| [peano-arithmetic](./peano-arithmetic/) | 수를 구조로 적고 규칙으로 덧셈·곱셈 |
+| [lambda-calculus](./lambda-calculus/) | 타입 없는 람다 항 줄이기, 끝나지 않는 계산의 횟수 제한 |
+| [forward-chaining](./forward-chaining/) | 사실에서 새 사실 끌어내기, 이미 있는 사실은 다시 만들지 않기 |
+| [linear-logic-kitchen](./linear-logic-kitchen/) | 쓰면 없어지는 재료로 추론하기 |
+| [reflective-order](./reflective-order/) | `useMachine`으로 재작성 규칙 실행, 실행 중인 다른 머신의 규칙 바꾸기 |
 | [demo](./demo/) | 위 사례를 한 React 앱에서 골라 보기 |
 
 ## 공통 규칙

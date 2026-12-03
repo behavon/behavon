@@ -1068,3 +1068,50 @@ import type { BehavonPublicApi } from "behavon";
 import { inspectSnapshotChannelForTests } from "behavon";
 // @ts-expect-error createModelRoot was hard-renamed and is not a compatibility export.
 Behavon.createModelRoot;
+
+import { bag as contractBag, createMachine as contractCreateMachine, rl as contractRl, term as contractTerm, v as contractV } from "behavon";
+import type {
+  MachineController as contractMachineController,
+  MachineMeta as contractMachineMeta,
+  MachineRef as contractMachineRef,
+  MachineTraceEntry as contractMachineTraceEntry,
+  MachineType as contractMachineType,
+  RuleTerm as contractRuleTerm,
+  StepResult as contractStepResult,
+  Term as contractTerm_,
+} from "behavon";
+
+const contractMachine = contractCreateMachine<{ readonly seed: number }>({
+  initial: (input) => contractBag("idle", contractTerm("seed", input.seed)),
+  rules: [contractRl("start", contractBag("idle", contractV("X")), contractBag("running", contractV("X")))],
+});
+const contractInputlessMachine = Behavon.createMachine({ initial: "idle", rules: [] });
+
+export function useSourceMachineContract(seed: number) {
+  const [meta, machine] = Behavon.useMachine(contractMachine, { seed }, { notify: "manual", trace: { limit: 10 } });
+  const type: contractMachineType<{ readonly seed: number }> = contractMachine;
+  const exactMeta: contractMachineMeta = meta;
+  const exactController: contractMachineController = machine;
+  const current: contractTerm_ = meta.term;
+  const rules: readonly contractRuleTerm[] = meta.rules;
+  const ref: contractMachineRef = [machine.get, machine];
+  const step = undefined as unknown as ReturnType<typeof machine.apply>;
+  const checkedStep: contractStepResult = step;
+  const entries = undefined as unknown as ReturnType<typeof machine.trace.read>;
+  const checkedEntries: readonly contractMachineTraceEntry[] = entries;
+  const [, inputless] = Behavon.useMachine(contractInputlessMachine, undefined, { modules: { other: ref } });
+  // @ts-expect-error useMachine preserves the input shape of its machine type.
+  // eslint-disable-next-line behavon-hooks/canonical-api -- type-negative probe intentionally discards the invalid call
+  Behavon.useMachine(contractMachine, { seed: "wrong" });
+  // @ts-expect-error notify accepts only the three publication policies.
+  // eslint-disable-next-line behavon-hooks/canonical-api -- type-negative probe intentionally discards the invalid call
+  Behavon.useMachine(contractMachine, { seed }, { notify: "sometimes" });
+  // @ts-expect-error A machine controller does not expose arbitrary members.
+  // eslint-disable-next-line behavon-hooks/evaluation-purity -- type-only invalid member probe is never executed
+  machine.missing();
+  // @ts-expect-error apply requires a rule label.
+  const wrongApplyArguments: Parameters<typeof machine.apply> = [1];
+  // @ts-expect-error A term cannot be a plain object.
+  const wrongTerm: contractTerm_ = { value: 1 };
+  void [type, exactMeta, exactController, current, rules, checkedStep, checkedEntries, inputless, wrongApplyArguments, wrongTerm];
+}

@@ -16,12 +16,17 @@ export function QuoteView({ board }: { readonly board: TypedModelRef<QuoteScreen
   const [item, setItem] = useState("");
   const [quantity, setQuantity] = useState(1);
   if (view === undefined) return null;
+  // A quantity that is not a whole number of at least 1 is not sent to the suppliers.
+  const valid = item.trim() !== "" && Number.isInteger(quantity) && quantity >= 1;
   return (
     <section>
       <form onSubmit={(event) => { event.preventDefault(); board.request(item, quantity); }}>
-        <input aria-label="품목" value={item} onChange={(event) => setItem(event.target.value)} />
-        <input aria-label="수량" type="number" min={1} value={quantity} onChange={(event) => setQuantity(Number(event.target.value))} />
-        <button type="submit" disabled={item.trim() === ""}>견적 요청</button>
+        <label>품목 <input aria-label="품목" value={item} onChange={(event) => setItem(event.target.value)} /></label>
+        <label>
+          수량{" "}
+          <input aria-label="수량" type="number" min={1} value={quantity} onChange={(event) => setQuantity(Number(event.target.value))} />
+        </label>
+        <button type="submit" disabled={!valid}>견적 요청</button>
       </form>
       {view.round > 0 && <p role="status">{view.item} {view.quantity}개: 응답 {view.answers.length}개</p>}
       <ol aria-label="응답">

@@ -6,9 +6,9 @@ The Hook rules are checked with ESLint, using React's official `rules-of-hooks` 
 | --- | --- |
 | `react-hooks/rules-of-hooks` | Hooks are not called inside conditions, loops, or nested functions |
 | `behavon-hooks/canonical-api` | Hooks are called directly, as in `Behavon.useState(...)`, and their results are kept in variables. A default or namespace import is named `Behavon`, and a renamed Hook import starts with `use` |
-| `behavon-hooks/evaluation-purity` | A Model body does no outside work (`publish`, Signal calls, and so on) |
+| `behavon-hooks/evaluation-purity` | A Model body does no outside work (`publish`, Signal calls, a machine controller's commands and `get()`, and so on) |
 | `behavon-hooks/exhaustive-deps` | The dependency arrays of `useMemo`, `useCallback`, and `useEffect` are complete |
-| `behavon-hooks/static-model-definition` | The definitions passed to `createModel` and `createPort` are at module top level |
+| `behavon-hooks/static-model-definition` | The definitions passed to `createModel` and `createPort` are at module top level, and `createResource` and `createMachine` are called directly at module top level |
 
 ## Setup
 

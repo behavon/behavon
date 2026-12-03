@@ -78,6 +78,8 @@ export default [
       "tests/lint-fixtures/invalid/port-*.ts",
       "tests/lint-fixtures/invalid/dynamic-resource-definition.ts",
       "tests/lint-fixtures/invalid/indirect-resource-definition.ts",
+      "tests/lint-fixtures/invalid/dynamic-machine-definition.ts",
+      "tests/lint-fixtures/invalid/indirect-machine-definition.ts",
     ],
     rules: {
       "behavon-hooks/static-model-definition": "error",

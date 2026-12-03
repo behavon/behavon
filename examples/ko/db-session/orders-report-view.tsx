@@ -22,12 +22,17 @@ export function OrdersReportView({ report }: { readonly report: TypedModelRef<Or
   const [minTotal, setMinTotal] = useState("10000");
   if (view === undefined) return null;
   const open = view.connection === "open";
+  // An empty or non-numeric minimum is not sent to the query.
+  const valid = minTotal.trim() !== "" && Number.isFinite(Number(minTotal));
   return (
     <section>
       <p aria-label="연결">{connectionText[view.connection]}</p>
       <form onSubmit={(event) => { event.preventDefault(); report.run(Number(minTotal)); }}>
-        <input aria-label="최소 금액" inputMode="numeric" value={minTotal} onChange={(event) => setMinTotal(event.target.value)} />
-        <button type="submit" disabled={!open || view.status === "running"}>조회</button>
+        <label>
+          최소 금액{" "}
+          <input aria-label="최소 금액" inputMode="numeric" value={minTotal} onChange={(event) => setMinTotal(event.target.value)} />
+        </label>
+        <button type="submit" disabled={!open || !valid || view.status === "running"}>조회</button>
       </form>
       <button type="button" disabled={view.status !== "running"} onClick={() => report.cancel()}>취소</button>
       {view.connection === "closed"
@@ -36,6 +41,7 @@ export function OrdersReportView({ report }: { readonly report: TypedModelRef<Or
       <p role="status">{statusText[view.status]}</p>
       {view.error !== undefined && <p role="alert">{view.error}</p>}
       <table>
+        <thead><tr><th>고객</th><th>금액</th></tr></thead>
         <tbody>
           {view.rows.map((row) => (
             <tr key={String(row.id)}>

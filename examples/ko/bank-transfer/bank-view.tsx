@@ -8,38 +8,73 @@ interface AccountEntry {
   readonly account: TypedModelRef<AccountScreenPort>;
 }
 
+function useAccount(entry: AccountEntry) {
+  return useSyncExternalStore(Behavon.subscribe(entry.account.view), Behavon.getSnapshot(entry.account.view));
+}
+
 function AccountRow({ entry }: { readonly entry: AccountEntry }) {
-  const view = useSyncExternalStore(Behavon.subscribe(entry.account.view), Behavon.getSnapshot(entry.account.view));
+  const view = useAccount(entry);
   if (view === undefined) return null;
   return <li data-account={entry.id}>{view.name}: {view.balance}원</li>;
+}
+
+function AccountOption({ entry }: { readonly entry: AccountEntry }) {
+  const view = useAccount(entry);
+  return <option value={entry.id}>{view?.name ?? entry.id}</option>;
+}
+
+function KnownName({ entry }: { readonly entry: AccountEntry }) {
+  const view = useAccount(entry);
+  return <>{view?.name ?? entry.id}</>;
+}
+
+/** The name of the account with this id. The record of a transfer holds ids only. */
+function AccountName({ id, accounts }: { readonly id: string; readonly accounts: readonly AccountEntry[] }) {
+  const entry = accounts.find((item) => item.id === id);
+  return entry === undefined ? <>{id}</> : <KnownName entry={entry} />;
 }
 
 export function BankView({ bank, accounts }: { readonly bank: TypedModelRef<BankPort>; readonly accounts: readonly AccountEntry[] }) {
   const view = useSyncExternalStore(Behavon.subscribe(bank.view), Behavon.getSnapshot(bank.view));
   const [from, setFrom] = useState(accounts[0]?.id ?? "");
   const [to, setTo] = useState(accounts[1]?.id ?? "");
-  const [amount, setAmount] = useState(0);
+  const [amount, setAmount] = useState(1_000);
   if (view === undefined) return null;
+  // Transfers and failures are numbered in one sequence, so the larger id is the later attempt.
+  // The failure is shown only while it is the latest attempt.
   const lastFailure = view.failures.at(-1);
+  const failed = lastFailure !== undefined && lastFailure.id > (view.transfers.at(-1)?.id ?? 0) ? lastFailure : undefined;
   return (
     <main>
       <ul aria-label="계좌">
         {accounts.map((entry) => <AccountRow key={entry.id} entry={entry} />)}
       </ul>
       <form onSubmit={(event) => { event.preventDefault(); bank.transfer(from, to, amount); }}>
-        <select aria-label="보내는 계좌" value={from} onChange={(event) => setFrom(event.target.value)}>
-          {accounts.map((entry) => <option key={entry.id} value={entry.id}>{entry.id}</option>)}
-        </select>
-        <select aria-label="받는 계좌" value={to} onChange={(event) => setTo(event.target.value)}>
-          {accounts.map((entry) => <option key={entry.id} value={entry.id}>{entry.id}</option>)}
-        </select>
-        <input aria-label="금액" type="number" min={1} value={amount} onChange={(event) => setAmount(Number(event.target.value))} />
+        <label>
+          보내는 계좌{" "}
+          <select aria-label="보내는 계좌" value={from} onChange={(event) => setFrom(event.target.value)}>
+            {accounts.map((entry) => <AccountOption key={entry.id} entry={entry} />)}
+          </select>
+        </label>
+        <label>
+          받는 계좌{" "}
+          <select aria-label="받는 계좌" value={to} onChange={(event) => setTo(event.target.value)}>
+            {accounts.map((entry) => <AccountOption key={entry.id} entry={entry} />)}
+          </select>
+        </label>
+        <label>
+          금액{" "}
+          <input aria-label="금액" type="number" min={1} value={amount} onChange={(event) => setAmount(Number(event.target.value))} />
+        </label>
         <button type="submit">이체</button>
       </form>
-      {lastFailure !== undefined && <p role="alert">이체 {lastFailure.id} 실패: {lastFailure.message}</p>}
+      {failed !== undefined && <p role="alert">이체 {failed.id} 실패: {failed.message}</p>}
+      <h3>이체 기록</h3>
       <ol aria-label="이체 기록">
         {view.transfers.map((item) => (
-          <li key={item.id}>{item.from} → {item.to} {item.amount}원 (수수료 {item.fee}원)</li>
+          <li key={item.id}>
+            <AccountName id={item.from} accounts={accounts} /> → <AccountName id={item.to} accounts={accounts} /> {item.amount}원 (수수료 {item.fee}원)
+          </li>
         ))}
       </ol>
     </main>

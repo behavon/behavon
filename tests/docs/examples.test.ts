@@ -2,7 +2,7 @@
 // and checks the results each page states.
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import Behavon from "behavon";
+import Behavon, { bag, term } from "behavon";
 import { outputOf, settle } from "./support";
 
 describe("documentation example coverage", () => {
@@ -62,6 +62,135 @@ describe("docs/ko/getting-started.md", () => {
     await settle();
     expect(outputOf(counter)).toBe(2);
     counter.dispose();
+  });
+});
+
+describe("docs/ko/machines.md", () => {
+  it("cycles the traffic light one rule at a time", async () => {
+    const { TrafficLight, light } = await import("./.generated/machines-1");
+    await settle();
+    expect(outputOf(light)).toBe("yellow");
+    light.dispose();
+    const fresh = Behavon.createModel(TrafficLight, undefined);
+    expect(outputOf(fresh)).toBe("red");
+    fresh.next();
+    await settle();
+    expect(outputOf(fresh)).toBe("green");
+    fresh.next();
+    await settle();
+    expect(outputOf(fresh)).toBe("yellow");
+    fresh.dispose();
+  });
+
+  it("applies a rule by name and reports stuck when it does not match", async () => {
+    const { Turnstile, gate } = await import("./.generated/machines-2");
+    await settle();
+    expect(outputOf(gate)).toEqual({ state: "locked", last: "applied" });
+    gate.dispose();
+    const fresh = Behavon.createModel(Turnstile, undefined);
+    expect(outputOf(fresh)).toEqual({ state: "locked", last: "none" });
+    fresh.push();
+    await settle();
+    expect(outputOf(fresh)).toEqual({ state: "locked", last: "stuck" });
+    fresh.coin();
+    await settle();
+    expect(outputOf(fresh)).toEqual({ state: "unlocked", last: "applied" });
+    fresh.dispose();
+  });
+
+  it("carries the ordered item through each step", async () => {
+    const { Order, order } = await import("./.generated/machines-3");
+    await settle();
+    expect(outputOf(order)).toEqual(term("shipped", "book"));
+    order.dispose();
+    const fresh = Behavon.createModel(Order, "book");
+    expect(outputOf(fresh)).toEqual(term("order", "pending", "book"));
+    fresh.next();
+    await settle();
+    expect(outputOf(fresh)).toEqual(term("order", "paid", "book"));
+    fresh.dispose();
+  });
+
+  it("spends two coins for a drink and keeps the third", async () => {
+    const { VendingMachine, vending } = await import("./.generated/machines-4");
+    await settle();
+    expect(outputOf(vending)).toEqual(bag("drink", "coin"));
+    vending.dispose();
+    const fresh = Behavon.createModel(VendingMachine, undefined);
+    expect(outputOf(fresh)).toEqual(bag("coin", "coin", "coin"));
+    fresh.buy();
+    await settle();
+    expect(outputOf(fresh)).toEqual(bag("drink", "coin"));
+    fresh.dispose();
+  });
+
+  it("admits by condition and falls through to the next rule", async () => {
+    const { adult, child } = await import("./.generated/machines-5");
+    await settle();
+    expect(outputOf(adult)).toBe("admitted");
+    expect(outputOf(child)).toBe("rejected");
+    adult.dispose();
+    child.dispose();
+  });
+
+  it("stops at the limit and then at the simplest expression", async () => {
+    const { Expression, expression } = await import("./.generated/machines-6");
+    await settle();
+    expect(outputOf(expression)).toEqual({ status: "stuck", term: "raining", steps: 1 });
+    expression.dispose();
+    const fresh = Behavon.createModel(Expression, undefined);
+    fresh.simplify(1);
+    await settle();
+    expect(outputOf(fresh)).toEqual({ status: "limit", term: term("not", term("not", "raining")), steps: 1 });
+    fresh.dispose();
+  });
+
+  it("refunds only after the refund rule is added", async () => {
+    const { Order, order } = await import("./.generated/machines-7");
+    await settle();
+    expect(outputOf(order)).toEqual({ state: "refunded", rules: ["ship", "refund"] });
+    order.dispose();
+    const fresh = Behavon.createModel(Order, undefined);
+    expect(outputOf(fresh)).toEqual({ state: "paid", rules: ["ship"] });
+    fresh.refund();
+    await settle();
+    expect(outputOf(fresh)).toEqual({ state: "paid", rules: ["ship"] });
+    fresh.allowRefund();
+    await settle();
+    expect(outputOf(fresh)).toEqual({ state: "paid", rules: ["ship", "refund"] });
+    fresh.dispose();
+  });
+
+  it("lets the policy add a rule to the order machine", async () => {
+    const { Order, Policy, order, policy } = await import("./.generated/machines-8");
+    await settle();
+    expect((outputOf(order) as { state: unknown }).state).toBe("refunded");
+    expect(outputOf(policy)).toEqual(term("ok"));
+    policy.dispose();
+    order.dispose();
+    const freshOrder = Behavon.createModel(Order, undefined);
+    const freshPolicy = Behavon.createModel(Policy, freshOrder);
+    freshOrder.refund();
+    await settle();
+    expect((outputOf(freshOrder) as { state: unknown }).state).toBe("paid");
+    freshPolicy.allowRefund();
+    freshPolicy.allowRefund();
+    await settle();
+    expect(outputOf(freshPolicy)).toEqual(term("ok"));
+    freshPolicy.dispose();
+    // The order machine keeps working after the policy is disposed.
+    freshOrder.refund();
+    await settle();
+    expect((outputOf(freshOrder) as { state: unknown }).state).toBe("refunded");
+    freshOrder.dispose();
+  });
+
+  it("reads the applied rules from the trace", async () => {
+    const { light } = await import("./.generated/machines-9");
+    await settle();
+    await settle();
+    expect(outputOf(light)).toEqual(["go: red -> green", "slow: green -> yellow"]);
+    light.dispose();
   });
 });
 
@@ -304,6 +433,21 @@ describe("docs/ko/api/useResource.md", () => {
     expect(sockets[0].url).toBe("wss://example.com/chat");
     expect(sockets[0].sent).toEqual(["hello"]);
     chat.dispose();
+  });
+});
+
+describe("docs/ko/api/useMachine.md", () => {
+  it("opens the door once and stays open when the rule does not match", async () => {
+    const { Door, door } = await import("./.generated/api-useMachine-1");
+    await settle();
+    expect(outputOf(door)).toBe("opened");
+    door.close();
+    await settle();
+    expect(outputOf(door)).toBe("closed");
+    door.dispose();
+    const fresh = Behavon.createModel(Door, undefined);
+    expect(outputOf(fresh)).toBe("closed");
+    fresh.dispose();
   });
 });
 

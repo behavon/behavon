@@ -14,16 +14,19 @@ export function UploadQueueView({ queue }: { readonly queue: TypedModelRef<Uploa
   const view = useSyncExternalStore(Behavon.subscribe(queue.view), Behavon.getSnapshot(queue.view));
   const [names, setNames] = useState("");
   if (view === undefined) return null;
+  const list = names.split(",").map((name) => name.trim()).filter((name) => name !== "");
   const submit = () => {
-    const list = names.split(",").map((name) => name.trim()).filter((name) => name !== "");
     if (list.length > 0) queue.enqueue(list);
     setNames("");
   };
   return (
     <section>
       <form onSubmit={(event) => { event.preventDefault(); submit(); }}>
-        <input aria-label="파일 이름(쉼표로 구분)" value={names} onChange={(event) => setNames(event.target.value)} />
-        <button type="submit">올리기</button>
+        <label>
+          파일 이름(쉼표로 구분){" "}
+          <input aria-label="파일 이름(쉼표로 구분)" placeholder="a, b, c" value={names} onChange={(event) => setNames(event.target.value)} />
+        </label>
+        <button type="submit" disabled={list.length === 0}>올리기</button>
       </form>
       <p role="status">
         {view.done}/{view.total} 완료{view.current === undefined ? "" : ` · ${view.current} 업로드 중`}

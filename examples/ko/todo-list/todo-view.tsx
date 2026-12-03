@@ -14,7 +14,7 @@ function TodoInput({ app }: { readonly app: TodoApp }) {
   if (input === undefined) return null;
   return (
     <form onSubmit={(event) => { event.preventDefault(); app.submit(); }}>
-      <input aria-label="할 일" value={input.draft} onChange={(event) => app.setDraft(event.target.value)} />
+      <input aria-label="할 일" placeholder="할 일을 적으세요" value={input.draft} onChange={(event) => app.setDraft(event.target.value)} />
       <button type="submit" disabled={!input.canSubmit}>추가</button>
     </form>
   );

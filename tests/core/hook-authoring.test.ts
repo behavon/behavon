@@ -7,6 +7,7 @@ import { uniqueChannel, waitFor, signalOf } from "../helpers";
 const nestedModelProbe = Behavon.createModel((input: number) => input, 0);
 const nestedSnapshotProbe = Behavon.createId(Behavon.SnapshotType<unknown>());
 const nestedStateProbe = Behavon.createId({ value: Behavon.StateType<unknown>() });
+const nestedMachineProbe = Behavon.createMachine({ initial: "a", rules: [] });
 const nestedResourceProbe = Behavon.createResource({
   open: () => ({}),
   close: () => undefined,
@@ -69,6 +70,7 @@ describe("runtime-known Hook authoring boundaries", () => {
     ["useEffect", () => Behavon.useEffect(() => undefined, [])],
     ["useFuture", () => Behavon.useFuture(async () => undefined, { concurrency: "serial" })],
     ["useResource", () => Behavon.useResource(nestedResourceProbe, undefined)],
+    ["useMachine", () => Behavon.useMachine(nestedMachineProbe, undefined)],
     ["useSyncExternalStore", () => Behavon.useSyncExternalStore(() => () => undefined, () => 0)],
     ["useSignal", () => Behavon.useSignal(nestedSignalPort, "nested", () => undefined)],
     ["useSlot", () => Behavon.useSlot(nestedSlotPort, "nested", () => undefined)],

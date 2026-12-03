@@ -29,13 +29,13 @@ function TaskList({ board }: { readonly board: Board }) {
   return (
     <section aria-label="Tasks">
       <form onSubmit={(event) => { event.preventDefault(); board.add(title); setTitle(""); }}>
-        <input aria-label="New task" value={title} onChange={(event) => setTitle(event.target.value)} />
+        <input aria-label="New task" placeholder="New task" value={title} onChange={(event) => setTitle(event.target.value)} />
         <button type="submit" disabled={title.trim() === "" || view.loading}>
           {view.assignee === undefined ? "Add" : `Add for ${view.assignee.name}`}
         </button>
       </form>
-      <button type="button" disabled={view.loading} onClick={() => board.load()}>Load</button>
-      {view.loading && <p role="status">Saving…</p>}
+      <button type="button" disabled={view.loading} onClick={() => board.load()}>Reload from server</button>
+      {view.loading && <p role="status">Talking to the server…</p>}
       {view.error !== undefined && <p role="alert">{view.error}</p>}
       <ul>
         {view.tasks.map((task) => (

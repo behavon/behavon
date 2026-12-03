@@ -38,6 +38,10 @@ import {
   requireStateIdentity,
   requireTransactionIdentity,
 } from "./internal/state-identities.js";
+import * as machineReflection from "./internal/machine/reflection.js";
+import * as machineRules from "./internal/machine/rules.js";
+import { assertMachineDefinition, createMachineRuntime, type MachineRuntime } from "./internal/machine/runtime.js";
+import * as machineTerms from "./internal/machine/terms.js";
 
 declare const snapshotTypeValue: unique symbol;
 declare const snapshotIdValue: unique symbol;
@@ -534,6 +538,135 @@ export function createPort<Port extends object = MissingPortType>(
   return publicDescriptor;
 }
 
+declare const machineTypeIdentity: unique symbol;
+
+export type AtomTerm = string | number | boolean | symbol | bigint | null | undefined;
+export interface VarTerm { readonly var: string }
+export interface CompoundTerm { readonly op: string; readonly args: readonly Term[] }
+export interface BagTerm { readonly op: "__bag__"; readonly items: readonly Term[] }
+export interface NativeConditionTerm { readonly native: MachineCondition }
+export type Term = AtomTerm | VarTerm | CompoundTerm | BagTerm | NativeConditionTerm;
+export type QuoteTerm = CompoundTerm & { readonly op: "__quote__" };
+export type RuleTerm = CompoundTerm & { readonly op: "rule" };
+export type MachineBindings = ReadonlyMap<string, Term>;
+export type MachineModules = Readonly<Record<string, MachineRef>>;
+export type MachineCondition = (bindings: MachineBindings, modules: MachineModules) => boolean;
+export type MachineNotify = "every-step" | "on-commit" | "manual";
+
+export interface MatchCandidate {
+  readonly ruleLabel: string;
+  readonly path: readonly number[];
+  readonly bindings: MachineBindings;
+  readonly consumed?: readonly number[];
+  readonly rest?: readonly Term[];
+}
+
+export type MachineStrategy = (candidates: readonly MatchCandidate[]) => number;
+
+export type StepResult =
+  | { readonly status: "applied"; readonly term: Term; readonly ruleLabel: string }
+  | { readonly status: "stuck"; readonly term: Term };
+
+export interface RewriteResult {
+  readonly status: "stuck" | "limit";
+  readonly term: Term;
+  readonly steps: number;
+}
+
+export interface MachineMeta {
+  readonly term: Term;
+  readonly rules: readonly RuleTerm[];
+  readonly modules: MachineModules;
+}
+
+export type MachineRef = readonly [get: () => MachineMeta, commands: MachineController];
+
+export type MachineTraceEntry =
+  | Readonly<{
+      kind: "transition";
+      ruleLabel: string;
+      path: readonly number[];
+      bindings: MachineBindings;
+      before: Term;
+      after: Term;
+      consumed?: readonly number[];
+      rest?: readonly Term[];
+    }>
+  | Readonly<{ kind: "rule-added" | "rule-removed" | "rule-replaced"; label: string }>
+  | Readonly<{ kind: "term-replaced"; before: Term; after: Term }>
+  | Readonly<{ kind: "meta"; operation: string; module: string; result: Term }>
+  | Readonly<{
+      kind: "command-end";
+      command: "step" | "apply" | "rewrite";
+      reason: "applied" | "stuck" | "limit" | "error";
+      steps: number;
+      error?: unknown;
+    }>
+  | Readonly<{ kind: "publish" }>;
+
+export interface MachineTrace extends OccurrenceSource<MachineTraceEntry> {
+  read(): readonly MachineTraceEntry[];
+}
+
+export interface MachineController {
+  get(): MachineMeta;
+  step(strategy?: MachineStrategy): StepResult;
+  apply(label: string, strategy?: MachineStrategy): StepResult;
+  rewrite(maxSteps: number, strategy?: MachineStrategy): RewriteResult;
+  addRule(rule: RuleTerm): void;
+  delRule(label: string): boolean;
+  replaceRule(label: string, rule: RuleTerm): boolean;
+  replaceTerm(term: Term): void;
+  publish(): void;
+  readonly trace: MachineTrace;
+}
+
+export interface MachineDefinition<Input> {
+  readonly name?: string;
+  readonly initial: Term | ((input: Input) => Term);
+  readonly rules: readonly RuleTerm[];
+  readonly strategy?: MachineStrategy;
+}
+
+export interface MachineOptions {
+  readonly modules?: MachineModules;
+  readonly notify?: MachineNotify;
+  readonly trace?: boolean | { readonly limit: number };
+}
+
+export interface MachineType<Input> {
+  readonly [machineTypeIdentity]: (input: Input) => void;
+}
+
+export const term: (op: string, ...args: Term[]) => CompoundTerm = machineTerms.term;
+export const v: (name: string) => VarTerm = machineTerms.v;
+export const bag: (...items: Term[]) => BagTerm = machineTerms.bag;
+export const q: (quoted: Term) => QuoteTerm = machineTerms.q;
+export const unquote: (quoted: Term) => Term = machineTerms.unquote;
+export const rl: (label: string, lhs: Term, rhs: Term) => RuleTerm = machineRules.rl;
+export const crl: (label: string, lhs: Term, rhs: Term, condition: MachineCondition) => RuleTerm = machineRules.crl;
+export const up: (value: Term) => Term = machineReflection.up;
+export const down: (meta: Term) => Term = machineReflection.down;
+export const metaStep: (module: string) => CompoundTerm = machineReflection.metaStep;
+export const metaApply: (module: string, label: Term) => CompoundTerm = machineReflection.metaApply;
+export const metaAddRule: (module: string, rule: Term) => CompoundTerm = machineReflection.metaAddRule;
+export const metaDelRule: (module: string, label: Term) => CompoundTerm = machineReflection.metaDelRule;
+export const metaReplaceRule: (module: string, label: Term, rule: Term) => CompoundTerm = machineReflection.metaReplaceRule;
+export const metaReplaceTerm: (module: string, next: Term) => CompoundTerm = machineReflection.metaReplaceTerm;
+export const metaSeq: (...operations: Term[]) => CompoundTerm = machineReflection.metaSeq;
+
+const machineDefinitions = new WeakMap<object, MachineDefinition<any>>();
+
+export function createMachine<Input = undefined>(definition: MachineDefinition<Input>): MachineType<Input> {
+  if (currentContext !== undefined) {
+    throw new Error("Behavon.createMachine must be called at module scope, outside Model evaluation");
+  }
+  assertMachineDefinition(definition);
+  const type = Object.freeze({}) as MachineType<Input>;
+  machineDefinitions.set(type, Object.freeze({ ...definition, rules: Object.freeze(definition.rules.slice()) }));
+  return type;
+}
+
 const resourceDefinitions = new WeakMap<object, ResourceDefinition<any, any, any, any>>();
 const resourceReservedMembers = new Set([
   "open", "close", "abort",
@@ -984,6 +1117,21 @@ interface FutureCell extends BaseCell {
   disposed: boolean;
 }
 
+interface MachineOperationTarget {
+  readonly kind: "machineController";
+  owner: RuntimeModelInstance | undefined;
+  cell: MachineCell | undefined;
+}
+
+interface MachineCell extends BaseCell {
+  readonly kind: "machine";
+  readonly type: MachineType<any>;
+  readonly runtime: MachineRuntime;
+  readonly controller: MachineController;
+  readonly operationTarget: MachineOperationTarget;
+  disposed: boolean;
+}
+
 type RetainedOperationTarget =
   | StateOperationTarget
   | ReducerOperationTarget
@@ -991,7 +1139,8 @@ type RetainedOperationTarget =
   | ModelInputOperationTarget
   | ExternalStoreOperationTarget
   | ResourceOperationTarget
-  | FutureOperationTarget;
+  | FutureOperationTarget
+  | MachineOperationTarget;
 
 interface UsePortCell extends BaseCell {
   readonly kind: "usePort";
@@ -1053,6 +1202,7 @@ type HookCell =
   | ExternalStoreCell
   | ResourceCell
   | FutureCell
+  | MachineCell
   | ModelObservationCell
   | UsePortCell
   | ConnectCell
@@ -1150,6 +1300,11 @@ interface FutureDraft {
   readonly transitionVersion: number | undefined;
 }
 
+interface MachineDraft {
+  readonly kind: "machine";
+  readonly cell: MachineCell;
+}
+
 interface ModelDraftCell {
   readonly kind: "model";
   readonly cell: ModelObservationCell;
@@ -1200,6 +1355,7 @@ type DraftHook =
   | ExternalStoreDraft
   | ResourceDraft
   | FutureDraft
+  | MachineDraft
   | ModelDraftCell
   | UsePortDraft
   | ConnectDraft
@@ -1233,6 +1389,7 @@ interface EvaluationTransaction {
   readonly provisionalSnapshots: Set<SnapshotLease>;
   readonly provisionalResources: Set<ResourceCell>;
   readonly provisionalFutures: Set<FutureCell>;
+  readonly provisionalMachines: Set<MachineCell>;
   readonly inputQueueBaselines: Map<AnyUpdateQueue, number>;
   readonly stateQueueBaselines: Map<MutableStateSubject, number>;
   readonly deferredFinalizations: Set<RuntimeModelInstance>;
@@ -1263,6 +1420,7 @@ interface EvaluationAttemptCheckpoint {
   readonly provisionalSnapshots: ReadonlySet<SnapshotLease>;
   readonly provisionalResources: ReadonlySet<ResourceCell>;
   readonly provisionalFutures: ReadonlySet<FutureCell>;
+  readonly provisionalMachines: ReadonlySet<MachineCell>;
   readonly inputQueueBaselines: ReadonlyMap<AnyUpdateQueue, number>;
   readonly stateQueueBaselines: ReadonlyMap<MutableStateSubject, number>;
   readonly failureOwner: RuntimeModelInstance | undefined;
@@ -1704,7 +1862,7 @@ function scrubRetainedOperationTargets(instance: RuntimeModelInstance): void {
       target.owner = undefined;
       target.cleanupWindow = false;
     }
-    else if (target.kind === "future") {
+    else if (target.kind === "future" || target.kind === "machineController") {
       target.cell = undefined;
       target.owner = undefined;
     }
@@ -1891,6 +2049,7 @@ function createTransaction(): EvaluationTransaction {
     provisionalSnapshots: new Set(),
     provisionalResources: new Set(),
     provisionalFutures: new Set(),
+    provisionalMachines: new Set(),
     inputQueueBaselines: new Map(),
     stateQueueBaselines: new Map(),
     deferredFinalizations: new Set(),
@@ -1949,6 +2108,8 @@ function abortTransaction(transaction: EvaluationTransaction): void {
   transaction.provisionalResources.clear();
   for (const future of transaction.provisionalFutures) disposeFutureCell(future);
   transaction.provisionalFutures.clear();
+  for (const machine of transaction.provisionalMachines) disposeMachineCell(machine);
+  transaction.provisionalMachines.clear();
   for (const instance of transaction.newInstances) {
     if (instance.status !== "constructing" && instance.status !== "active") continue;
     try {
@@ -2205,7 +2366,15 @@ function invokeEndpointManaged(
 }
 
 function warnEvaluationOperation(
-  api: "useSnapshot.publish" | "useResource command" | "useResource action" | "useFuture command" | "Signal" | "Slot",
+  api:
+    | "useSnapshot.publish"
+    | "useResource command"
+    | "useResource action"
+    | "useFuture command"
+    | "useMachine command"
+    | "useMachine read"
+    | "Signal"
+    | "Slot",
   operation: string,
   key: string,
 ): void {
@@ -2362,6 +2531,7 @@ function captureEvaluationAttempt(transaction: EvaluationTransaction): Evaluatio
     provisionalSnapshots: new Set(transaction.provisionalSnapshots),
     provisionalResources: new Set(transaction.provisionalResources),
     provisionalFutures: new Set(transaction.provisionalFutures),
+    provisionalMachines: new Set(transaction.provisionalMachines),
     inputQueueBaselines: new Map(transaction.inputQueueBaselines),
     stateQueueBaselines: new Map(transaction.stateQueueBaselines),
     failureOwner: transaction.failureOwner,
@@ -2409,6 +2579,12 @@ function discardEvaluationAttempt(
     if (checkpoint.provisionalResources.has(resource) || retainedResources.has(resource)) continue;
     transaction.provisionalResources.delete(resource);
     disposeResourceCell(resource);
+  }
+
+  for (const machine of [...transaction.provisionalMachines]) {
+    if (checkpoint.provisionalMachines.has(machine) || retainedHooks.has(machine)) continue;
+    transaction.provisionalMachines.delete(machine);
+    disposeMachineCell(machine);
   }
 
   const retainedFutures = new Set<FutureCell>();
@@ -2656,6 +2832,10 @@ function commitTransaction(
         case "resource":
           hook.cell.input = hook.input;
           transaction.provisionalResources.delete(hook.cell);
+          committedHooks.push(hook.cell);
+          break;
+        case "machine":
+          transaction.provisionalMachines.delete(hook.cell);
           committedHooks.push(hook.cell);
           break;
         case "future": {
@@ -2967,6 +3147,7 @@ function collectCommitPhaseDisposal(instance: RuntimeModelInstance, pass: Commit
 
   const resources: ResourceCell[] = [];
   const futures: FutureCell[] = [];
+  const machines: MachineCell[] = [];
   for (const hook of instance.hooks) {
     if (hook.kind === "externalStore") {
       hook.generation = hook.nextGeneration;
@@ -2984,6 +3165,8 @@ function collectCommitPhaseDisposal(instance: RuntimeModelInstance, pass: Commit
       resources.push(hook);
     } else if (hook.kind === "future") {
       futures.push(hook);
+    } else if (hook.kind === "machine") {
+      machines.push(hook);
     } else if (hook.kind === "effect" && hook.cleanup !== undefined) {
       const cleanup = hook.cleanup;
       pass.cleanups.push({
@@ -3001,6 +3184,9 @@ function collectCommitPhaseDisposal(instance: RuntimeModelInstance, pass: Commit
   }
   for (const future of futures) {
     pass.cleanups.push({ owner: instance, run: () => disposeFutureCell(future) });
+  }
+  for (const machine of machines) {
+    pass.cleanups.push({ owner: instance, run: () => disposeMachineCell(machine) });
   }
 
   instance.endpoints = new Map();
@@ -3117,6 +3303,7 @@ function disposeInstance(
 
   const resources: ResourceCell[] = [];
   const futures: FutureCell[] = [];
+  const machines: MachineCell[] = [];
   for (const hook of instance.hooks) {
     if (hook.kind === "externalStore") {
       hook.generation = hook.nextGeneration;
@@ -3132,6 +3319,8 @@ function disposeInstance(
       resources.push(hook);
     } else if (hook.kind === "future") {
       futures.push(hook);
+    } else if (hook.kind === "machine") {
+      machines.push(hook);
     }
   }
 
@@ -3142,6 +3331,7 @@ function disposeInstance(
   }
   for (const resource of resources) capture(() => disposeResourceCell(resource));
   for (const future of futures) capture(() => disposeFutureCell(future));
+  for (const machine of machines) capture(() => disposeMachineCell(machine));
   for (const hook of instance.hooks) {
     if (hook.kind === "snapshot" && hook.lease.status === "active") {
       hook.lease.status = "released";
@@ -4760,6 +4950,103 @@ export function useResource<
   return [cell.snapshot as ResourceSnapshot<Reason>, cell.controller as ResourceController<Reason, Actions>];
 }
 
+function requireMachineTarget(target: MachineOperationTarget, operation: string): MachineCell {
+  const cell = target.cell;
+  const owner = target.owner;
+  if (cell === undefined || owner === undefined) {
+    throw new Error(`Behavon useMachine machine is disposed during ${operation}`);
+  }
+  if (owner.status === "active" || owner.status === "constructing") return cell;
+  requireLiveInstance(owner, operation);
+  return cell;
+}
+
+function disposeMachineCell(cell: MachineCell): void {
+  if (cell.disposed) return;
+  cell.disposed = true;
+  cell.runtime.dispose();
+  cell.operationTarget.cell = undefined;
+  cell.operationTarget.owner = undefined;
+}
+
+function createMachineCell(
+  owner: RuntimeModelInstance,
+  type: MachineType<any>,
+  input: unknown,
+  options: MachineOptions | undefined,
+): MachineCell {
+  const definition = machineDefinitions.get(type as object);
+  if (definition === undefined) throw new Error("Behavon.useMachine requires a MachineType created by Behavon.createMachine");
+  const runtime = invokeUserFunction(
+    "useMachine initial term",
+    () => createMachineRuntime(definition, input, options),
+  );
+  const cell = {} as MachineCell;
+  const operationTarget = createRetainedOperationTarget(owner, {
+    kind: "machineController" as const,
+    owner,
+    cell,
+  });
+  // The public controller reaches the runtime only through the operation target, so a disposed Model's
+  // controller does not keep the machine's state alive.
+  const inner = (operation: string, api: "useMachine command" | "useMachine read"): MachineController => {
+    const live = requireMachineTarget(operationTarget, `useMachine ${operation}`);
+    warnEvaluationOperation(api, `'${operation}'`, `machine:${live.owner.id}:${operation}`);
+    return live.runtime.controller;
+  };
+  const controller: MachineController = {
+    get: () => inner("get", "useMachine read").get(),
+    step: (strategy) => inner("step", "useMachine command").step(strategy),
+    apply: (label, strategy) => inner("apply", "useMachine command").apply(label, strategy),
+    rewrite: (maxSteps, strategy) => inner("rewrite", "useMachine command").rewrite(maxSteps, strategy),
+    addRule: (rule) => inner("addRule", "useMachine command").addRule(rule),
+    delRule: (label) => inner("delRule", "useMachine command").delRule(label),
+    replaceRule: (label, rule) => inner("replaceRule", "useMachine command").replaceRule(label, rule),
+    replaceTerm: (next) => inner("replaceTerm", "useMachine command").replaceTerm(next),
+    publish: () => inner("publish", "useMachine command").publish(),
+    trace: Object.freeze({
+      subscribe: (listener: (entry: MachineTraceEntry) => void) => (
+        inner("trace.subscribe", "useMachine read").trace.subscribe(listener)
+      ),
+      read: () => inner("trace.read", "useMachine read").trace.read(),
+    }),
+  };
+  for (const value of Object.values(controller)) {
+    if (typeof value === "function") registerRetainedOperationForTests(value, operationTarget);
+  }
+  runtime.subscribe(() => {
+    const live = operationTarget.cell;
+    if (live !== undefined && !live.disposed) scheduleModel(live.owner, true);
+  });
+  Object.assign(cell, {
+    kind: "machine" as const,
+    owner,
+    type,
+    runtime,
+    controller: Object.freeze(controller),
+    operationTarget,
+    disposed: false,
+  });
+  return cell;
+}
+
+export function useMachine<Input>(
+  type: MachineType<Input>,
+  input: Input,
+  options?: MachineOptions,
+): readonly [meta: MachineMeta, controller: MachineController] {
+  const context = requireContext("useMachine");
+  const existing = activeHook(context, "machine") as MachineCell | undefined;
+  if (existing !== undefined && existing.type !== type) {
+    throw new Error("Behavon.useMachine MachineType changed at the same Hook position");
+  }
+  const cell = existing ?? createMachineCell(context.instance, type, input, options);
+  if (existing === undefined) context.transaction.provisionalMachines.add(cell);
+  context.draft.hooks.push({ kind: "machine", cell });
+  context.hookIndex += 1;
+  return [cell.runtime.getPublished(), cell.controller];
+}
+
 export function useSyncExternalStore<Snapshot>(
   subscribeFunction: (listener: () => void) => () => void,
   getSnapshotFunction: () => Snapshot,
@@ -5389,6 +5676,7 @@ const Behavon = Object.freeze({
   createId,
   createPort,
   createResource,
+  createMachine,
   SnapshotType,
   StateType,
   SignalType,
@@ -5402,6 +5690,7 @@ const Behavon = Object.freeze({
   useEffect,
   useFuture,
   useResource,
+  useMachine,
   useSyncExternalStore,
   useSignal,
   useSlot,
