@@ -99,6 +99,12 @@ export function ReassignedStableCapabilityModel(input: { readonly replacement: (
   Behavon.useEffect(() => setValue(1), []);
   return undefined;
 }
-import type { Model, Signal as PortOnlySignal, Slot as PortOnlySlot } from "behavon";
+
+export function ModelInputSetterModel(instance: ModelInstance<number, number>): undefined {
+  const [, setInput] = Behavon.useModel(instance);
+  Behavon.useEffect(() => setInput(1), []);
+  return undefined;
+}
+import type { Model, ModelInstance, Signal as PortOnlySignal, Slot as PortOnlySlot } from "behavon";
 type AliasAndCustomHookModelPortType = { "callback": PortOnlySignal<any> };
 const aliasAndCustomHookModelPort = Behavon.createPort<AliasAndCustomHookModelPortType>({ "callback": Behavon.SignalType() });

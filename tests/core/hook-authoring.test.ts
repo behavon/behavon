@@ -43,6 +43,9 @@ async function captureScheduledFailure(action: () => void): Promise<unknown> {
   try {
     action();
     await Promise.resolve();
+    // A failed Model ends the Model that observes it one flush later; that report belongs to this capture.
+    await Promise.resolve();
+    await Promise.resolve();
   } finally {
     process.emit = originalEmit;
   }
@@ -259,8 +262,8 @@ describe("runtime-known Hook authoring boundaries", () => {
       setTargetInput = setInput;
       return undefined;
     }
+    // The setter works only while its observer lives. The target's failure then ends the observer too.
     const observer = Behavon.createModel(InputObserver, undefined);
-    observer.dispose();
     const updaterFailure = captureScheduledFailure(() => setTargetInput?.((previous) => {
       // eslint-disable-next-line behavon-hooks/canonical-api -- nested runtime authoring probe intentionally discards the memo value
       Behavon.useMemo(() => 0, []);
@@ -268,6 +271,7 @@ describe("runtime-known Hook authoring boundaries", () => {
     }));
     expect(String(await updaterFailure)).toMatch(/Behavon\.useMemo cannot be called inside useModel input functional updater/);
     expect(() => Behavon.getInterface(target)).toThrow(/disposed/);
+    expect(() => Behavon.getInterface(observer)).toThrow(/disposed/);
   });
 
   it("rejects Hooks in evaluation getters, managed callback bodies, and snapshot updaters", () => {

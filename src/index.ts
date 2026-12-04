@@ -989,6 +989,8 @@ interface ModelObservationCell extends BaseCell {
   readonly kind: "model";
   target: RuntimeModelInstance;
   output: unknown;
+  /** The relation this Hook position currently holds with its target. */
+  relation: ModelInputOperationTarget;
 }
 
 interface StateOperationTarget {
@@ -1009,8 +1011,12 @@ interface MutableOperationTarget {
   cell: MutableCell | undefined;
 }
 
+// One observing Hook position bound to one target. The setter belongs to this relation, not to the target:
+// it works from the commit that binds the relation until the observing Model's cleanup has run.
 interface ModelInputOperationTarget {
   readonly kind: "modelInputSetter";
+  readonly setter: StateSetter<unknown>;
+  status: "pending" | "active" | "ended";
   instance: RuntimeModelInstance | undefined;
 }
 
@@ -1136,7 +1142,6 @@ type RetainedOperationTarget =
   | StateOperationTarget
   | ReducerOperationTarget
   | MutableOperationTarget
-  | ModelInputOperationTarget
   | ExternalStoreOperationTarget
   | ResourceOperationTarget
   | FutureOperationTarget
@@ -1310,6 +1315,7 @@ interface ModelDraftCell {
   readonly cell: ModelObservationCell;
   readonly target: RuntimeModelInstance;
   readonly output: unknown;
+  readonly relation: ModelInputOperationTarget;
 }
 
 interface UsePortDraft {
@@ -1434,8 +1440,7 @@ interface RuntimeModelInstance {
   input: unknown;
   output: unknown;
   readonly inputQueue: StateUpdate<unknown>[];
-  readonly inputSetter: StateSetter<unknown>;
-  readonly inputOperationTarget: ModelInputOperationTarget;
+  // At most one cell: a Model instance is observed by one parent at a time.
   readonly observers: Set<ModelObservationCell>;
   terminalError: unknown;
   hasTerminalError: boolean;
@@ -1470,6 +1475,9 @@ let flushing = false;
 let flushQueued = false;
 let currentCommitPhasePass: CommitPhasePass | undefined;
 const scheduledModels = new Set<RuntimeModelInstance>();
+// Targets whose observation was released and that no other parent may take yet: until the releasing
+// parent's cleanup has run, and, inside a flush, until that flush ends. The value is the releasing cell.
+const heldModelTargets = new Map<RuntimeModelInstance, ModelObservationCell>();
 const activeConnections = new Set<ConnectionRecord>();
 type TransactionLifecycle = "started" | "committed" | "rolledback";
 
@@ -1856,8 +1864,7 @@ function invokeMutableUpdate<State>(
 
 function scrubRetainedOperationTargets(instance: RuntimeModelInstance): void {
   for (const target of instance.retainedOperationTargets) {
-    if (target.kind === "modelInputSetter") target.instance = undefined;
-    else if (target.kind === "resourceController") {
+    if (target.kind === "resourceController") {
       target.cell = undefined;
       target.owner = undefined;
       target.cleanupWindow = false;
@@ -1876,10 +1883,51 @@ function scrubRetainedOperationTargets(instance: RuntimeModelInstance): void {
   instance.retainedOperationTargets.clear();
 }
 
+function createModelRelation(): ModelInputOperationTarget {
+  const relation: ModelInputOperationTarget = {
+    kind: "modelInputSetter",
+    setter: (update) => invokeModelInputUpdate(relation, update),
+    status: "pending",
+    instance: undefined,
+  };
+  registerRetainedOperationForTests(relation.setter, relation);
+  return relation;
+}
+
+// Keeps a released target out of other parents' reach; see heldModelTargets.
+function holdReleasedModelTarget(target: RuntimeModelInstance, cell: ModelObservationCell): void {
+  if (target.status === "disposing" || target.status === "disposed") return;
+  heldModelTargets.set(target, cell);
+}
+
+// Runs after the observing Model's cleanup: from here the relation's setter throws.
+function endModelRelation(relation: ModelInputOperationTarget, cell: ModelObservationCell): void {
+  const target = relation.instance;
+  relation.status = "ended";
+  relation.instance = undefined;
+  if (target !== undefined && !flushing && heldModelTargets.get(target) === cell) {
+    heldModelTargets.delete(target);
+  }
+}
+
+function endModelRelations(cells: readonly ModelObservationCell[]): void {
+  for (const cell of cells) endModelRelation(cell.relation, cell);
+}
+
 function invokeModelInputUpdate(
   target: ModelInputOperationTarget,
   update: StateUpdate<unknown>,
 ): void {
+  if (target.status === "pending") {
+    throw new Error(
+      "Behavon.useModel input setter is not bound: the evaluation that returned it has not been committed",
+    );
+  }
+  if (target.status === "ended") {
+    throw new Error(
+      "Behavon.useModel input setter is not bound: the Model that received it no longer observes that instance",
+    );
+  }
   const instance = target.instance;
   if (instance === undefined || instance.status === "disposing" || instance.status === "disposed") {
     throw new Error("Behavon.useModel input setter requires a live Model instance");
@@ -2027,6 +2075,7 @@ function flushScheduledModels(): void {
     }
   } finally {
     flushing = false;
+    heldModelTargets.clear();
     if (scheduledModels.size > 0) queueFlush();
   }
 }
@@ -2128,13 +2177,6 @@ function finalizeEvaluationTransaction(transaction: EvaluationTransaction): void
 function createModelInstance(model: UnknownModel, input: unknown, transaction: EvaluationTransaction): RuntimeModelInstance {
   const instance = {} as RuntimeModelInstance;
   const disposeFunction = () => disposeInstance(instance, true);
-  const inputOperationTarget = {
-    kind: "modelInputSetter" as const,
-    instance,
-  };
-  const inputSetter: StateSetter<unknown> = (update) => {
-    invokeModelInputUpdate(inputOperationTarget, update);
-  };
   Object.assign(instance, {
     id: nextModelId++,
     model,
@@ -2143,8 +2185,6 @@ function createModelInstance(model: UnknownModel, input: unknown, transaction: E
     input,
     output: undefined,
     inputQueue: [],
-    inputSetter,
-    inputOperationTarget,
     observers: new Set<ModelObservationCell>(),
     terminalError: undefined,
     hasTerminalError: false,
@@ -2158,8 +2198,6 @@ function createModelInstance(model: UnknownModel, input: unknown, transaction: E
     evaluating: false,
     retainedOperationTargets: new Set<RetainedOperationTarget>(),
   });
-  instance.retainedOperationTargets.add(inputOperationTarget);
-  registerRetainedOperationForTests(inputSetter, inputOperationTarget);
   const ref = createRefProxy(instance);
   const dependencyProxy = createDependencyProxy(instance);
   Object.assign(instance, { ref, dependencyProxy });
@@ -2771,6 +2809,7 @@ function commitTransaction(
   const cleanupSources: CommitPhaseCleanupSource[] = [];
   const observersToSchedule = new Set<RuntimeModelInstance>();
   const futureTransitions: Array<readonly [FutureCell, FutureTransition]> = [];
+  const endedModelRelations: Array<readonly [ModelInputOperationTarget, ModelObservationCell]> = [];
 
   for (const draft of transaction.order) {
     const instance = draft.instance;
@@ -2850,12 +2889,24 @@ function commitTransaction(
           break;
         }
         case "model": {
-          if (hook.cell.target !== hook.target) {
-            hook.cell.target.observers.delete(hook.cell);
+          const relation = hook.relation;
+          if (relation.status === "pending") {
+            const previous = hook.cell.relation;
+            if (previous !== relation) {
+              // The previous relation stays usable until this commit's cleanups have run.
+              if (hook.cell.target.observers.delete(hook.cell)) {
+                holdReleasedModelTarget(hook.cell.target, hook.cell);
+              }
+              endedModelRelations.push([previous, hook.cell]);
+              hook.cell.relation = relation;
+            }
             hook.cell.target = hook.target;
+            relation.instance = hook.target;
+            relation.status = "active";
           }
           hook.cell.output = hook.output;
           hook.target.observers.add(hook.cell);
+          if (heldModelTargets.get(hook.target) === hook.cell) heldModelTargets.delete(hook.target);
           committedHooks.push(hook.cell);
           break;
         }
@@ -2959,7 +3010,11 @@ function commitTransaction(
       }
     }
   }
-  runCommitPhasePass(pass);
+  try {
+    runCommitPhasePass(pass);
+  } finally {
+    for (const [relation, cell] of endedModelRelations) endModelRelation(relation, cell);
+  }
 
   for (const [cell, transition] of futureTransitions) publishFutureTransition(cell, transition);
 
@@ -3087,16 +3142,25 @@ function isCurrentEffectAttempt(cell: EffectCell, attempt: EffectActivationAttem
   return cell.attempt === attempt && isCurrentCommittedHook(cell);
 }
 
-function releaseModelObservations(instance: RuntimeModelInstance): void {
+// Detaches the instance from the targets it observes and returns those cells. Their setters keep working
+// until the caller ends the relations, which it does after the instance's cleanup has run.
+function releaseModelObservations(instance: RuntimeModelInstance): ModelObservationCell[] {
+  const released: ModelObservationCell[] = [];
   for (const hook of instance.hooks) {
-    if (hook.kind === "model") hook.target.observers.delete(hook);
+    if (hook.kind !== "model") continue;
+    if (hook.target.observers.delete(hook)) holdReleasedModelTarget(hook.target, hook);
+    released.push(hook);
   }
+  return released;
 }
 
 function invalidateModelObservers(instance: RuntimeModelInstance): void {
   const observers = [...instance.observers];
   instance.observers.clear();
+  heldModelTargets.delete(instance);
   for (const observer of observers) {
+    // The target is gone, so nothing is left for the relation's setter to reach.
+    endModelRelation(observer.relation, observer);
     if (observer.owner.status === "active") scheduleModel(observer.owner, true);
   }
 }
@@ -3135,7 +3199,7 @@ function collectCommitPhaseDisposal(instance: RuntimeModelInstance, pass: Commit
   scheduledModels.delete(instance);
   instance.scheduled = false;
   instance.independentActivationRequired = false;
-  releaseModelObservations(instance);
+  const releasedObservations = releaseModelObservations(instance);
   invalidateModelObservers(instance);
 
   for (const record of [...activeConnections]) {
@@ -3188,6 +3252,8 @@ function collectCommitPhaseDisposal(instance: RuntimeModelInstance, pass: Commit
   for (const machine of machines) {
     pass.cleanups.push({ owner: instance, run: () => disposeMachineCell(machine) });
   }
+  // Last cleanup of this instance: its useModel setters stop working once its own cleanup has run.
+  pass.cleanups.push({ owner: instance, run: () => endModelRelations(releasedObservations) });
 
   instance.endpoints = new Map();
   instance.status = "disposed";
@@ -3277,7 +3343,7 @@ function disposeInstance(
   scheduledModels.delete(instance);
   instance.scheduled = false;
   instance.independentActivationRequired = false;
-  releaseModelObservations(instance);
+  const releasedObservations = releaseModelObservations(instance);
   invalidateModelObservers(instance);
 
   for (const record of [...activeConnections]) {
@@ -3338,6 +3404,8 @@ function disposeInstance(
       releaseSnapshotOwner(hook.family);
     }
   }
+  // The instance's own cleanup has run: its useModel setters stop working from here.
+  endModelRelations(releasedObservations);
 
   instance.endpoints = new Map();
   instance.status = "disposed";
@@ -5403,6 +5471,36 @@ function assertAcyclicModelObservation(
   }
 }
 
+// A Model instance is a part of one parent at a time: only the Hook position that already observes it
+// may observe it again. Everything else is rejected, whatever order the evaluations run in.
+function assertExclusiveModelObservation(
+  context: EvaluationContext,
+  target: RuntimeModelInstance,
+  existing: ModelObservationCell | undefined,
+): void {
+  const reject = (holder: RuntimeModelInstance, released: boolean): never => {
+    throw new Error(
+      `Behavon.useModel cannot observe Model#${target.id}: ` + (released
+        ? `Model#${holder.id} released it during this update, and it can be observed once the update has completed`
+        : `it is already observed by Model#${holder.id}`),
+    );
+  };
+  for (const observer of target.observers) {
+    if (observer !== existing) reject(observer.owner, false);
+  }
+  const held = heldModelTargets.get(target);
+  if (held !== undefined && held !== existing) reject(held.owner, true);
+  for (const hook of context.draft.hooks) {
+    if (hook.kind === "model" && hook.target === target) reject(context.instance, false);
+  }
+  for (const draft of context.transaction.order) {
+    if (draft.instance === context.instance) continue;
+    for (const hook of draft.hooks) {
+      if (hook.kind === "model" && hook.target === target) reject(draft.instance, false);
+    }
+  }
+}
+
 export function useModel<Input, Output, Port extends object = object>(
   instance: ModelInstance<Input, Output, Port>,
 ): ModelHandle<Input, Output>;
@@ -5419,16 +5517,22 @@ export function useModel<Input, Output, Port extends object = object>(
   requireLiveInstance(target, "model observation");
   assertAcyclicModelObservation(context.instance, target, context.transaction);
   const existing = activeHook(context, "model") as ModelObservationCell | undefined;
+  assertExclusiveModelObservation(context, target, existing);
   const output = context.transaction.drafts.get(target)?.output ?? target.output;
+  // The same target at the same Hook position is the same relation, so its setter keeps its identity.
+  const relation = existing !== undefined && existing.target === target && existing.relation.status !== "ended"
+    ? existing.relation
+    : createModelRelation();
   const cell = existing ?? {
     kind: "model" as const,
     owner: context.instance,
     target,
     output,
+    relation,
   };
-  context.draft.hooks.push({ kind: "model", cell, target, output });
+  context.draft.hooks.push({ kind: "model", cell, target, output, relation });
   context.hookIndex += 1;
-  return [output as Output, target.inputSetter as StateSetter<Input>];
+  return [output as Output, relation.setter as StateSetter<Input>];
 }
 
 export function usePort<Ref extends ModelRefBase>(ref: Ref): DependencyProxyForRef<Ref>;

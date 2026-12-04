@@ -26,7 +26,7 @@ counter.dispose()
 
 instance끼리는 두 가지로 이어집니다.
 
-- [`useModel`](./api/useModel.md): 다른 instance의 결과값을 읽고, 그 값이 바뀌면 다시 평가됩니다.
+- [`useModel`](./api/useModel.md): 다른 instance의 결과값을 읽고, 그 값이 바뀌면 다시 평가됩니다. 한 instance를 이렇게 읽을 수 있는 Model은 한 번에 하나입니다.
 - [`usePort`](./api/usePort.md): 다른 instance가 내놓은 Signal·Slot·snapshot id를 씁니다.
 
 필요한 instance는 Model input으로 넘깁니다. `useContext` 같은 암묵적인 주입은 없습니다.

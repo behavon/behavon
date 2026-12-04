@@ -26,7 +26,7 @@ counter.dispose()
 
 Instances are linked in two ways.
 
-- [`useModel`](./api/useModel.md): reads another instance's result and is evaluated again when that value changes.
+- [`useModel`](./api/useModel.md): reads another instance's result and is evaluated again when that value changes. Only one Model at a time can read an instance this way.
 - [`usePort`](./api/usePort.md): uses the Signals, Slots, and snapshot ids another instance exposes.
 
 A Model receives the instances it needs as its input. There is no implicit injection such as `useContext`.

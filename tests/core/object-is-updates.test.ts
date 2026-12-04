@@ -22,6 +22,9 @@ async function captureScheduledFailure(run: () => void, afterCapture?: () => voi
   try {
     run();
     await Promise.resolve();
+    // A failed Model ends the Model that observes it one flush later; that report belongs to this capture.
+    await Promise.resolve();
+    await Promise.resolve();
   } finally {
     process.emit = originalEmit;
   }
@@ -286,8 +289,8 @@ describe("Object.is update bailout", () => {
       return undefined;
     }
 
+    // The setter works only while its observer lives. The child's failure then ends the observer too.
     const observer = Behavon.createModel(Observer, undefined);
-    observer.dispose();
     expect(await captureScheduledFailure(() => {
       setInput?.(() => {
         throw failure;
@@ -300,6 +303,7 @@ describe("Object.is update bailout", () => {
     expect(childEvaluations).toBe(1);
     expect(laterCalls).toBe(0);
     expect(() => Behavon.getInterface(child)).toThrow(/disposed/);
+    expect(() => Behavon.getInterface(observer)).toThrow(/disposed/);
   });
 
   it("E23 performs the initial commit but bails out a same update queued during construction", async () => {
@@ -676,11 +680,11 @@ describe("Object.is update bailout", () => {
     const root = Behavon.createModel(Observer, undefined);
     root.dispose();
     child.dispose();
-    expect(() => setInput?.(2)).toThrow(/requires a live Model instance/);
+    expect(() => setInput?.(2)).toThrow(/input setter is not bound/);
     expect(() => setInput?.((previous) => {
       updaterCalls += 1;
       return previous;
-    })).toThrow(/requires a live Model instance/);
+    })).toThrow(/input setter is not bound/);
     expect({ childEvaluations, childCleanups, updaterCalls }).toEqual({
       childEvaluations: 1,
       childCleanups: 1,

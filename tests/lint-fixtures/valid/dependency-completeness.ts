@@ -35,7 +35,7 @@ export function DependencyCompletenessModel(input: Input): undefined {
     signal();
     slot();
     customCommand();
-  }, [customCommand, output, snapshot, step, user.id]);
+  }, [customCommand, output, setInput, snapshot, step, user.id]);
   Behavon.useSignal(dependencyCompletenessModelPort, "update", update);
 
   const derived = Behavon.useMemo(() => count + input.user.id.length, [count, input.user]);

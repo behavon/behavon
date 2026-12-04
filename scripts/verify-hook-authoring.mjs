@@ -151,6 +151,7 @@ const expectedInvalidDiagnostics = [
   diagnostic("dependency-completeness.ts", exhaustiveDependenciesRule, "missingDependencies", 82, 6),
   diagnostic("dependency-completeness.ts", exhaustiveDependenciesRule, "missingDependencies", 92, 37),
   diagnostic("dependency-completeness.ts", exhaustiveDependenciesRule, "missingDependencies", 99, 40),
+  diagnostic("dependency-completeness.ts", exhaustiveDependenciesRule, "missingDependencies", 105, 40),
   diagnostic("early-return.ts", canonicalRule, "discardedValueHook", 5, 3),
   diagnostic("early-return.ts", reactHooksRule, null, 5, 3),
   diagnostic("evaluation-purity.ts", evaluationPurityRule, "nonLocalMutation", 15, 3),
@@ -804,6 +805,7 @@ assertSuggestionContract(
     { line: 82, column: 6, suggestions: ["[customCommand, user.id]"] },
     { line: 92, column: 37, suggestions: ["[change]"] },
     { line: 99, column: 40, suggestions: ["[setValue]"] },
+    { line: 105, column: 40, suggestions: ["[setInput]"] },
   ],
 );
 

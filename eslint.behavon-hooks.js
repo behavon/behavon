@@ -3053,7 +3053,8 @@ function directStableBehavonHookValue(sourceCode, variable) {
   if (hook === "useFuture") {
     return declaration.id.type === "Identifier" && variable.identifiers.includes(declaration.id);
   }
-  if (hook !== "useState" && hook !== "useLabelState" && hook !== "useReducer" && hook !== "useModel" && hook !== "useSnapshot" && hook !== "useResource" && hook !== "useMachine") return false;
+  // useModel is not listed: its setter belongs to the relation with one target and is replaced when the target changes.
+  if (hook !== "useState" && hook !== "useLabelState" && hook !== "useReducer" && hook !== "useSnapshot" && hook !== "useResource" && hook !== "useMachine") return false;
   if (declaration.id.type !== "ArrayPattern") return false;
   const stableElement = declaration.id.elements[1];
   return stableElement?.type === "Identifier" && variable.identifiers.includes(stableElement);

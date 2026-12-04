@@ -1,6 +1,6 @@
 # `useModel(instance)`
 
-다른 instance의 결과값을 읽고, 그 instance의 input을 바꾸는 함수를 함께 받습니다.
+다른 instance의 결과값을 읽고, 그 instance의 input을 바꾸는 함수를 함께 받습니다. 한 instance를 이렇게 관찰할 수 있는 Model은 한 번에 하나입니다.
 
 ```ts
 function useModel<Input, Output>(
@@ -15,11 +15,14 @@ function useModel<Input, Output>(
 ## 반환값
 
 - `output`: 대상이 마지막으로 확정한 결과값.
-- `setInput(next)` / `setInput(previous => next)`: 대상의 input을 바꿉니다. 대상은 다음 microtask에 다시 평가됩니다.
+- `setInput(next)` / `setInput(previous => next)`: 대상의 input을 바꿉니다. 대상은 다음 microtask에 다시 평가됩니다. 대상이 같은 동안에는 같은 함수이고, 대상이 바뀌면 새 함수입니다.
 
 ## 동작
 
 - 대상의 결과값이 바뀌면 이 Model도 다시 평가됩니다.
+- 한 instance를 관찰할 수 있는 Model은 한 번에 하나입니다. 다른 Model이 관찰하고 있는 instance를 넘기거나, 한 Model에서 같은 instance를 두 번 넘기면 오류입니다. 여러 Model이 한 instance를 써야 하면 [`usePort`](./usePort.md)를 씁니다.
+- 관찰하던 Model이 종료되거나 다른 instance를 관찰하게 되면, 원래의 instance는 다른 Model이 관찰할 수 있습니다. 다만 Model들이 다시 평가되는 동안에 그렇게 된 instance는, 그 평가가 모두 끝난 뒤에 관찰할 수 있습니다.
+- `setInput`은 이 Model이 그 instance를 관찰하는 동안에만 부를 수 있습니다. 이 Model이 종료되거나 다른 instance를 관찰하게 된 뒤에 부르면 오류입니다. 그때 실행되는 Effect 정리 함수 안에서는 부를 수 있습니다.
 - 대상을 소유하지 않습니다. 관찰을 그만둬도 대상은 살아 있고, 끝내려면 대상의 `dispose()`를 부릅니다.
 - 대상이 종료되면 이 Model도 종료됩니다([오류와 종료](../core-concepts.md#오류와-종료)).
 - 자기 자신이나 서로를 관찰하는 순환은 오류입니다.

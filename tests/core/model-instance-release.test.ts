@@ -186,7 +186,7 @@ describe("disposed ModelInstance terminal graph release", () => {
 });
 
 describe("retained Model operation terminal graph release", () => {
-  it("separates consumer cleanup from instance-owned setter terminal release", async () => {
+  it("releases a consumer's state setter and its useModel setter when the consumer is disposed", async () => {
     let stateSetter: StateSetter<number> | undefined;
     let modelSetter: StateSetter<number> | undefined;
     let renderCount = 0;
@@ -216,7 +216,11 @@ describe("retained Model operation terminal graph release", () => {
     root.dispose();
     expectRetainedOperationReleased(firstStateSetter, "stateSetter");
     expect(() => firstStateSetter(2)).not.toThrow();
-    expect(() => modelSetter?.(2)).not.toThrow();
+    // The useModel setter belonged to the consumer's relation with the child, which ended with the consumer.
+    const modelTarget = inspectRetainedOperationForTests(modelSetter as Function);
+    expect(modelTarget.kind).toBe("modelInputSetter");
+    expect(modelTarget.instance).toBeUndefined();
+    expect(() => modelSetter?.(2)).toThrow(/input setter is not bound/);
 
     function CrossOwner(): undefined {
       firstStateSetter(3);
@@ -226,10 +230,7 @@ describe("retained Model operation terminal graph release", () => {
       /useState setter for target Model#\d+ cannot be called while evaluating source Model#\d+/,
     );
     child.dispose();
-    const modelTarget = inspectRetainedOperationForTests(modelSetter as Function);
-    expect(modelTarget.kind).toBe("modelInputSetter");
-    expect(modelTarget.instance).toBeUndefined();
-    expect(() => modelSetter?.(3)).toThrow(/requires a live Model instance/);
+    expect(() => modelSetter?.(3)).toThrow(/input setter is not bound/);
   });
 
   it("detaches an externally retained listener after normal disposal and cleanup failure", () => {

@@ -26,6 +26,9 @@ async function captureScheduledFailure(trigger: () => void): Promise<unknown> {
   try {
     trigger();
     await Promise.resolve();
+    // A failed Model ends the Model that observes it one flush later; that report belongs to this capture.
+    await Promise.resolve();
+    await Promise.resolve();
   } finally {
     process.emit = originalEmit;
   }
@@ -123,13 +126,14 @@ describe("user-code failure boundaries", () => {
       return undefined;
     }
 
+    // The setter works only while its observer lives. The child's failure then ends the observer too.
     const observer = Behavon.createModel(Observer, undefined);
-    observer.dispose();
     expect(await captureScheduledFailure(() => setInput?.(() => {
       throw failure;
     }))).toBe(failure);
     expect(childEvaluations).toBe(1);
     expect(() => Behavon.getInterface(child)).toThrow(/disposed/);
+    expect(() => Behavon.getInterface(observer)).toThrow(/disposed/);
   });
 
   it("B05 preserves a memo factory failure and the latest successful endpoint registry", async () => {
@@ -567,10 +571,11 @@ describe("user-code failure boundaries", () => {
       return undefined;
     }
 
+    // The setter works only while its observer lives. The child's failure then ends the observer too.
     const observer = Behavon.createModel(Observer, undefined);
-    observer.dispose();
     expect(await captureScheduledFailure(() => setInput?.(2))).toBe(failure);
     expect(() => Behavon.getInterface(child)).toThrow(/disposed/);
+    expect(() => Behavon.getInterface(observer)).toThrow(/disposed/);
     expect(() => child.ping()).toThrow(/disposed/);
     expect(pingCalls).toBe(0);
     expect(observedStates).toEqual([]);
