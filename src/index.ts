@@ -5518,7 +5518,8 @@ export function useModel<Input, Output, Port extends object = object>(
   assertAcyclicModelObservation(context.instance, target, context.transaction);
   const existing = activeHook(context, "model") as ModelObservationCell | undefined;
   assertExclusiveModelObservation(context, target, existing);
-  const output = context.transaction.drafts.get(target)?.output ?? target.output;
+  const targetDraft = context.transaction.drafts.get(target);
+  const output = targetDraft !== undefined ? targetDraft.output : target.output;
   // The same target at the same Hook position is the same relation, so its setter keeps its identity.
   const relation = existing !== undefined && existing.target === target && existing.relation.status !== "ended"
     ? existing.relation

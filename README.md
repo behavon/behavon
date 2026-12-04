@@ -41,6 +41,8 @@ To show values in React, see [Getting started](./docs/en/getting-started.md#conn
 
 - [Getting started](./docs/en/getting-started.md)
 - [Core concepts](./docs/en/core-concepts.md)
+- [Scheduling](./docs/en/scheduling.md)
+- [Lifecycle](./docs/en/lifecycle.md)
 - [Table of contents and API](./docs/en/README.md)
 - [Use-case examples](./examples/en/README.md)
 - [What I Found in React Hooks — and Why I Built Behavon](./docs/essays/why-i-built-behavon.md)

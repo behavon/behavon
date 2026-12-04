@@ -289,6 +289,212 @@ describe("labeled transactions", () => {
     child.dispose();
   });
 
+  it("reads a null output that the observed Model produced in the same commit", () => {
+    interface ChildPort {
+      clear: Signal;
+    }
+    interface ParentPort {
+      execute: Signal;
+    }
+    const childPort = Behavon.createPort<ChildPort>({ clear: Behavon.SignalType() });
+    const parentPort = Behavon.createPort<ParentPort>({ execute: Behavon.SignalType() });
+    const childStates = Behavon.createId({ value: Behavon.StateType<string | null>() });
+    const parentStates = Behavon.createId({ count: Behavon.StateType<number>() });
+    const Child: Model<undefined, string | null, ChildPort> = () => {
+      const [value] = Behavon.useLabelState<string | null>(childStates.value, "a");
+      const clear = Behavon.useCallback(() => {
+        const id = Behavon.createId();
+        Behavon.transaction.start(id, [childStates.value]);
+        Behavon.transaction.run(id, ({ set }) => set(childStates.value, null));
+        Behavon.transaction.commit(id);
+      }, []);
+      Behavon.useSignal(childPort, "clear", clear);
+      Behavon.useExport(childPort, "clear");
+      return value;
+    };
+    const Parent: Model<{
+      child: ModelInstance<undefined, string | null, ChildPort>;
+    }, { count: number; value: string | null }, ParentPort> = (input) => {
+      const child = input.child;
+      const [childValue] = Behavon.useModel(child);
+      const [count] = Behavon.useLabelState(parentStates.count, 0);
+      const execute = Behavon.useCallback(() => {
+        const id = Behavon.createId();
+        Behavon.transaction.start(id, [parentStates.count]);
+        Behavon.transaction.run(id, ({ set }) => {
+          set(parentStates.count, 1);
+          child.clear();
+        });
+        Behavon.transaction.commit(id);
+      }, [child]);
+      Behavon.useSignal(parentPort, "execute", execute);
+      Behavon.useExport(parentPort, "execute");
+      return { count, value: childValue };
+    };
+    const child = Behavon.createModel(Child, undefined);
+    const parent = Behavon.createModel(Parent, { child });
+    expect(outputOf(parent as object)).toStrictEqual({ count: 0, value: "a" });
+    parent.execute();
+    expect(outputOf(child as object)).toBe(null);
+    expect(outputOf(parent as object)).toStrictEqual({ count: 1, value: null });
+    parent.dispose();
+    child.dispose();
+  });
+
+  it("reads an undefined output that the observed Model produced in the same commit", () => {
+    interface ChildPort {
+      clear: Signal;
+    }
+    interface ParentPort {
+      execute: Signal;
+    }
+    const childPort = Behavon.createPort<ChildPort>({ clear: Behavon.SignalType() });
+    const parentPort = Behavon.createPort<ParentPort>({ execute: Behavon.SignalType() });
+    const childStates = Behavon.createId({ value: Behavon.StateType<string | undefined>() });
+    const parentStates = Behavon.createId({ count: Behavon.StateType<number>() });
+    const Child: Model<undefined, string | undefined, ChildPort> = () => {
+      const [value] = Behavon.useLabelState<string | undefined>(childStates.value, "a");
+      const clear = Behavon.useCallback(() => {
+        const id = Behavon.createId();
+        Behavon.transaction.start(id, [childStates.value]);
+        Behavon.transaction.run(id, ({ set }) => set(childStates.value, undefined));
+        Behavon.transaction.commit(id);
+      }, []);
+      Behavon.useSignal(childPort, "clear", clear);
+      Behavon.useExport(childPort, "clear");
+      return value;
+    };
+    const Parent: Model<{
+      child: ModelInstance<undefined, string | undefined, ChildPort>;
+    }, { count: number; value: string | undefined }, ParentPort> = (input) => {
+      const child = input.child;
+      const [childValue] = Behavon.useModel(child);
+      const [count] = Behavon.useLabelState(parentStates.count, 0);
+      const execute = Behavon.useCallback(() => {
+        const id = Behavon.createId();
+        Behavon.transaction.start(id, [parentStates.count]);
+        Behavon.transaction.run(id, ({ set }) => {
+          set(parentStates.count, 1);
+          child.clear();
+        });
+        Behavon.transaction.commit(id);
+      }, [child]);
+      Behavon.useSignal(parentPort, "execute", execute);
+      Behavon.useExport(parentPort, "execute");
+      return { count, value: childValue };
+    };
+    const child = Behavon.createModel(Child, undefined);
+    const parent = Behavon.createModel(Parent, { child });
+    expect(outputOf(parent as object)).toStrictEqual({ count: 0, value: "a" });
+    parent.execute();
+    expect(outputOf(child as object)).toBe(undefined);
+    expect(outputOf(parent as object)).toStrictEqual({ count: 1, value: undefined });
+    parent.dispose();
+    child.dispose();
+  });
+
+  it.each([
+    ["0", 0],
+    ["an empty string", ""],
+    ["false", false],
+  ] as const)("reads %s that the observed Model produced in the same commit", (_name, next) => {
+    type Value = string | number | boolean;
+    interface ChildPort {
+      clear: Signal;
+    }
+    interface ParentPort {
+      execute: Signal;
+    }
+    const childPort = Behavon.createPort<ChildPort>({ clear: Behavon.SignalType() });
+    const parentPort = Behavon.createPort<ParentPort>({ execute: Behavon.SignalType() });
+    const childStates = Behavon.createId({ value: Behavon.StateType<Value>() });
+    const parentStates = Behavon.createId({ count: Behavon.StateType<number>() });
+    const Child: Model<undefined, Value, ChildPort> = () => {
+      const [value] = Behavon.useLabelState<Value>(childStates.value, "a");
+      const clear = Behavon.useCallback(() => {
+        const id = Behavon.createId();
+        Behavon.transaction.start(id, [childStates.value]);
+        Behavon.transaction.run(id, ({ set }) => set(childStates.value, next));
+        Behavon.transaction.commit(id);
+      }, []);
+      Behavon.useSignal(childPort, "clear", clear);
+      Behavon.useExport(childPort, "clear");
+      return value;
+    };
+    const Parent: Model<{
+      child: ModelInstance<undefined, Value, ChildPort>;
+    }, { count: number; value: Value }, ParentPort> = (input) => {
+      const child = input.child;
+      const [childValue] = Behavon.useModel(child);
+      const [count] = Behavon.useLabelState(parentStates.count, 0);
+      const execute = Behavon.useCallback(() => {
+        const id = Behavon.createId();
+        Behavon.transaction.start(id, [parentStates.count]);
+        Behavon.transaction.run(id, ({ set }) => {
+          set(parentStates.count, 1);
+          child.clear();
+        });
+        Behavon.transaction.commit(id);
+      }, [child]);
+      Behavon.useSignal(parentPort, "execute", execute);
+      Behavon.useExport(parentPort, "execute");
+      return { count, value: childValue };
+    };
+    const child = Behavon.createModel(Child, undefined);
+    const parent = Behavon.createModel(Parent, { child });
+    expect(outputOf(parent as object)).toStrictEqual({ count: 0, value: "a" });
+    parent.execute();
+    expect(outputOf(child as object)).toBe(next);
+    expect(outputOf(parent as object)).toStrictEqual({ count: 1, value: next });
+    parent.dispose();
+    child.dispose();
+  });
+
+  it("rejects transaction.commit while a Model is being evaluated", () => {
+    const id = Behavon.createId();
+    const Committer: Model<undefined, undefined> = () => {
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- runtime probe: commit during evaluation must be rejected
+      Behavon.transaction.commit(id);
+      return undefined;
+    };
+    expect(() => Behavon.createModel(Committer, undefined))
+      .toThrow(/Behavon\.transaction\.commit cannot run while evaluating a Model/);
+  });
+
+  it("rejects transaction.start while a Model is being evaluated", () => {
+    const id = Behavon.createId();
+    const states = Behavon.createId({ value: Behavon.StateType<number>() });
+    const Starter: Model<undefined, undefined> = () => {
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- runtime probe: start during evaluation must be rejected
+      Behavon.transaction.start(id, [states.value]);
+      return undefined;
+    };
+    expect(() => Behavon.createModel(Starter, undefined))
+      .toThrow(/Behavon\.transaction\.start cannot run while evaluating a Model/);
+  });
+
+  it("rejects transaction.run while a Model is being evaluated", () => {
+    const id = Behavon.createId();
+    const Runner: Model<undefined, undefined> = () => {
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- runtime probe: run during evaluation must be rejected
+      Behavon.transaction.run(id, () => undefined);
+      return undefined;
+    };
+    expect(() => Behavon.createModel(Runner, undefined))
+      .toThrow(/Behavon\.transaction\.run cannot run while evaluating a Model/);
+  });
+
+  it("rejects transaction.rollback while a Model is being evaluated", () => {
+    const id = Behavon.createId();
+    const Reverter: Model<undefined, undefined> = () => {
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- runtime probe: rollback during evaluation must be rejected
+      Behavon.transaction.rollback(id);
+      return undefined;
+    };
+    expect(() => Behavon.createModel(Reverter, undefined))
+      .toThrow(/Behavon\.transaction\.rollback cannot run while evaluating a Model/);
+  });
+
   it("treats the same raw TransactionId as independent lifecycle identity in different Models", () => {
     interface Port {
       open: Signal<[amount: number]>;

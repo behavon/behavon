@@ -6,6 +6,8 @@ Behavon은 React Hook 문법으로 React 밖의 상태와 동작을 작성하는
 
 - [시작하기](./getting-started.md): 설치, 첫 Model, React 연결
 - [주요 개념](./core-concepts.md): Model, instance, Port, Signal과 Slot, snapshot, 오류와 종료
+- [스케줄링](./scheduling.md): state를 바꾸면 Model이 언제, 몇 번 다시 평가되는지
+- [수명주기](./lifecycle.md): instance가 만들어지고 종료될 때 일어나는 일과 정리
 - [머신으로 상태 다루기](./machines.md): 규칙으로 상태를 바꾸는 머신을 작은 것부터 만들어 봅니다
 - [Lint 설정](./lint.md): Hook 규칙 검사
 

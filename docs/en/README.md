@@ -6,6 +6,8 @@ Behavon is a library for writing state and behavior outside React with React Hoo
 
 - [Getting started](./getting-started.md): installation, a first Model, connecting to React
 - [Core concepts](./core-concepts.md): Model, instance, Port, Signal and Slot, snapshot, errors and termination
+- [Scheduling](./scheduling.md): when, and how many times, a Model is evaluated again after you change state
+- [Lifecycle](./lifecycle.md): what happens when an instance is created and terminated, and what is cleaned up
 - [Handling state with machines](./machines.md): building machines that change state with rules, starting small
 - [Lint setup](./lint.md): checking the Hook rules
 

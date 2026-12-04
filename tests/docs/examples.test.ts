@@ -204,6 +204,65 @@ describe("docs/ko/core-concepts.md", () => {
   });
 });
 
+describe("docs/ko/scheduling.md", () => {
+  it("applies three queued setters in one re-evaluation", async () => {
+    const { Counter, counter } = await import("./.generated/scheduling-1");
+    const fresh = Behavon.createModel(Counter, undefined);
+    expect(outputOf(fresh)).toBe(0);
+    await settle();
+    expect(outputOf(fresh)).toBe(5);
+    expect(outputOf(counter)).toBe(5);
+    fresh.dispose();
+    counter.dispose();
+  });
+
+  it("re-evaluates the observing Model when the observed result changes", async () => {
+    const { engine, car, radio } = await import("./.generated/scheduling-2");
+    await settle();
+    expect(outputOf(engine)).toBe(3000);
+    expect(outputOf(car)).toBe("rpm 3000");
+    expect(outputOf(radio)).toBe("off");
+    car.dispose();
+    radio.dispose();
+    engine.dispose();
+  });
+
+  it("stops at 3 when the Effect stops changing state", async () => {
+    const { Steps, steps } = await import("./.generated/scheduling-3");
+    const fresh = Behavon.createModel(Steps, undefined);
+    expect(outputOf(fresh)).toBe(0);
+    await settle();
+    expect(outputOf(fresh)).toBe(3);
+    expect(outputOf(steps)).toBe(3);
+    fresh.dispose();
+    steps.dispose();
+  });
+});
+
+describe("docs/ko/lifecycle.md", () => {
+  it("keeps the timer running until dispose and clears it on dispose", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const clearInterval = vi.spyOn(globalThis, "clearInterval");
+    const { Ticker, ticker } = await import("./.generated/lifecycle-1");
+    expect(clearInterval).toHaveBeenCalledTimes(1);
+    expect(() => ticker.dispose()).toThrow(/dispose\(\) called more than once/);
+    const fresh = Behavon.createModel(Ticker, undefined);
+    expect(outputOf(fresh)).toBe(0);
+    vi.advanceTimersByTime(1000);
+    await settle();
+    expect(outputOf(fresh)).toBe(1);
+    fresh.dispose();
+    expect(clearInterval).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("disposes the observing instance first and the observed instance after it", async () => {
+    const { engine, car } = await import("./.generated/lifecycle-2");
+    expect(() => car.dispose()).toThrow(/dispose\(\) called more than once/);
+    expect(() => engine.dispose()).toThrow(/dispose\(\) called more than once/);
+  });
+});
+
 describe("docs/ko/api/createModel.md", () => {
   it("returns an instance that is already disposed at the end of the example", async () => {
     const { Counter, counter } = await import("./.generated/api-createModel-1");

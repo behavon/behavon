@@ -245,6 +245,45 @@ describe("independently owned Model observation", () => {
     expect(inspectModelInstanceForTests(second).status).toBe("disposed");
     base.dispose();
   });
+
+  it.each([
+    ["null", null],
+    ["undefined", undefined],
+    ["0", 0],
+    ["an empty string", ""],
+    ["false", false],
+  ] as const)("reads %s as the committed output of the observed Model", async (_name, value) => {
+    type Value = string | number | boolean | null | undefined;
+    const Target: Model<Value, Value> = (input) => input;
+
+    // The first output of a newly created instance.
+    const created = Behavon.createModel(Target, value);
+    const Reader: Model<undefined, Value> = () => {
+      const [observed] = Behavon.useModel(created);
+      return observed;
+    };
+    const reader = Behavon.createModel(Reader, undefined);
+    expect(inspectModelInstanceForTests(reader).output).toBe(value);
+
+    // An output that a scheduled re-evaluation changes from "a".
+    const changing = Behavon.createModel(Target, "a");
+    const Changer: Model<undefined, Value> = () => {
+      const [observed, setInput] = Behavon.useModel(changing);
+      Behavon.useEffect(() => {
+        if (observed === "a") setInput(value);
+      }, [observed, setInput]);
+      return observed;
+    };
+    const changer = Behavon.createModel(Changer, undefined);
+    expect(inspectModelInstanceForTests(changer).output).toBe("a");
+    await waitFor(() => Object.is(inspectModelInstanceForTests(changer).output, value));
+    expect(inspectModelInstanceForTests(changing).output).toBe(value);
+
+    reader.dispose();
+    created.dispose();
+    changer.dispose();
+    changing.dispose();
+  });
 });
 
 const exclusiveConflict =/Behavon\.useModel cannot observe Model#\d+/;
