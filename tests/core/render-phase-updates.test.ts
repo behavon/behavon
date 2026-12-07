@@ -334,9 +334,19 @@ describe("self render-phase updates", () => {
       return undefined;
     }
 
-    expect(() => Behavon.createModel(Loop, undefined)).toThrow(
-      /Behavon Model#\d+ exceeded 25 render-phase evaluation attempts/,
-    );
+    let failure: unknown;
+    try {
+      Behavon.createModel(Loop, undefined);
+    } catch (error: unknown) {
+      failure = error;
+    }
+    expect(failure).toMatchObject({
+      message: expect.stringMatching(/Behavon Model#\d+ exceeded 25 render-phase evaluation attempts/),
+    });
+    const cause = (failure as Error).cause;
+    expect(cause).toBeInstanceOf(Error);
+    expect((cause as Error).message).toMatch(/Behavon\.useState setter was called while Model#\d+ was being evaluated/);
+    expect((cause as Error).stack).toContain("Loop");
     expect(evaluations).toBe(25);
     expect(inspectSnapshotChannelForTests(channel)).toBeUndefined();
   });
@@ -361,11 +371,63 @@ describe("self render-phase updates", () => {
     }
 
     const root = Behavon.createModel((Model as unknown as Model<any, any, ModelPort3Type>), undefined);
-    expect(await captureScheduledFailure(() => signalOf(root, "enableLoop")())).toMatchObject({
+    const failure = await captureScheduledFailure(() => signalOf(root, "enableLoop")());
+    expect(failure).toMatchObject({
       message: expect.stringMatching(/Behavon Model#\d+ exceeded 25 render-phase evaluation attempts/),
     });
+    const cause = (failure as Error).cause;
+    expect(cause).toBeInstanceOf(Error);
+    expect((cause as Error).message).toMatch(/Behavon\.useState setter was called while Model#\d+ was being evaluated/);
+    expect((cause as Error).stack).toContain("Model");
     expect(evaluations).toBe(26);
     expect(() => Behavon.getInterface(root)).toThrow(/disposed/);
+  });
+
+  it("attaches the useModel input setter call site as the cause of the 25-attempt error", async () => {
+    let targetEvaluations = 0;
+    function Target(input: unknown): undefined {
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- test-only probe records evaluation or dispatch behavior outside supported authoring
+      targetEvaluations += 1;
+      if (typeof input === "function") (input as StateSetter<unknown>)(() => input);
+      return undefined;
+    }
+    const target = Behavon.createModel(Target, undefined);
+    let setTargetInput: StateSetter<unknown> | undefined;
+    function Consumer(): undefined {
+      const [, setInput] = Behavon.useModel(target);
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- test-only probe records evaluation or dispatch behavior outside supported authoring
+      setTargetInput = setInput;
+      return undefined;
+    }
+    const consumer = Behavon.createModel(Consumer, undefined);
+
+    // The Target failure is reported once for the Target and once more when the Consumer's useModel
+    // rethrows the Target's terminal error, so both reports are collected here.
+    const surfaced: unknown[] = [];
+    const originalEmit = process.emit;
+    process.emit = ((event: string | symbol, ...args: unknown[]) => {
+      if (event !== "uncaughtException") return Reflect.apply(originalEmit, process, [event, ...args]) as boolean;
+      surfaced.push(args[0]);
+      return true;
+    }) as typeof process.emit;
+    try {
+      setTargetInput?.(() => setTargetInput);
+      await waitFor(() => surfaced.length === 2);
+    } finally {
+      process.emit = originalEmit;
+    }
+    const failure = surfaced[0];
+    expect(failure).toMatchObject({
+      message: expect.stringMatching(/Behavon Model#\d+ exceeded 25 render-phase evaluation attempts/),
+    });
+    const cause = (failure as Error).cause;
+    expect(cause).toBeInstanceOf(Error);
+    expect((cause as Error).message).toMatch(/Behavon\.useModel setter was called while Model#\d+ was being evaluated/);
+    expect((cause as Error).stack).toContain("Target");
+    expect(surfaced[1]).toBe(failure);
+    expect(targetEvaluations).toBe(26);
+    expect(() => Behavon.getInterface(target)).toThrow(/disposed/);
+    expect(() => Behavon.getInterface(consumer)).toThrow(/disposed/);
   });
 
   it("keeps hook count enforcement across construction retries", () => {

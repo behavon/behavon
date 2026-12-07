@@ -331,7 +331,17 @@ describe("useReducer", () => {
       dispatch();
       return value;
     }
-    expect(() => Behavon.createModel(PureLoop, undefined)).toThrow(/exceeded 25 render-phase evaluation attempts/);
+    let failure: unknown;
+    try {
+      Behavon.createModel(PureLoop, undefined);
+    } catch (error: unknown) {
+      failure = error;
+    }
+    expect(failure).toMatchObject({ message: expect.stringMatching(/exceeded 25 render-phase evaluation attempts/) });
+    const cause = (failure as Error).cause;
+    expect(cause).toBeInstanceOf(Error);
+    expect((cause as Error).message).toMatch(/Behavon\.useReducer dispatch was called while Model#\d+ was being evaluated/);
+    expect((cause as Error).stack).toContain("PureLoop");
     expect(attempts).toBe(25);
   });
 

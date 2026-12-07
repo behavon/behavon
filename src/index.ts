@@ -1411,7 +1411,9 @@ interface EvaluationContext {
   readonly provisionalHooks: ReadonlySet<HookCell>;
   readonly previousAttemptHooks: readonly DraftHook[] | undefined;
   readonly stateProgress: ReadonlyMap<MutableStateSubject, StateProgress>;
+  readonly attempt: number;
   renderPhaseUpdateRequested: boolean;
+  renderPhaseUpdateCause: Error | undefined;
   hookIndex: number;
 }
 
@@ -1733,6 +1735,17 @@ function activeHook(context: EvaluationContext, kind: HookCell["kind"]): HookCel
   return hook;
 }
 
+function requestRenderPhaseUpdate(
+  context: EvaluationContext,
+  api: "useState" | "useLabelState" | "useReducer" | "useModel",
+): void {
+  context.renderPhaseUpdateRequested = true;
+  if (context.attempt !== renderPhaseEvaluationLimit || context.renderPhaseUpdateCause !== undefined) return;
+  context.renderPhaseUpdateCause = new Error(
+    `Behavon.${api} ${api === "useReducer" ? "dispatch" : "setter"} was called while Model#${context.instance.id} was being evaluated`,
+  );
+}
+
 function enqueueStateUpdate<Value>(
   owner: RuntimeModelInstance,
   cell: StateCell,
@@ -1744,7 +1757,7 @@ function enqueueStateUpdate<Value>(
   if (context?.instance === owner) {
     recordStateQueueBaseline(context, cell);
     mutableObserver.enqueue(cell, update);
-    context.renderPhaseUpdateRequested = true;
+    requestRenderPhaseUpdate(context, cell.label === undefined ? "useState" : "useLabelState");
     return;
   }
   const scope = currentTransactionScope;
@@ -1788,7 +1801,7 @@ function enqueueReducerAction(
   if (context?.instance === owner) {
     recordStateQueueBaseline(context, cell);
     mutableObserver.enqueue(cell, action);
-    context.renderPhaseUpdateRequested = true;
+    requestRenderPhaseUpdate(context, "useReducer");
     return;
   }
   const scope = currentTransactionScope;
@@ -1937,7 +1950,7 @@ function invokeModelInputUpdate(
   if (context?.instance === instance) {
     recordInputQueueBaseline(context, instance.inputQueue);
     instance.inputQueue.push(update);
-    context.renderPhaseUpdateRequested = true;
+    requestRenderPhaseUpdate(context, "useModel");
     return;
   }
   instance.inputQueue.push(update);
@@ -2698,7 +2711,9 @@ function prepareModel(instance: RuntimeModelInstance, input: unknown, transactio
         provisionalHooks,
         previousAttemptHooks,
         stateProgress,
+        attempt,
         renderPhaseUpdateRequested: false,
+        renderPhaseUpdateCause: undefined,
         hookIndex: 0,
       };
       currentContext = context;
@@ -2735,6 +2750,7 @@ function prepareModel(instance: RuntimeModelInstance, input: unknown, transactio
       if (!canRetry) {
         throw new Error(
           `Behavon Model#${instance.id} exceeded ${renderPhaseEvaluationLimit} render-phase evaluation attempts`,
+          context.renderPhaseUpdateCause !== undefined ? { cause: context.renderPhaseUpdateCause } : undefined,
         );
       }
 
