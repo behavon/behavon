@@ -20,6 +20,8 @@ A Slot. Inside the same Model it can also be called directly.
 - When another Model takes this Slot out with [`usePort`](./usePort.md) and connects it with [`useConnect`](./useConnect.md), `callback` runs every time the connected Signal is called.
 - A Slot cannot be called on an instance.
 - When called through a connection, `callback` receives the connection information as one more, last argument. Its value for a direct call inside the same Model is not decided yet, so do not rely on it.
+- If `callback` throws synchronously, delivery to the remaining connections stops and the error is thrown to the caller of the Signal.
+- Calling a Slot does not return what `callback` returns. When the caller needs a result, it passes a function as an argument and `callback` hands the result to that function. If `callback` is `async`, the result or the failure after `await` is handed back the same way. If a Promise that was not handed back rejects, nothing receives it, so it becomes an `unhandledRejection` and the Model is not terminated.
 
 ```ts
 interface ConnectionMeta {

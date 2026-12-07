@@ -23,6 +23,7 @@ A Signal. Calling it runs the following right there and returns `undefined`:
 - A declared Signal must be opened with [`useExport`](./useExport.md). Once opened, it can be called on the instance and on the result of [`usePort`](./usePort.md).
 - If a `callback` or a Slot throws, it stops there and the error is thrown to the caller of the Signal.
 - If `callback` changes state, the Model is evaluated again in the next microtask, after the Signal returns.
+- Calling a Signal does not return what `callback` returns. When the caller needs a result, it passes a function as an argument and `callback` hands the result to that function. If `callback` is `async`, the result or the failure after `await` is handed back the same way. If a Promise that was not handed back rejects, nothing receives it, so it becomes an `unhandledRejection` and the Model is not terminated.
 - Call it inside [`useEffect`](./useEffect.md) or a callback, not in the Model body. In development mode, calling it in the body prints a warning.
 
 ## Example

@@ -31,6 +31,8 @@ instance끼리는 두 가지로 이어집니다.
 
 필요한 instance는 Model input으로 넘깁니다. `useContext` 같은 암묵적인 주입은 없습니다.
 
+instance는 각각 따로 평가되고 따로 확정됩니다. 여러 state를 중간 단계 없이 한 번에 확정하거나 함께 되돌려야 하면 [`useLabelState` / `transaction`](./api/transaction.md)을 씁니다.
+
 ## Port
 
 [`createPort`](./api/createPort.md)는 Model이 바깥에 내놓을 이름과 타입을 선언합니다. 선언할 수 있는 것은 세 가지입니다.
@@ -66,7 +68,7 @@ publicCounter.increment()
 
 ## Signal과 Slot
 
-Signal을 부르면 그 Signal의 함수를 실행하고, [`useConnect`](./api/useConnect.md)로 연결된 Slot에 같은 인자를 전달합니다. 모두 그 자리에서 동기로 실행됩니다. 함수 안에서 state를 바꾸면 Model은 다음 microtask에 다시 평가됩니다.
+Signal을 부르면 그 Signal의 함수를 실행하고, [`useConnect`](./api/useConnect.md)로 연결된 Slot에 같은 인자를 전달합니다. 모두 그 자리에서 동기로 실행됩니다. 함수 안에서 state를 바꾸면 Model은 다음 microtask에 다시 평가됩니다. Signal과 Slot이 함께 실행되더라도 각 Model의 확정은 따로 일어납니다.
 
 ## Snapshot
 
@@ -86,7 +88,7 @@ Model이 종료되면(오류든 `dispose()`든) 다음이 일어납니다.
 
 - Effect 정리 함수가 실행되고, 외부 store 구독이 해제되고, Resource가 `abort`되고, 진행 중인 Future가 취소됩니다.
 - 그 Model이 보내거나 받던 연결이 끊깁니다.
-- 그 Model을 `useModel`로 읽던 Model도 종료됩니다. 대상이 오류로 종료됐으면 같은 오류로, `dispose()`됐으면 `disposed during model observation` 오류로 종료되고, 각각 위와 같은 방식으로 보고됩니다.
+- 그 Model을 `useModel`로 읽던 Model도, 다시 평가될 때 다른 살아 있는 instance로 바꾸지 않으면 종료됩니다. 대상이 오류로 종료됐으면 같은 오류로, `dispose()`됐으면 `disposed during model observation` 오류로 종료되고, 각각 위와 같은 방식으로 보고됩니다.
 - 종료된 instance의 Signal을 부르거나, `useModel`·`usePort`·`getInterface`에 넘기면 오류입니다. 종료된 Model의 `useState` setter는 아무 일도 하지 않습니다.
 
 ## 지원 범위

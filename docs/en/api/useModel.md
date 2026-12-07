@@ -24,7 +24,7 @@ function useModel<Input, Output>(
 - When the observing Model is terminated or starts observing a different instance, another Model can observe the original instance. If that happens while Models are being evaluated again, it can be observed only after all of those evaluations have finished.
 - `setInput` can be called only while this Model observes that instance. Calling it after this Model is terminated or has started observing a different instance is an error. It can still be called inside the Effect cleanup functions that run at that point.
 - It does not own the target. The target stays alive after observation stops; call the target's `dispose()` to end it.
-- When the target is terminated, this Model is terminated too ([errors and termination](../core-concepts.md#errors-and-termination)).
+- When the target is terminated, this Model is terminated too ([errors and termination](../core-concepts.md#errors-and-termination)). It is not terminated if that evaluation passes another live instance instead. `useModel` reads the result of a live target; there is no way to keep using the last value of a terminated target or to use that target again. So when you end both, `dispose()` this Model first and the target after it. In the opposite order this Model is terminated with a `disposed during model observation` error, and that error is reported, because if it disappeared silently you could not tell an intended joint termination from a wrong disposal order.
 - Observing itself, or observing each other in a cycle, is an error.
 
 ## Example
@@ -47,3 +47,5 @@ function Doubled(): number {
 const doubled = Behavon.createModel(Doubled, undefined)
 // counter's result becomes 1, and doubled's result becomes 2
 ```
+
+Why `useModel` does not own its target and yet ends with it, and how the first design changed into this one, is written up in [Why useModel Is Not an Ownership Relation](../../essays/why-usemodel-is-not-ownership.md).

@@ -31,6 +31,8 @@ Instances are linked in two ways.
 
 A Model receives the instances it needs as its input. There is no implicit injection such as `useContext`.
 
+Each instance is evaluated and committed on its own. When several states must be committed at once without intermediate steps, or rolled back together, use [`useLabelState` / `transaction`](./api/transaction.md).
+
 ## Port
 
 [`createPort`](./api/createPort.md) declares the names and types a Model exposes. It can declare three kinds of members.
@@ -66,7 +68,7 @@ publicCounter.increment()
 
 ## Signal and Slot
 
-Calling a Signal runs that Signal's function and passes the same arguments to the Slots connected with [`useConnect`](./api/useConnect.md). All of it runs synchronously, right there. If the function changes state, the Model is evaluated again in the next microtask.
+Calling a Signal runs that Signal's function and passes the same arguments to the Slots connected with [`useConnect`](./api/useConnect.md). All of it runs synchronously, right there. If the function changes state, the Model is evaluated again in the next microtask. Even though the Signal and the Slots run together, each Model is committed on its own.
 
 ## Snapshot
 
@@ -86,7 +88,7 @@ When a Model is terminated (by an error or by `dispose()`):
 
 - Effect cleanup functions run, external store subscriptions are released, Resources are `abort`ed, and running Futures are cancelled.
 - The connections that Model sent or received are disconnected.
-- Models that read it with `useModel` are terminated too: with the same error if the target was terminated by an error, or with a `disposed during model observation` error if it was `dispose()`d. Each is reported in the way above.
+- Models that read it with `useModel` are terminated too, unless they switch to another live instance when they are evaluated again: with the same error if the target was terminated by an error, or with a `disposed during model observation` error if it was `dispose()`d. Each is reported in the way above.
 - Calling a Signal of a terminated instance, or passing it to `useModel`, `usePort`, or `getInterface`, is an error. A `useState` setter of a terminated Model does nothing.
 
 ## Supported environment

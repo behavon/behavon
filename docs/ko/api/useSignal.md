@@ -23,6 +23,7 @@ Signal. 부르면 다음을 그 자리에서 실행하고 `undefined`를 반환�
 - 선언한 Signal은 [`useExport`](./useExport.md)로 열어야 합니다. 열면 instance와 [`usePort`](./usePort.md)의 결과에서 부를 수 있습니다.
 - `callback`이나 Slot이 throw하면 거기서 멈추고, 그 오류가 Signal을 부른 쪽으로 throw됩니다.
 - `callback`에서 state를 바꾸면 Model은 Signal이 반환한 뒤 다음 microtask에 다시 평가됩니다.
+- Signal 호출은 `callback`의 반환값을 돌려주지 않습니다. 결과를 받아야 하면 부르는 쪽이 함수를 인자로 넘기고, `callback`이 결과를 그 함수로 돌려줍니다. `callback`이 `async`이면 `await`한 뒤의 결과나 실패도 같은 방법으로 돌려줍니다. 돌려주지 않은 Promise가 reject되면 받는 쪽이 없어 `unhandledRejection`이 되고, Model은 종료되지 않습니다.
 - Model 본문에서 부르지 말고 [`useEffect`](./useEffect.md)나 callback 안에서 부릅니다. 개발 모드에서는 본문에서 부르면 경고를 출력합니다.
 
 ## 예제

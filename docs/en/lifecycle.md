@@ -130,6 +130,8 @@ If you created several instances, you must `dispose()` each of them. Dispose the
 
 Doing it in the opposite order causes a problem. In the example above, if `engine` is terminated first, `car` is terminated by an error in the next microtask, and that error is reported.
 
+It is reported as an error because, if `car` silently disappeared without anyone calling `car.dispose()`, you could not tell an intended joint termination from a wrong disposal order. How `useModel` came to end together with its target while not owning it is written up in [Why useModel Is Not an Ownership Relation](../essays/why-usemodel-is-not-ownership.md).
+
 ### When an instance in use is terminated first
 
 It depends on which Hook was using it.
@@ -170,8 +172,8 @@ Be careful with functions made with `useCallback`. If you passed one to a timer 
 
 - **`dispose()` does not wait for asynchronous work to finish.** A Future's run receives an `AbortSignal` and a Resource has its `abort` called, but whether the outside work actually stops depends on that work and on what `abort` does.
 - **What you create yourself in an Effect must be removed by a cleanup function.** If you create a timer, a socket, or an event listener in an Effect, return a cleanup function that removes it. If you do not, it remains even after the Model is terminated.
-- **React does not terminate instances.** When a component leaves the screen the instance stays as it is, so the code that created it must call `dispose()`.
-- **Do not terminate an instance before the screen.** Take down the React screen that reads the snapshot first, and call `dispose()` after that. In the opposite order, the `getSnapshot` the screen was holding throws an error.
+- **React does not terminate instances.** The instance was created by code outside React, and the component only receives it and reads it. The one that created it ends it. When a component leaves the screen the instance stays as it is, so the code that created it must call `dispose()`. Do not `dispose()` an outside instance in a component's `useEffect` cleanup. In development mode, Strict Mode runs the cleanup once and then runs the Effect again; an instance terminated in that cleanup does not come back, and a second `dispose()` is an error.
+- **Do not terminate an instance before the screen.** Take down the React screen that reads the snapshot first, and call `dispose()` after that. In the opposite order, the `getSnapshot` the screen was holding throws an error. Taking down the screen means `root.unmount()` or switching to another screen; after that, the code that created the instance calls `dispose()`.
 - **An instance that is not terminated stays alive.** If a long-running program such as a server creates instances and does not `dispose()` them, their Effects and subscriptions stay until the program ends.
 
 ## Reference

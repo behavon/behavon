@@ -46,6 +46,7 @@ To show values in React, see [Getting started](./docs/en/getting-started.md#conn
 - [Table of contents and API](./docs/en/README.md)
 - [Use-case examples](./examples/en/README.md)
 - [What I Found in React Hooks — and Why I Built Behavon](./docs/essays/why-i-built-behavon.md)
+- [Why useModel Is Not an Ownership Relation](./docs/essays/why-usemodel-is-not-ownership.md)
 
 ## Development commands
 

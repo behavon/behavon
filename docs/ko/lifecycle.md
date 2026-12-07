@@ -130,6 +130,8 @@ instance를 여럿 만들었다면 각각 `dispose()`해야 합니다. 순서는
 
 순서를 반대로 하면 문제가 생깁니다. 위 예제에서 `engine`을 먼저 종료하면, 다음 microtask에 `car`가 오류로 종료되고 그 오류가 보고됩니다.
 
+오류로 알리는 이유는, `car.dispose()`를 부른 적이 없는데 `car`가 조용히 사라지면 의도한 동반 종료인지 해제 순서를 잘못 쓴 것인지 가릴 수 없기 때문입니다. `useModel`이 소유 관계가 아니면서도 대상이 끝나면 함께 끝나게 된 경위는 [useModel이 소유 관계가 아닌 이유](../essays/why-usemodel-is-not-ownership.ko.md)에 적었습니다.
+
 ### 쓰고 있던 instance가 먼저 종료되면
 
 어떤 Hook으로 쓰고 있었느냐에 따라 다릅니다.
@@ -170,8 +172,8 @@ instance가 종료되어도 거기서 받아 둔 함수는 변수에 남아 있�
 
 - **`dispose()`는 비동기 작업이 끝나기를 기다리지 않습니다.** Future의 실행에는 `AbortSignal`이 전달되고 Resource에는 `abort`가 불리지만, 바깥 작업이 실제로 멈추는지는 그 작업과 `abort`가 하는 일에 달려 있습니다.
 - **Effect에서 직접 만든 것은 정리 함수로 없애야 합니다.** 타이머, 소켓, 이벤트 리스너를 Effect에서 만들었다면 그것을 없애는 정리 함수를 반환해야 합니다. 반환하지 않으면 Model이 종료되어도 남습니다.
-- **React는 instance를 종료시키지 않습니다.** 컴포넌트가 화면에서 사라져도 instance는 그대로이므로, 만든 코드가 `dispose()`해야 합니다.
-- **화면보다 instance를 먼저 종료하면 안 됩니다.** snapshot을 읽는 React 화면을 먼저 내리고 그다음에 `dispose()`합니다. 순서가 반대이면 화면이 쥐고 있던 `getSnapshot`이 오류를 냅니다.
+- **React는 instance를 종료시키지 않습니다.** instance를 만든 것은 React 밖의 코드이고, 컴포넌트는 그것을 받아 읽기만 합니다. 만든 쪽이 끝냅니다. 컴포넌트가 화면에서 사라져도 instance는 그대로이므로, 만든 코드가 `dispose()`해야 합니다. 컴포넌트의 `useEffect` 정리 함수에서 바깥 instance를 `dispose()`하지 마세요. Strict Mode는 개발 모드에서 Effect를 한 번 정리하고 다시 실행하는데, 그 정리에서 종료된 instance는 되살아나지 않고 두 번째 `dispose()`는 오류입니다.
+- **화면보다 instance를 먼저 종료하면 안 됩니다.** snapshot을 읽는 React 화면을 먼저 내리고 그다음에 `dispose()`합니다. 순서가 반대이면 화면이 쥐고 있던 `getSnapshot`이 오류를 냅니다. 화면을 내리는 것은 `root.unmount()`이거나 다른 화면으로의 교체이고, 그 뒤에 만든 코드가 `dispose()`합니다.
 - **종료하지 않은 instance는 계속 남습니다.** 서버처럼 오래 실행되는 프로그램에서 instance를 만들고 `dispose()`하지 않으면, 그 instance의 Effect와 구독은 프로그램이 끝날 때까지 유지됩니다.
 
 ## 찾아보기

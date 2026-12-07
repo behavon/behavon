@@ -91,4 +91,6 @@ function CounterButton() {
 }
 ```
 
+`CounterButton` did not create `counter`, so it does not end it either. `counter` stays alive after the component leaves the screen; when it is time to end it, take down the screen first and then let the code that created `counter` call `counter.dispose()`. See [Lifecycle](./lifecycle.md#what-the-runtime-does-not-do-for-you) for details.
+
 Next, read the [core concepts](./core-concepts.md).

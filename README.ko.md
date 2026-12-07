@@ -46,6 +46,7 @@ React에 값을 보여 주는 방법은 [시작하기](./docs/ko/getting-started
 - [전체 목차와 API](./docs/ko/README.md)
 - [사용 사례별 예제](./examples/ko/README.md)
 - [React Hooks에서 내가 발견한 것, 그리고 Behavon을 만든 이유](./docs/essays/why-i-built-behavon.ko.md)
+- [useModel이 소유 관계가 아닌 이유](./docs/essays/why-usemodel-is-not-ownership.ko.md)
 
 ## 개발 명령
 

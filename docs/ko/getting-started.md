@@ -91,4 +91,6 @@ function CounterButton() {
 }
 ```
 
+`CounterButton`은 `counter`를 만들지 않았으므로 끝내지도 않습니다. 컴포넌트가 사라져도 `counter`는 살아 있고, 끝낼 때는 화면을 먼저 내린 뒤 `counter`를 만든 코드가 `counter.dispose()`를 부릅니다. 자세한 것은 [수명주기](./lifecycle.md#런타임이-해-주지-않는-것)에 있습니다.
+
 다음으로 [주요 개념](./core-concepts.md)을 읽어 보세요.

@@ -107,7 +107,7 @@ This rule applies only when the Model was evaluated again because of a setter, `
 
 ## When there are several Models
 
-Models are evaluated one at a time and committed one at a time. Even when several Models are waiting for evaluation, they are not committed all at once.
+Models are evaluated one at a time and committed one at a time. Even when several Models are waiting for evaluation, they are not committed all at once. When they must be committed at once, use a [`transaction`](#transaction).
 
 There is only one case where the runtime passes one Model's change on to another Model by itself: observation with `useModel`. In the example below, `Car` observes `engine`, and `Radio` observes nothing.
 
