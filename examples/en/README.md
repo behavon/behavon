@@ -41,6 +41,8 @@ npm test
 | [forward-chaining](./forward-chaining/) | Deriving new facts from facts, without making a fact that is already there |
 | [linear-logic-kitchen](./linear-logic-kitchen/) | Reasoning with ingredients that are gone once used |
 | [reflective-order](./reflective-order/) | Running rewrite rules with `useMachine`, changing the rules of another running machine |
+| [grid-rollup](./grid-rollup/) | Adding only the changed rows again with `useArrayState`; a parent Model reading the sums with `useModel` and deciding the row count |
+| [grid-events](./grid-events/) | The same grid connected with `useConnect`: telling only the rows whose sum changed with a Signal and receiving in a Slot; two Models that do not know each other, connected by an outside Model |
 | [demo](./demo/) | Picking the cases above in one React app |
 
 ## Common rules

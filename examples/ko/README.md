@@ -41,6 +41,8 @@ npm test
 | [forward-chaining](./forward-chaining/) | 사실에서 새 사실 끌어내기, 이미 있는 사실은 다시 만들지 않기 |
 | [linear-logic-kitchen](./linear-logic-kitchen/) | 쓰면 없어지는 재료로 추론하기 |
 | [reflective-order](./reflective-order/) | `useMachine`으로 재작성 규칙 실행, 실행 중인 다른 머신의 규칙 바꾸기 |
+| [grid-rollup](./grid-rollup/) | `useArrayState`로 바뀐 행만 다시 더하기, 상위 Model이 `useModel`로 합계를 읽고 행 개수를 정하는 계층 집계 |
+| [grid-events](./grid-events/) | 같은 격자를 `useConnect`로 잇기: 합계가 바뀐 행만 Signal로 알리고 Slot에서 받기, 서로 모르는 두 Model을 바깥 Model이 연결 |
 | [demo](./demo/) | 위 사례를 한 React 앱에서 골라 보기 |
 
 ## 공통 규칙

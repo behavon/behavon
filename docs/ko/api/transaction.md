@@ -32,7 +32,7 @@ const transaction: {
 - `run`에서 오류가 나가면 transaction은 되돌려지고 끝나며, 오류는 그대로 throw됩니다.
 - `commit`의 평가가 실패하면 Model이 종료되고 `commit`이 그 오류를 throw합니다.
 - 잠긴 state는 `run` 안에서 `set`으로만 바꿉니다. transaction 밖에서 그 setter를 부르면 transaction이 끝난 뒤 적용됩니다.
-- `run` 안에서 부른 `useState` setter나 `useReducer` dispatch는 transaction에 담기지 않고 끝난 뒤 따로 적용됩니다. 개발 모드에서는 경고를 출력합니다.
+- `run` 안에서 부른 `useState` setter, `useArrayState`의 `setAt`, `useReducer` dispatch는 transaction에 담기지 않고 끝난 뒤 따로 적용됩니다. 개발 모드에서는 경고를 출력합니다.
 - `run` 안에서 다른 Model이 자기 transaction을 `start`하면 바깥 transaction에 합류하고, 가장 바깥 `commit`에서 함께 확정됩니다.
 - transaction을 끝내지 않고 Model이 종료되면 변경은 버려집니다.
 

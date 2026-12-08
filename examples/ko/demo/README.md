@@ -46,6 +46,8 @@ npm run demo:ko
 - 람다 대수
 - 사실에서 결론 끌어내기
 - 재료를 쓰는 부엌
+- 격자 합계 모으기
+- 격자 변화 알리기
 
 [chat](../chat/)은 실제 WebSocket 서버가 필요하고, [api-server](../api-server/)는 Node 서버라서 넣지 않았습니다.
 

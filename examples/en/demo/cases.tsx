@@ -26,6 +26,10 @@ import { Elevator } from "../elevator/elevator";
 import { ElevatorView } from "../elevator/elevator-view";
 import { Family } from "../forward-chaining/family";
 import { FamilyView } from "../forward-chaining/family-view";
+import { createGrid as createEventsGrid } from "../grid-events/wiring";
+import { GridView as EventsGridView } from "../grid-events/grid-view";
+import { createGrid as createRollupGrid } from "../grid-rollup/grid";
+import { GridView as RollupGridView } from "../grid-rollup/grid-view";
 import { Lambda, app, lam, ref } from "../lambda-calculus/lambda";
 import { LambdaView } from "../lambda-calculus/lambda-view";
 import { Kitchen } from "../linear-logic-kitchen/kitchen";
@@ -550,6 +554,62 @@ export const demoCases: readonly DemoCase[] = [
     create() {
       const kitchen = Behavon.createModel(Kitchen, ["flour", "flour", "egg", "milk", "butter", "oven", "pan"]);
       return { element: <KitchenView kitchen={kitchen} />, dispose: () => kitchen.dispose() };
+    },
+  },
+  {
+    id: "grid-rollup",
+    label: "Grid rollup",
+    guide: {
+      summary: "The group table (Groups) reads the row sums of a number grid (Cells). Only the changed rows are added again, and while the sums stay the group table is not evaluated again.",
+      steps: [
+        "In the cell table, click row 1 column 1. The row 1 sum and the total become 1, and 'Rows added again' shows only row 1.",
+        "Type Sales as the name, pick row 2, and click Rename. Only the name of row 2 changes; 'Rows added again' stays.",
+        "Type Costs as the name and click Add group. Both tables get a third row, and 'Rows added again' shows row 3.",
+      ],
+      why: [
+        {
+          code: `for (const r of dirty.indices()) next[r] = sumRow(rows[r]);`,
+          text: "dirty.indices() names only the rows that changed, so only those rows are added again.",
+        },
+        {
+          code: `return same ? previous : next;`,
+          text: "When every sum stays, the previous array is returned. The result is the same, so Groups, which reads it with useModel, is not evaluated again.",
+        },
+        {
+          code: `setTitleAt([row], title);`,
+          text: "Renaming changes only the state of Groups. setCellsInput is not called, so Cells stays as it is.",
+        },
+      ],
+    },
+    create() {
+      const grid = createRollupGrid(["A", "B"]);
+      return { element: <RollupGridView cells={grid.cells} groups={grid.groups} />, dispose: () => grid.dispose() };
+    },
+  },
+  {
+    id: "grid-events",
+    label: "Grid events",
+    guide: {
+      summary: "The number grid (Cells) and the group table (Groups) do not know each other. An outside wiring Model connects Signals to Slots: only the rows whose sum changed are told in one batch, and the receiver fixes its own array.",
+      steps: [
+        "Type C as the name and click Add group. C appears in the group table, and the cell table gets a third row too.",
+        "In the cell table, click row 3 column 2 twice. 'Row 3 sum 1' and 'Row 3 sum 2' stack up under Notices received, and the sum of C becomes 2.",
+        "Type D as the name and click Add group. A fourth row appears, but its sum is still 0, so no notice is added.",
+      ],
+      why: [
+        {
+          code: `Behavon.useConnect(c.rowsChanged, g.applyRowDeltas);`,
+          text: "Connects rowsChanged, sent by Cells, to applyRowDeltas of Groups. Neither Model contains the other's name.",
+        },
+        {
+          code: `if (deltas.length > 0) rowsChanged(deltas);`,
+          text: "In the Effect after the commit, only the dirty paths are added again, and a notice goes out only when some sum differs.",
+        },
+      ],
+    },
+    create() {
+      const grid = createEventsGrid(["A", "B"]);
+      return { element: <EventsGridView cells={grid.cells} groups={grid.groups} />, dispose: () => grid.dispose() };
     },
   },
 ];

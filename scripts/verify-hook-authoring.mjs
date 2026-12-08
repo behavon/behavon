@@ -401,6 +401,18 @@ const expectedInvalidDiagnostics = [
   diagnostic("wrapped-namespace-hook.ts", canonicalRule, "wrappedNamespaceHook", 4, 19),
   diagnostic("wrapped-namespace-hook.ts", canonicalRule, "wrappedNamespaceHook", 5, 16),
   diagnostic("wrapped-namespace-hook.ts", canonicalRule, "computedNamespaceMember", 6, 20),
+  diagnostic("use-array-state.ts", canonicalRule, "discardedValueHook", 8, 16),
+  diagnostic("use-array-state.ts", reactHooksRule, null, 8, 16),
+  diagnostic("use-array-state.ts", evaluationPurityRule, "nonLocalMutation", 10, 5),
+  diagnostic("use-array-state.ts", evaluationPurityRule, "evaluationOperation", 11, 5),
+  diagnostic("use-array-state.ts", canonicalRule, "discardedValueHook", 12, 5),
+  diagnostic("use-array-state.ts", reactHooksRule, null, 12, 5),
+  diagnostic("use-array-state.ts", evaluationPurityRule, "immutableValue", 16, 3),
+  diagnostic("use-array-state.ts", evaluationPurityRule, "immutableValue", 18, 3),
+  diagnostic("use-array-state.ts", evaluationPurityRule, "immutableValue", 20, 3),
+  diagnostic("use-array-state.ts", evaluationPurityRule, "immutableValue", 21, 3),
+  diagnostic("use-array-state.ts", exhaustiveDependenciesRule, "missingDependencies", 22, 70),
+  diagnostic("use-array-state.ts", exhaustiveDependenciesRule, "missingDependencies", 25, 6),
 ];
 
 function failures(results) {

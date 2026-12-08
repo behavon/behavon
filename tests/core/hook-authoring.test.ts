@@ -65,6 +65,7 @@ describe("runtime-known Hook authoring boundaries", () => {
   const nestedExportPort = Behavon.createPort<{ nested: SnapshotRootId<boolean> }>({ nested: Behavon.SnapshotType() });
   const publicHooks: ReadonlyArray<readonly [string, () => unknown]> = [
     ["useState", () => Behavon.useState(0)],
+    ["useArrayState", () => Behavon.useArrayState(null as never)],
     ["useReducer", () => Behavon.useReducer((state: number) => state, 0)],
     ["useLabelState", () => Behavon.useLabelState(nestedStateProbe.value, 0)],
     ["useMutable", () => Behavon.useMutable(0)],
@@ -127,6 +128,28 @@ describe("runtime-known Hook authoring boundaries", () => {
       message: "Behavon.useLabelState StateId changed at the same Hook position",
     });
     expect(() => Behavon.getInterface(labeledStateOwner)).toThrow(/disposed/);
+
+    useSecond = false;
+    rerender = undefined;
+    function StateKindSwapModel(): number {
+      const [, setTick] = Behavon.useState(0);
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- test-only probe retains the rerender trigger
+      rerender = setTick;
+      if (useSecond) {
+        // eslint-disable-next-line react-hooks/rules-of-hooks -- runtime hook-order probe swaps useState with useArrayState
+        const [arr] = Behavon.useArrayState([1]);
+        return arr[0] ?? 0;
+      }
+      // eslint-disable-next-line react-hooks/rules-of-hooks -- runtime hook-order probe swaps useState with useArrayState
+      const [val] = Behavon.useState(1);
+      return val;
+    }
+    const kindSwapOwner = Behavon.createModel(StateKindSwapModel, undefined);
+    useSecond = true;
+    expect(await captureScheduledFailure(() => rerender?.(1))).toMatchObject({
+      message: expect.stringMatching(/Behavon hook order changed in Model#\d+: expected state, received arrayState/),
+    });
+    expect(() => Behavon.getInterface(kindSwapOwner)).toThrow(/disposed/);
 
     useSecond = false;
     rerender = undefined;

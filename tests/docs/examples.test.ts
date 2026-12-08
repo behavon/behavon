@@ -518,3 +518,47 @@ describe("docs/ko/api/transaction.md", () => {
     accounts.dispose();
   });
 });
+
+describe("docs/ko/api/useArrayState.md", () => {
+  it("tracks dirty coordinates across element edits and appended rows", async () => {
+    const { Matrix, dirtyLog, matrix } = await import("./.generated/api-useArrayState-1");
+    await settle();
+    expect(outputOf(matrix)).toEqual([[1, 12], [3, 4], [5, 6]]);
+    matrix.dispose();
+
+    const fresh = Behavon.createModel(Matrix, undefined);
+    expect(Behavon.getSnapshot(dirtyLog)()).toEqual(["(0,0)=1", "(0,1)=2", "(1,0)=3", "(1,1)=4"]);
+    const initialRow1 = (outputOf(fresh) as readonly (readonly number[])[])[1];
+    fresh.add(0, 1, 10);
+    await settle();
+    expect(Behavon.getSnapshot(dirtyLog)()).toEqual(["(0,1)=12"]);
+    expect((outputOf(fresh) as readonly (readonly number[])[])[1]).toBe(initialRow1);
+    fresh.appendRow([5, 6]);
+    await settle();
+    expect(Behavon.getSnapshot(dirtyLog)()).toEqual(["(2,0)=5", "(2,1)=6"]);
+    fresh.dispose();
+  });
+
+  it("coordinates hierarchical two-Model aggregation through useModel", async () => {
+    const { Cells, Groups, cells, groups } = await import("./.generated/api-useArrayState-2");
+    await settle();
+    expect(outputOf(groups)).toEqual(["Alpha:0", "B:5", "C:0"]);
+    groups.dispose();
+    cells.dispose();
+
+    const freshCells = Behavon.createModel(Cells, { seq: 0, rowCount: 2 });
+    const freshGroups = Behavon.createModel(Groups, freshCells);
+    expect(outputOf(freshGroups)).toEqual(["A:0", "B:0"]);
+    freshCells.editCell(1, 0, 5);
+    await settle();
+    expect(outputOf(freshGroups)).toEqual(["A:0", "B:5"]);
+    freshGroups.renameGroup(0, "Alpha");
+    await settle();
+    expect(outputOf(freshGroups)).toEqual(["Alpha:0", "B:5"]);
+    freshGroups.addGroup("C");
+    await settle();
+    expect(outputOf(freshGroups)).toEqual(["Alpha:0", "B:5", "C:0"]);
+    freshGroups.dispose();
+    freshCells.dispose();
+  });
+});

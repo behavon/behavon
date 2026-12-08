@@ -32,7 +32,7 @@ The same as [`useState`](./useState.md), but attaches a `StateId` made with [`cr
 - If an error leaves `run`, the transaction is rolled back and ended, and the error is thrown as is.
 - If the evaluation of `commit` fails, the Model is terminated and `commit` throws the error.
 - Locked states are changed only with `set` inside `run`. Calling their setter outside the transaction applies after the transaction ends.
-- A `useState` setter or `useReducer` dispatch called inside `run` is not part of the transaction and applies separately after it ends. In development mode, it prints a warning.
+- A `useState` setter, a `useArrayState` `setAt`, or a `useReducer` dispatch called inside `run` is not part of the transaction and applies separately after it ends. In development mode, it prints a warning.
 - When another Model starts its own transaction inside `run`, it joins the outer transaction and is committed together at the outermost `commit`.
 - If the Model is terminated without ending the transaction, the changes are discarded.
 

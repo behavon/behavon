@@ -89,7 +89,7 @@ When a Model is terminated (by an error or by `dispose()`):
 - Effect cleanup functions run, external store subscriptions are released, Resources are `abort`ed, and running Futures are cancelled.
 - The connections that Model sent or received are disconnected.
 - Models that read it with `useModel` are terminated too, unless they switch to another live instance when they are evaluated again: with the same error if the target was terminated by an error, or with a `disposed during model observation` error if it was `dispose()`d. Each is reported in the way above.
-- Calling a Signal of a terminated instance, or passing it to `useModel`, `usePort`, or `getInterface`, is an error. A `useState` setter of a terminated Model does nothing.
+- Calling a Signal of a terminated instance, or passing it to `useModel`, `usePort`, or `getInterface`, is an error. A `useState` setter or a `useArrayState` `setAt` of a terminated Model does nothing.
 
 ## Supported environment
 

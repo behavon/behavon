@@ -27,6 +27,15 @@ import {
   registerInterfaceTarget,
 } from "./internal/model-inspection.js";
 import {
+  applyArrayStateUpdates,
+  createInitialArrayStateDirty,
+  EMPTY_ARRAY_STATE_DIRTY,
+  normalizeArrayStatePath,
+  type ArrayStateDirtyPayload,
+  type ArrayStateQueueEntry,
+  type ArrayStateTouchedNode,
+} from "./internal/array-state.js";
+import {
   mutableObserver,
   type MutableStateSubject,
 } from "./internal/mutable-observer.js";
@@ -192,6 +201,132 @@ type DependencyList = readonly unknown[];
 type EffectDependencies = DependencyList | undefined;
 export type StateUpdate<State> = State | ((previous: State) => State);
 export type StateSetter<State> = (update: StateUpdate<State>) => void;
+export type ReadonlyArrays<Value, Depth extends readonly unknown[] = []> =
+  0 extends (1 & Value)
+    ? Value
+    : Depth["length"] extends 6
+      ? Value
+      : Value extends readonly unknown[]
+        ? { readonly [Key in keyof Value]: ReadonlyArrays<Value[Key], readonly [...Depth, unknown]> }
+        : Value;
+export type ArrayIndexOf<Container> =
+  0 extends (1 & Container)
+    ? number
+    : [Extract<Container, readonly unknown[]>] extends [never]
+      ? never
+      : number;
+export type ArrayElementAt<Container, Index extends number> =
+  0 extends (1 & Container)
+    ? any
+    : Container extends readonly unknown[]
+      ? number extends Container["length"]
+        ? number extends Index
+          ? Container[number]
+          : `${Index}` extends keyof Container
+            ? Container[Index & keyof Container]
+            : Container[number]
+        : number extends Index
+          ? Container[number]
+          : `${Index}` extends keyof Container
+            ? Container[Index & keyof Container]
+            : never
+      : never;
+export type ArrayStateUpdate<Value> =
+  [Value] extends [never]
+    ? never
+    : ReadonlyArrays<Value> | ((previous: ReadonlyArrays<Value>) => ReadonlyArrays<Value>);
+export interface ArrayStateSetter<State extends readonly unknown[]> {
+  (path: readonly [], update: ArrayStateUpdate<State>): void;
+  <const I0 extends ArrayIndexOf<State>>(
+    path: readonly [I0],
+    update: ArrayStateUpdate<ArrayElementAt<State, I0>>,
+  ): void;
+  <
+    const I0 extends ArrayIndexOf<State>,
+    const I1 extends ArrayIndexOf<ArrayElementAt<State, I0>>,
+  >(
+    path: readonly [I0, I1],
+    update: ArrayStateUpdate<ArrayElementAt<ArrayElementAt<State, I0>, I1>>,
+  ): void;
+  <
+    const I0 extends ArrayIndexOf<State>,
+    const I1 extends ArrayIndexOf<ArrayElementAt<State, I0>>,
+    const I2 extends ArrayIndexOf<ArrayElementAt<ArrayElementAt<State, I0>, I1>>,
+  >(
+    path: readonly [I0, I1, I2],
+    update: ArrayStateUpdate<ArrayElementAt<ArrayElementAt<ArrayElementAt<State, I0>, I1>, I2>>,
+  ): void;
+  <
+    const I0 extends ArrayIndexOf<State>,
+    const I1 extends ArrayIndexOf<ArrayElementAt<State, I0>>,
+    const I2 extends ArrayIndexOf<ArrayElementAt<ArrayElementAt<State, I0>, I1>>,
+    const I3 extends ArrayIndexOf<ArrayElementAt<ArrayElementAt<ArrayElementAt<State, I0>, I1>, I2>>,
+  >(
+    path: readonly [I0, I1, I2, I3],
+    update: ArrayStateUpdate<
+      ArrayElementAt<ArrayElementAt<ArrayElementAt<ArrayElementAt<State, I0>, I1>, I2>, I3>
+    >,
+  ): void;
+  <
+    const I0 extends ArrayIndexOf<State>,
+    const I1 extends ArrayIndexOf<ArrayElementAt<State, I0>>,
+    const I2 extends ArrayIndexOf<ArrayElementAt<ArrayElementAt<State, I0>, I1>>,
+    const I3 extends ArrayIndexOf<ArrayElementAt<ArrayElementAt<ArrayElementAt<State, I0>, I1>, I2>>,
+    const I4 extends ArrayIndexOf<
+      ArrayElementAt<ArrayElementAt<ArrayElementAt<ArrayElementAt<State, I0>, I1>, I2>, I3>
+    >,
+  >(
+    path: readonly [I0, I1, I2, I3, I4],
+    update: ArrayStateUpdate<
+      ArrayElementAt<
+        ArrayElementAt<ArrayElementAt<ArrayElementAt<ArrayElementAt<State, I0>, I1>, I2>, I3>,
+        I4
+      >
+    >,
+  ): void;
+  <
+    const I0 extends ArrayIndexOf<State>,
+    const I1 extends ArrayIndexOf<ArrayElementAt<State, I0>>,
+    const I2 extends ArrayIndexOf<ArrayElementAt<ArrayElementAt<State, I0>, I1>>,
+    const I3 extends ArrayIndexOf<ArrayElementAt<ArrayElementAt<ArrayElementAt<State, I0>, I1>, I2>>,
+    const I4 extends ArrayIndexOf<
+      ArrayElementAt<ArrayElementAt<ArrayElementAt<ArrayElementAt<State, I0>, I1>, I2>, I3>
+    >,
+    const I5 extends ArrayIndexOf<
+      ArrayElementAt<
+        ArrayElementAt<ArrayElementAt<ArrayElementAt<ArrayElementAt<State, I0>, I1>, I2>, I3>,
+        I4
+      >
+    >,
+  >(
+    path: readonly [I0, I1, I2, I3, I4, I5],
+    update: ArrayStateUpdate<
+      ArrayElementAt<
+        ArrayElementAt<
+          ArrayElementAt<ArrayElementAt<ArrayElementAt<ArrayElementAt<State, I0>, I1>, I2>, I3>,
+          I4
+        >,
+        I5
+      >
+    >,
+  ): void;
+  (
+    path: readonly [number, number, number, number, number, number, number, ...number[]],
+    update: unknown,
+  ): void;
+}
+export interface ArrayStateDirty {
+  readonly isInitial: boolean;
+  readonly isEmpty: boolean;
+  has(...path: readonly number[]): boolean;
+  indices(...prefix: readonly number[]): readonly number[];
+  lengthChanged(...prefix: readonly number[]): boolean;
+}
+export type ArrayStateHandle<State extends readonly unknown[]> = readonly [
+  state: ReadonlyArrays<State>,
+  setAt: ArrayStateSetter<State>,
+  dirty: ArrayStateDirty,
+];
 type ReducerActionArgs = [] | [unknown];
 export type Reducer<State, ActionArgs extends ReducerActionArgs> = (
   state: State,
@@ -919,6 +1054,15 @@ interface ReducerCell extends BaseCell, MutableStateSubject {
   readonly operationTarget: ReducerOperationTarget;
 }
 
+interface ArrayStateCell extends BaseCell, MutableStateSubject {
+  readonly kind: "arrayState";
+  value: readonly unknown[];
+  readonly queue: ArrayStateQueueEntry[];
+  readonly setAt: (...args: readonly unknown[]) => void;
+  readonly operationTarget: ArrayStateOperationTarget;
+  hasCommitted: boolean;
+}
+
 interface MutableCell extends BaseCell {
   readonly kind: "mutable";
   value: unknown;
@@ -1003,6 +1147,12 @@ interface ReducerOperationTarget {
   readonly kind: "reducerDispatch";
   readonly owner: RuntimeModelInstance;
   cell: ReducerCell | undefined;
+}
+
+interface ArrayStateOperationTarget {
+  readonly kind: "arrayStateSetter";
+  readonly owner: RuntimeModelInstance;
+  cell: ArrayStateCell | undefined;
 }
 
 interface MutableOperationTarget {
@@ -1141,6 +1291,7 @@ interface MachineCell extends BaseCell {
 type RetainedOperationTarget =
   | StateOperationTarget
   | ReducerOperationTarget
+  | ArrayStateOperationTarget
   | MutableOperationTarget
   | ExternalStoreOperationTarget
   | ResourceOperationTarget
@@ -1200,6 +1351,7 @@ interface ExportCell extends BaseCell {
 type HookCell =
   | StateCell
   | ReducerCell
+  | ArrayStateCell
   | MutableCell
   | MemoCell
   | CallbackCell
@@ -1227,6 +1379,14 @@ interface ReducerDraft {
   readonly cell: ReducerCell;
   readonly value: unknown;
   readonly consumed: number;
+}
+
+interface ArrayStateDraft {
+  readonly kind: "arrayState";
+  readonly cell: ArrayStateCell;
+  readonly value: readonly unknown[];
+  readonly consumed: number;
+  readonly touched: ArrayStateTouchedNode | undefined;
 }
 
 interface MutableDraft {
@@ -1354,6 +1514,7 @@ interface ExportDraft {
 type DraftHook =
   | StateDraft
   | ReducerDraft
+  | ArrayStateDraft
   | MutableDraft
   | MemoDraft
   | CallbackDraft
@@ -1420,6 +1581,7 @@ interface EvaluationContext {
 interface StateProgress {
   readonly value: unknown;
   readonly consumed: number;
+  readonly touched?: ArrayStateTouchedNode | undefined;
 }
 
 interface EvaluationAttemptCheckpoint {
@@ -1503,6 +1665,7 @@ const transactionScopesByOwner = new WeakMap<RuntimeModelInstance, Set<RuntimeTr
 let currentTransactionScope: RuntimeTransactionScope | undefined;
 const warnedPlainTransactionState = new WeakSet<StateCell>();
 const warnedPlainTransactionReducer = new WeakSet<ReducerCell>();
+const warnedPlainTransactionArrayState = new WeakSet<ArrayStateCell>();
 const disposedModel: UnknownModel = () => {
   throw new Error("Behavon cannot evaluate a disposed Model");
 };
@@ -1714,7 +1877,7 @@ function invokeUserFunction<Value>(boundary: string, invoke: () => Value): Value
 }
 
 function assertSetterEvaluationOwner(
-  api: "useState" | "useReducer" | "useModel",
+  api: "useState" | "useArrayState" | "useReducer" | "useModel",
   target: RuntimeModelInstance,
 ): void {
   const source = currentContext?.instance;
@@ -1737,7 +1900,7 @@ function activeHook(context: EvaluationContext, kind: HookCell["kind"]): HookCel
 
 function requestRenderPhaseUpdate(
   context: EvaluationContext,
-  api: "useState" | "useLabelState" | "useReducer" | "useModel",
+  api: "useState" | "useLabelState" | "useArrayState" | "useReducer" | "useModel",
 ): void {
   context.renderPhaseUpdateRequested = true;
   if (context.attempt !== renderPhaseEvaluationLimit || context.renderPhaseUpdateCause !== undefined) return;
@@ -1823,6 +1986,39 @@ function enqueueReducerAction(
   if (mutableObserver.enqueueExternal(cell, action)) scheduleModel(owner, false);
 }
 
+function enqueueArrayStateUpdate(
+  owner: RuntimeModelInstance,
+  cell: ArrayStateCell,
+  entry: ArrayStateQueueEntry,
+): void {
+  assertSetterEvaluationOwner("useArrayState", owner);
+  if (owner.status === "disposing" || owner.status === "disposed") return;
+  const context = currentContext;
+  if (context?.instance === owner) {
+    recordStateQueueBaseline(context, cell);
+    mutableObserver.enqueue(cell, entry);
+    requestRenderPhaseUpdate(context, "useArrayState");
+    return;
+  }
+  const scope = currentTransactionScope;
+  if (scope !== undefined && scope.root.status === "started") {
+    if (__BEHAVON_DEVELOPMENT__ && !warnedPlainTransactionArrayState.has(cell)) {
+      warnedPlainTransactionArrayState.add(cell);
+      try {
+        console.warn(
+          "Behavon.useArrayState setter called inside transaction.run is nontransactional. " +
+          "The update is deferred until the transaction root ends.",
+        );
+      } catch {
+        // A development diagnostic must not replace the setter result.
+      }
+    }
+    mutableObserver.deferUntilRootEnd(scope.root, cell, entry);
+    return;
+  }
+  if (mutableObserver.enqueueExternal(cell, entry)) scheduleModel(owner, false);
+}
+
 function createRetainedOperationTarget<Target extends RetainedOperationTarget>(
   owner: RuntimeModelInstance,
   target: Target,
@@ -1850,6 +2046,16 @@ function invokeRetainedReducerDispatch(
   const cell = target.cell;
   if (cell === undefined) return;
   enqueueReducerAction(target.owner, cell, action);
+}
+
+function invokeRetainedArrayStateUpdate(
+  target: ArrayStateOperationTarget,
+  entry: ArrayStateQueueEntry,
+): void {
+  assertSetterEvaluationOwner("useArrayState", target.owner);
+  const cell = target.cell;
+  if (cell === undefined) return;
+  enqueueArrayStateUpdate(target.owner, cell, entry);
 }
 
 function requireLiveMutableCell(target: MutableOperationTarget): MutableCell {
@@ -1887,7 +2093,10 @@ function scrubRetainedOperationTargets(instance: RuntimeModelInstance): void {
       target.owner = undefined;
     }
     else {
-      if ((target.kind === "stateSetter" || target.kind === "reducerDispatch") && target.cell !== undefined) {
+      if (
+        (target.kind === "stateSetter" || target.kind === "reducerDispatch" || target.kind === "arrayStateSetter") &&
+        target.cell !== undefined
+      ) {
         mutableObserver.release(target.cell);
       }
       target.cell = undefined;
@@ -2128,7 +2337,7 @@ function isSameValueUpdateTransaction(transaction: EvaluationTransaction): boole
       if (!Object.is(draft.input, draft.instance.input)) return false;
     }
     for (const hook of draft.hooks) {
-      if ((hook.kind === "state" || hook.kind === "reducer") && hook.consumed > 0) {
+      if ((hook.kind === "state" || hook.kind === "reducer" || hook.kind === "arrayState") && hook.consumed > 0) {
         hasUpdate = true;
         if (!Object.is(hook.value, mutableObserver.value(hook.cell))) return false;
       }
@@ -2141,7 +2350,7 @@ function consumeSameValueUpdatePrefixes(transaction: EvaluationTransaction): voi
   for (const draft of transaction.order) {
     if (draft.inputConsumed > 0) draft.instance.inputQueue.splice(0, draft.inputConsumed);
     for (const hook of draft.hooks) {
-      if ((hook.kind === "state" || hook.kind === "reducer") && hook.consumed > 0) {
+      if ((hook.kind === "state" || hook.kind === "reducer" || hook.kind === "arrayState") && hook.consumed > 0) {
         mutableObserver.consumePrefix(hook.cell, hook.consumed);
       }
     }
@@ -2681,7 +2890,10 @@ function prepareModel(instance: RuntimeModelInstance, input: unknown, transactio
   }
 
   for (const hook of instance.hooks) {
-    if ((hook.kind === "state" || hook.kind === "reducer") && !transaction.stateQueueBaselines.has(hook)) {
+    if (
+      (hook.kind === "state" || hook.kind === "reducer" || hook.kind === "arrayState") &&
+      !transaction.stateQueueBaselines.has(hook)
+    ) {
       transaction.stateQueueBaselines.set(hook, mutableObserver.queuedUpdateCount(hook));
     }
   }
@@ -2742,6 +2954,12 @@ function prepareModel(instance: RuntimeModelInstance, input: unknown, transactio
       for (const hook of draft.hooks) {
         if (hook.kind === "state" || hook.kind === "reducer") {
           nextStateProgress.set(hook.cell, { value: hook.value, consumed: hook.consumed });
+        } else if (hook.kind === "arrayState") {
+          nextStateProgress.set(hook.cell, {
+            value: hook.value,
+            consumed: hook.consumed,
+            touched: hook.touched,
+          });
         }
       }
       inputProgress = draft.input;
@@ -2839,6 +3057,11 @@ function commitTransaction(
           break;
         case "reducer":
           mutableObserver.commit(hook.cell, hook.value, hook.consumed);
+          committedHooks.push(hook.cell);
+          break;
+        case "arrayState":
+          mutableObserver.commit(hook.cell, hook.value, hook.consumed);
+          hook.cell.hasCommitted = true;
           committedHooks.push(hook.cell);
           break;
         case "mutable":
@@ -3833,6 +4056,80 @@ export function useReducer<State, InitialArg, ActionArgs extends ReducerActionAr
   context.draft.hooks.push({ kind: "reducer", cell, value, consumed });
   context.hookIndex += 1;
   return [value, cell.dispatch as ReducerDispatch<ActionArgs>];
+}
+
+export function useArrayState<State extends readonly unknown[]>(
+  initial: State | (() => State),
+): ArrayStateHandle<State> {
+  const context = requireContext("useArrayState");
+  const existing = activeHook(context, "arrayState") as ArrayStateCell | undefined;
+  let cell: ArrayStateCell;
+  if (existing === undefined) {
+    const initialValue = typeof initial === "function"
+      ? invokeUserFunction("useArrayState lazy initializer", initial as () => State)
+      : initial;
+    if (!Array.isArray(initialValue)) {
+      throw new Error("Behavon.useArrayState initial state must be an array");
+    }
+    cell = {} as ArrayStateCell;
+    const operationTarget = createRetainedOperationTarget(context.instance, {
+      kind: "arrayStateSetter",
+      owner: context.instance,
+      cell: undefined,
+    } as ArrayStateOperationTarget);
+    const setAt = (...args: readonly unknown[]): void => {
+      assertSetterEvaluationOwner("useArrayState", operationTarget.owner);
+      if (args.length !== 2) {
+        throw new Error("Behavon.useArrayState setter requires a path array and an update");
+      }
+      const path = normalizeArrayStatePath(args[0]);
+      invokeRetainedArrayStateUpdate(operationTarget, { path, update: args[1] });
+    };
+    Object.assign(cell, {
+      kind: "arrayState" as const,
+      owner: context.instance,
+      value: initialValue,
+      queue: [],
+      setAt,
+      operationTarget,
+      hasCommitted: false,
+    });
+    mutableObserver.register(cell, context.instance);
+    operationTarget.cell = cell;
+    registerRetainedOperationForTests(setAt, operationTarget);
+  } else {
+    cell = existing;
+  }
+  recordStateQueueBaseline(context, cell);
+  const committedState = mutableObserver.value<readonly unknown[]>(cell);
+  const progress = context.stateProgress.get(cell) ?? {
+    value: committedState,
+    consumed: 0,
+    touched: undefined,
+  };
+  const consumed = mutableObserver.queuedUpdateCount(cell);
+  const entries = mutableObserver.queuedUpdates<ArrayStateQueueEntry>(cell, progress.consumed, consumed);
+  const applied = applyArrayStateUpdates(
+    committedState,
+    progress.value as readonly unknown[],
+    progress.touched,
+    entries,
+    cell.hasCommitted,
+    (updater, previous) => invokeUserFunction("useArrayState functional updater", () => updater(previous)),
+  );
+  context.draft.hooks.push({
+    kind: "arrayState",
+    cell,
+    value: applied.value,
+    consumed,
+    touched: applied.touched,
+  });
+  context.hookIndex += 1;
+  return [
+    applied.value as ReadonlyArrays<State>,
+    cell.setAt as ArrayStateSetter<State>,
+    applied.dirty,
+  ];
 }
 
 export function useMutable<State>(initial: State): MutableHandle<State> {
@@ -5804,6 +6101,7 @@ const Behavon = Object.freeze({
   SlotType,
   useState,
   useLabelState,
+  useArrayState,
   useReducer,
   useMutable,
   useMemo,

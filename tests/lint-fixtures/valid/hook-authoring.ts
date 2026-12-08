@@ -1,4 +1,4 @@
-import Behavon, { useEffect, useReducer, useState } from "behavon";
+import Behavon, { useArrayState, useEffect, useReducer, useState } from "behavon";
 import type { SnapshotRootId, StateSetter } from "behavon";
 
 export type BehavonFacadeType = typeof Behavon;
@@ -24,6 +24,25 @@ export function NamedHookModel(): number {
 export function ReducerModel(): number {
   const [value] = useReducer((state: number, action: number) => state + action, 0);
   return value;
+}
+
+export function ArrayStateAuthoringModel(): number {
+  const [grid, setAt, dirty] = useArrayState(() => [[1, 2], [3, 4]]);
+  const [namedGrid] = Behavon.useArrayState([0]);
+  const changedCount = Behavon.useMemo(
+    () => (dirty.has() ? dirty.indices().length : 0) + (dirty.lengthChanged(0) ? 1 : 0),
+    [dirty],
+  );
+  const bump = Behavon.useCallback(() => {
+    setAt([0, 1], (n) => n + 1);
+  }, []);
+  Behavon.useEffect(() => {
+    for (const row of dirty.indices()) {
+      void grid[row];
+    }
+    bump();
+  }, [bump, dirty, grid]);
+  return changedCount + namedGrid.length + (dirty.isInitial ? 1 : 0);
 }
 
 export function StableExportDependencyModel(): number {

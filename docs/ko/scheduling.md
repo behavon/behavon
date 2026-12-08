@@ -214,7 +214,7 @@ transaction은 여러 state를 한 번에 확정하는 기능입니다. `start`,
 transaction이 진행되는 동안 부른 setter는 다음과 같이 처리됩니다. "잠긴 state"는 `start`에 넘겨 그 transaction이 맡은 state입니다.
 
 - 잠긴 state의 setter를 `run` 밖에서 부르면, 그 변경은 transaction이 끝난 뒤에 적용됩니다. `commit`으로 끝나든 `rollback`으로 끝나든 적용됩니다.
-- `run` 안에서 부른 `useState` setter와 `useReducer` `dispatch`도 transaction이 끝난 뒤에 적용됩니다. `commit`의 평가에는 들어가지 않고, 그 뒤의 평가에서 적용됩니다.
+- `run` 안에서 부른 `useState` setter, `useArrayState`의 `setAt`, `useReducer` `dispatch`도 transaction이 끝난 뒤에 적용됩니다. `commit`의 평가에는 들어가지 않고, 그 뒤의 평가에서 적용됩니다.
 - `run` 안에서 잠긴 state의 setter를 부르면 오류가 납니다. `run` 안에서는 `set`으로 바꿉니다.
 
 ## 다시 평가하다가 오류가 나면
@@ -233,6 +233,7 @@ Model 본문이 throw하거나, 확정된 뒤에 Effect나 정리 함수가 thro
 | 원인 | 다시 평가되는 Model |
 | --- | --- |
 | [`useState`](./api/useState.md)의 setter | 그 state를 가진 Model |
+| [`useArrayState`](./api/useArrayState.md)의 `setAt` | 그 배열 state를 가진 Model |
 | [`useReducer`](./api/useReducer.md)의 `dispatch` | 그 state를 가진 Model |
 | [`useSyncExternalStore`](./api/useSyncExternalStore.md)의 store가 알린 변경 | 구독한 Model. `getSnapshot`의 값이 마지막으로 확정된 값과 `Object.is`로 다를 때, 또는 `getSnapshot`이 throw할 때 |
 | `useSyncExternalStore`가 구독한 직후의 값 | 구독한 Model. 구독하는 사이에 값이 달라졌을 때 |
@@ -274,7 +275,7 @@ Behavon은 React와 이름이 같은 Hook에서는 React의 규칙을 따릅니�
 
 React의 렌더링 스케줄러는 가져오지 않았습니다. Model은 화면을 그리지 않으므로, 몇 가지 경우를 빼면 다음 microtask에 다시 평가됩니다.
 
-이 문서에 나온 것 가운데 `useState`, `useReducer`, `useEffect`, `useCallback`, `useSyncExternalStore`는 React에도 있는 Hook입니다. `useModel`, `useLabelState`, `transaction`, Signal·Slot, `useMutable`, `useSnapshot`, `useFuture`, `useResource`, `useMachine`은 Behavon에만 있고, 이 문서에 적힌 규칙을 따릅니다.
+이 문서에 나온 것 가운데 `useState`, `useReducer`, `useEffect`, `useCallback`, `useSyncExternalStore`는 React에도 있는 Hook입니다. `useModel`, `useArrayState`, `useLabelState`, `transaction`, Signal·Slot, `useMutable`, `useSnapshot`, `useFuture`, `useResource`, `useMachine`은 Behavon에만 있고, 이 문서에 적힌 규칙을 따릅니다.
 
 아래 표는 React와 이름이 같은 Hook만 견줍니다. React 쪽 설명은 [react.dev](https://react.dev/reference/react)의 문서를 따랐습니다.
 

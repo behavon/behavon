@@ -844,3 +844,30 @@ export function usePackedMachineContract(seed: number) {
   const wrongTerm: packedTerm_ = { value: 1 };
   void [type, exactMeta, exactController, current, rules, checkedStep, checkedEntries, inputless, wrongApplyArguments, wrongTerm];
 }
+
+import { useArrayState as usePackedArrayState } from "behavon";
+import type {
+  ArrayStateDirty as packedArrayStateDirty,
+  ArrayStateHandle as packedArrayStateHandle,
+  ArrayStateSetter as packedArrayStateSetter,
+} from "behavon";
+
+export function usePackedArrayStateContract(index: number) {
+  const handle = usePackedArrayState([[1, 2], [3, 4]]);
+  const [grid, setAt, dirty] = Behavon.useArrayState<readonly [number[], string[]]>([[1], ["a"]]);
+  const checkedDirty: packedArrayStateDirty = dirty;
+  const checkedSetter: packedArrayStateSetter<readonly [number[], string[]]> = setAt;
+  const checkedHandle: packedArrayStateHandle<number[][]> = handle;
+  handle[1]([0], (prev) => prev);
+  setAt([0, index], (n: number) => n + 1);
+  setAt([1, index], "next");
+  // @ts-expect-error Packed declarations reject wrong tuple branch element type.
+  setAt([1, index], 123);
+  // @ts-expect-error Packed declarations reject paths deeper than leaf dimension.
+  handle[1]([0, 1, 2], 0);
+  // @ts-expect-error Packed declarations enforce readonly nested arrays.
+  // eslint-disable-next-line behavon-hooks/evaluation-purity -- type-only negative probe verifies packed readonly array rejection
+  grid[0].push(2);
+  void [checkedDirty, checkedSetter, checkedHandle];
+  return handle;
+}

@@ -26,6 +26,7 @@ Behavon is a library for writing state and behavior outside React with React Hoo
 ### State
 
 - [`useState()`](./api/useState.md)
+- [`useArrayState()`](./api/useArrayState.md)
 - [`useReducer()`](./api/useReducer.md)
 - [`useMutable()`](./api/useMutable.md)
 - [`useMemo()`](./api/useMemo.md)

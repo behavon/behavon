@@ -1115,3 +1115,63 @@ export function useSourceMachineContract(seed: number) {
   const wrongTerm: contractTerm_ = { value: 1 };
   void [type, exactMeta, exactController, current, rules, checkedStep, checkedEntries, inputless, wrongApplyArguments, wrongTerm];
 }
+
+import { useArrayState as useContractArrayState } from "behavon";
+import type {
+  ArrayStateDirty as contractArrayStateDirty,
+  ArrayStateHandle as contractArrayStateHandle,
+  ArrayStateSetter as contractArrayStateSetter,
+  ArrayStateUpdate as contractArrayStateUpdate,
+  ReadonlyArrays as contractReadonlyArrays,
+} from "behavon";
+
+interface ContractLeafItem {
+  mutableProp: string;
+  readonly run: () => number;
+}
+
+export function useSourceArrayStateContract(rowIndex: number, colIndex: number) {
+  const [cube, setCubeAt, dirty] = Behavon.useArrayState<number[][][][]>(() => [[[[1, 2]]]]);
+  const checkedCube: readonly (readonly (readonly (readonly number[])[])[])[] = cube;
+  const checkedSetter: contractArrayStateSetter<number[][][][]> = setCubeAt;
+  const checkedDirty: contractArrayStateDirty = dirty;
+  setCubeAt([], (prev) => prev);
+  setCubeAt([0], (prev) => [...prev]);
+  setCubeAt([0, 0, 0, 1], (prev: number) => prev + 1);
+  // @ts-expect-error ReadonlyArrays blocks dynamic-index assignment that static lint cannot trace.
+  cube[rowIndex][colIndex][0][0] = 5;
+  // @ts-expect-error Path deeper than leaf dimension is rejected.
+  setCubeAt([0, 0, 0, 0, 0], 1);
+  // @ts-expect-error Leaf value type mismatch is rejected.
+  setCubeAt([0, 0, 0, 0], "not-a-number");
+
+  const [hetero, setHeteroAt] = useContractArrayState<readonly [number[], ContractLeafItem[]]>(() => [
+    [1],
+    [{ mutableProp: "ok", run: () => 1 }],
+  ]);
+  setHeteroAt([0, colIndex], 42);
+  setHeteroAt([1, colIndex], (prev) => ({ mutableProp: prev.mutableProp, run: prev.run }));
+  // ReadonlyArrays preserves non-array leaf object mutability and callable signatures intact.
+  const leafCallResult: number = hetero[1][0]!.run();
+  // @ts-expect-error Heterogeneous tuple slot 0 rejects ContractLeafItem.
+  setHeteroAt([0, colIndex], { mutableProp: "wrong", run: () => 0 });
+  // @ts-expect-error Out-of-bounds static literal index on fixed-length tuple is rejected.
+  setHeteroAt([2], []);
+
+  const [deep7, setDeep7At] = Behavon.useArrayState<number[][][][][][][]>(() => [[[[[[[0]]]]]]]);
+  setDeep7At([0, 0, 0, 0, 0, 0, 0], 1);
+
+  type CheckedHandle = contractArrayStateHandle<number[][]>;
+  type CheckedUpdate = contractArrayStateUpdate<number[]>;
+  type CheckedReadonly = contractReadonlyArrays<ContractLeafItem[]>;
+  void [
+    checkedCube,
+    checkedSetter,
+    checkedDirty,
+    leafCallResult,
+    deep7,
+    undefined as unknown as CheckedHandle,
+    undefined as unknown as CheckedUpdate,
+    undefined as unknown as CheckedReadonly,
+  ];
+}

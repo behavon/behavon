@@ -26,6 +26,10 @@ import { Elevator } from "../elevator/elevator";
 import { ElevatorView } from "../elevator/elevator-view";
 import { Family } from "../forward-chaining/family";
 import { FamilyView } from "../forward-chaining/family-view";
+import { createGrid as createEventsGrid } from "../grid-events/wiring";
+import { GridView as EventsGridView } from "../grid-events/grid-view";
+import { createGrid as createRollupGrid } from "../grid-rollup/grid";
+import { GridView as RollupGridView } from "../grid-rollup/grid-view";
 import { Lambda, app, lam, ref } from "../lambda-calculus/lambda";
 import { LambdaView } from "../lambda-calculus/lambda-view";
 import { Kitchen } from "../linear-logic-kitchen/kitchen";
@@ -550,6 +554,62 @@ export const demoCases: readonly DemoCase[] = [
     create() {
       const kitchen = Behavon.createModel(Kitchen, ["flour", "flour", "egg", "milk", "butter", "oven", "pan"]);
       return { element: <KitchenView kitchen={kitchen} />, dispose: () => kitchen.dispose() };
+    },
+  },
+  {
+    id: "grid-rollup",
+    label: "격자 합계 모으기",
+    guide: {
+      summary: "숫자 격자(Cells)의 행별 합계를 그룹 표(Groups)가 읽습니다. 바뀐 행만 다시 더하고, 합계가 그대로면 그룹 표는 다시 평가되지 않습니다.",
+      steps: [
+        "셀 표에서 1행 1열을 누릅니다. 1행 합계와 전체가 1이 되고, '다시 더한 행'에 1행만 나옵니다.",
+        "이름에 매출을 넣고 행에서 2행을 고른 뒤 '이름 바꾸기'를 누릅니다. 2행 이름만 바뀌고 '다시 더한 행'은 그대로입니다.",
+        "이름에 비용을 넣고 '그룹 추가'를 누릅니다. 두 표에 3행이 생기고 '다시 더한 행'에 3행이 나옵니다.",
+      ],
+      why: [
+        {
+          code: `for (const r of dirty.indices()) next[r] = sumRow(rows[r]);`,
+          text: "dirty.indices()가 바뀐 행만 알려 주므로 그 행만 다시 더합니다.",
+        },
+        {
+          code: `return same ? previous : next;`,
+          text: "합계가 모두 그대로면 이전 배열을 돌려줍니다. 결과값이 같으니 useModel로 읽는 Groups는 다시 평가되지 않습니다.",
+        },
+        {
+          code: `setTitleAt([row], title);`,
+          text: "이름 바꾸기는 Groups의 state만 바꿉니다. setCellsInput을 부르지 않으니 Cells는 그대로입니다.",
+        },
+      ],
+    },
+    create() {
+      const grid = createRollupGrid(["A", "B"]);
+      return { element: <RollupGridView cells={grid.cells} groups={grid.groups} />, dispose: () => grid.dispose() };
+    },
+  },
+  {
+    id: "grid-events",
+    label: "격자 변화 알리기",
+    guide: {
+      summary: "숫자 격자(Cells)와 그룹 표(Groups)는 서로를 모릅니다. 바깥의 배선 Model이 Signal을 Slot에 이어, 합계가 바뀐 행만 묶어 알리고 받는 쪽이 자기 배열을 고칩니다.",
+      steps: [
+        "이름에 C를 넣고 '그룹 추가'를 누릅니다. 그룹 표에 C가 생기고 셀 표에도 3행이 생깁니다.",
+        "셀 표에서 3행 2열을 두 번 누릅니다. 받은 알림에 '3행 합계 1', '3행 합계 2'가 차례로 쌓이고 C의 합계가 2가 됩니다.",
+        "이름에 D를 넣고 '그룹 추가'를 누릅니다. 4행이 생기지만 합계가 0 그대로라 받은 알림은 늘지 않습니다.",
+      ],
+      why: [
+        {
+          code: `Behavon.useConnect(c.rowsChanged, g.applyRowDeltas);`,
+          text: "Cells가 보내는 rowsChanged를 Groups의 applyRowDeltas에 잇습니다. 두 Model 어디에도 상대의 이름이 없습니다.",
+        },
+        {
+          code: `if (deltas.length > 0) rowsChanged(deltas);`,
+          text: "확정 뒤 Effect에서 dirty 경로만 다시 더하고, 합계가 달라진 행이 있을 때만 알립니다.",
+        },
+      ],
+    },
+    create() {
+      const grid = createEventsGrid(["A", "B"]);
+      return { element: <EventsGridView cells={grid.cells} groups={grid.groups} />, dispose: () => grid.dispose() };
     },
   },
 ];

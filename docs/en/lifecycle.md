@@ -184,7 +184,7 @@ Be careful with functions made with `useCallback`. If you passed one to a timer 
 | --- | --- |
 | [`useEffect`](./api/useEffect.md) | The cleanup function runs. |
 | [`useSyncExternalStore`](./api/useSyncExternalStore.md) | The subscription is released. Nothing happens if the store notifies after that. |
-| [`useState`](./api/useState.md), [`useReducer`](./api/useReducer.md) | The state is gone. Queued changes are not applied. |
+| [`useState`](./api/useState.md), [`useArrayState`](./api/useArrayState.md), [`useReducer`](./api/useReducer.md) | The state is gone. Queued changes are not applied. |
 | [`useMemo`](./api/useMemo.md), [`useCallback`](./api/useCallback.md) | Nothing to clean up. A function you kept is still called after termination. |
 | [`useLabelState`](./api/transaction.md) | The same as `useState`. |
 | [`transaction`](./api/transaction.md) | A transaction that has not ended is rolled back. The whole transaction that this Model took part in, or that locked this Model's state, is rolled back, including one started by another Model. |
@@ -201,13 +201,13 @@ Be careful with functions made with `useCallback`. If you passed one to a timer 
 Two more things to know.
 
 - If the Model is terminated while a Resource is opening, `abort` is called once without `resource`, and once more with the resource when `open` later returns it.
-- Inside an Effect cleanup function that runs during termination, a `useModel` `setInput` can be called. A `useState` setter does nothing when called.
+- Inside an Effect cleanup function that runs during termination, a `useModel` `setInput` can be called. A `useState` setter or a `useArrayState` `setAt` does nothing when called.
 
 ### What happens if you use it after termination
 
 | What is left | If used after termination |
 | --- | --- |
-| A `useState` or `useLabelState` setter, a `useReducer` `dispatch` | Nothing happens. |
+| A `useState` or `useLabelState` setter, a `useArrayState` `setAt`, a `useReducer` `dispatch` | Nothing happens. `setAt` still checks only its argument count and path shape. |
 | A `useSnapshot` `publish` | Nothing happens. |
 | A function made with `useCallback` | The function runs as is. What it uses inside follows the other rows of this table. |
 | A Signal of the instance | An error. Even only accessing the property, as in `instance.increment`, is an error. |

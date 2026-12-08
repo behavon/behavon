@@ -214,7 +214,7 @@ What is committed together is as follows.
 Setters called while a transaction is in progress are handled as follows. A "locked state" is a state passed to `start`, which that transaction now handles.
 
 - If the setter of a locked state is called outside `run`, the change is applied after the transaction ends. It is applied whether the transaction ends with `commit` or with `rollback`.
-- A `useState` setter or `useReducer` `dispatch` called inside `run` is also applied after the transaction ends. It is not part of the evaluation of `commit`; it is applied in the evaluation after that.
+- A `useState` setter, a `useArrayState` `setAt`, or a `useReducer` `dispatch` called inside `run` is also applied after the transaction ends. It is not part of the evaluation of `commit`; it is applied in the evaluation after that.
 - Calling the setter of a locked state inside `run` is an error. Inside `run`, change it with `set`.
 
 ## When an error happens during re-evaluation
@@ -233,6 +233,7 @@ Where the error is reported is covered in [Errors and termination](./core-concep
 | Cause | Model that is evaluated again |
 | --- | --- |
 | A [`useState`](./api/useState.md) setter | The Model that holds that state |
+| A [`useArrayState`](./api/useArrayState.md) `setAt` | The Model that holds that array state |
 | A [`useReducer`](./api/useReducer.md) `dispatch` | The Model that holds that state |
 | A change notified by a [`useSyncExternalStore`](./api/useSyncExternalStore.md) store | The subscribing Model, when the value of `getSnapshot` differs by `Object.is` from the last committed value, or when `getSnapshot` throws |
 | The value right after `useSyncExternalStore` subscribes | The subscribing Model, when the value changed while it was subscribing |
@@ -274,7 +275,7 @@ For Hooks that share a name with React's, Behavon follows React's rules: queued 
 
 Behavon did not bring over React's rendering scheduler. A Model does not render UI, so apart from a few cases it is evaluated again in the next microtask.
 
-Of the things on this page, `useState`, `useReducer`, `useEffect`, `useCallback`, and `useSyncExternalStore` are Hooks that React has too. `useModel`, `useLabelState`, `transaction`, Signal and Slot, `useMutable`, `useSnapshot`, `useFuture`, `useResource`, and `useMachine` exist only in Behavon and follow the rules written on this page.
+Of the things on this page, `useState`, `useReducer`, `useEffect`, `useCallback`, and `useSyncExternalStore` are Hooks that React has too. `useModel`, `useArrayState`, `useLabelState`, `transaction`, Signal and Slot, `useMutable`, `useSnapshot`, `useFuture`, `useResource`, and `useMachine` exist only in Behavon and follow the rules written on this page.
 
 The table below compares only the Hooks that share a name with React's. The React side follows the documentation at [react.dev](https://react.dev/reference/react).
 

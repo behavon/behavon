@@ -89,7 +89,7 @@ Model이 종료되면(오류든 `dispose()`든) 다음이 일어납니다.
 - Effect 정리 함수가 실행되고, 외부 store 구독이 해제되고, Resource가 `abort`되고, 진행 중인 Future가 취소됩니다.
 - 그 Model이 보내거나 받던 연결이 끊깁니다.
 - 그 Model을 `useModel`로 읽던 Model도, 다시 평가될 때 다른 살아 있는 instance로 바꾸지 않으면 종료됩니다. 대상이 오류로 종료됐으면 같은 오류로, `dispose()`됐으면 `disposed during model observation` 오류로 종료되고, 각각 위와 같은 방식으로 보고됩니다.
-- 종료된 instance의 Signal을 부르거나, `useModel`·`usePort`·`getInterface`에 넘기면 오류입니다. 종료된 Model의 `useState` setter는 아무 일도 하지 않습니다.
+- 종료된 instance의 Signal을 부르거나, `useModel`·`usePort`·`getInterface`에 넘기면 오류입니다. 종료된 Model의 `useState` setter와 `useArrayState`의 `setAt`은 아무 일도 하지 않습니다.
 
 ## 지원 범위
 

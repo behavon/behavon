@@ -46,6 +46,8 @@ Pick a case and a guide appears above its screen: what the case is, things to tr
 - Lambda calculus
 - Forward chaining
 - Linear logic kitchen
+- Grid rollup
+- Grid events
 
 [chat](../chat/) needs a real WebSocket server and [api-server](../api-server/) is a Node server, so they are not included.
 

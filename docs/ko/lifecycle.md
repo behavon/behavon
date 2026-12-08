@@ -184,7 +184,7 @@ instance가 종료되어도 거기서 받아 둔 함수는 변수에 남아 있�
 | --- | --- |
 | [`useEffect`](./api/useEffect.md) | 정리 함수가 실행됩니다. |
 | [`useSyncExternalStore`](./api/useSyncExternalStore.md) | 구독이 해제됩니다. 그 뒤에 store가 알려도 아무 일도 없습니다. |
-| [`useState`](./api/useState.md), [`useReducer`](./api/useReducer.md) | state가 사라집니다. 쌓여 있던 변경은 적용되지 않습니다. |
+| [`useState`](./api/useState.md), [`useArrayState`](./api/useArrayState.md), [`useReducer`](./api/useReducer.md) | state가 사라집니다. 쌓여 있던 변경은 적용되지 않습니다. |
 | [`useMemo`](./api/useMemo.md), [`useCallback`](./api/useCallback.md) | 정리할 것이 없습니다. 받아 둔 함수는 종료된 뒤에도 불립니다. |
 | [`useLabelState`](./api/transaction.md) | `useState`와 같습니다. |
 | [`transaction`](./api/transaction.md) | 끝나지 않은 transaction이 되돌려집니다. 이 Model이 참여했거나 이 Model의 state를 잠근 transaction 전체가 되돌려지며, 다른 Model이 시작한 것도 포함됩니다. |
@@ -201,13 +201,13 @@ instance가 종료되어도 거기서 받아 둔 함수는 변수에 남아 있�
 덧붙여 알아 둘 것이 둘 있습니다.
 
 - 여는 중인 Resource가 있는 채로 종료되면 `abort`가 `resource` 없이 한 번 불리고, 나중에 `open`이 자원을 돌려주면 그 자원으로 한 번 더 불립니다.
-- 종료되는 동안 실행되는 Effect 정리 함수 안에서는 `useModel`의 `setInput`을 부를 수 있습니다. `useState`의 setter는 불러도 아무 일도 일어나지 않습니다.
+- 종료되는 동안 실행되는 Effect 정리 함수 안에서는 `useModel`의 `setInput`을 부를 수 있습니다. `useState`의 setter와 `useArrayState`의 `setAt`은 불러도 아무 일도 일어나지 않습니다.
 
 ### 종료된 뒤에 쓰면 일어나는 일
 
 | 남은 것 | 종료된 뒤에 쓰면 |
 | --- | --- |
-| `useState`·`useLabelState`의 setter, `useReducer`의 `dispatch` | 아무 일도 일어나지 않습니다. |
+| `useState`·`useLabelState`의 setter, `useArrayState`의 `setAt`, `useReducer`의 `dispatch` | 아무 일도 일어나지 않습니다. `setAt`은 인자 개수와 경로 형식 검사만 그대로 합니다. |
 | `useSnapshot`의 `publish` | 아무 일도 일어나지 않습니다. |
 | `useCallback`으로 만든 함수 | 함수가 그대로 실행됩니다. 그 안에서 쓰는 것은 이 표의 다른 줄을 따릅니다. |
 | instance의 Signal | 오류가 납니다. `instance.increment`처럼 이름을 읽기만 해도 오류가 납니다. |

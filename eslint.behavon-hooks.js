@@ -1,6 +1,7 @@
 export const behavonPublicHookNames = Object.freeze([
   "useState",
   "useLabelState",
+  "useArrayState",
   "useReducer",
   "useMutable",
   "useMemo",
@@ -20,7 +21,7 @@ export const behavonPublicHookNames = Object.freeze([
 ]);
 
 const publicHooks = new Set(behavonPublicHookNames);
-const valueHooks = new Set(["useState", "useLabelState", "useReducer", "useMutable", "useMemo", "useCallback", "useModel", "usePort", "useFuture", "useResource", "useMachine"]);
+const valueHooks = new Set(["useState", "useLabelState", "useArrayState", "useReducer", "useMutable", "useMemo", "useCallback", "useModel", "usePort", "useFuture", "useResource", "useMachine"]);
 // Definitions that must be created by a direct module-scope call, with the messages each one reports.
 const staticDefinitionApis = new Map([
   ["createResource", { dynamic: "dynamicResourceDefinition", indirect: "indirectResourceDefinition" }],
@@ -2063,7 +2064,7 @@ const evaluationPurityRule = {
 
       function hookCallShape(call) {
         const hook = directBehavonCallName(sourceCode, call);
-        if (hook === "useState" || hook === "useLabelState" || hook === "useReducer" || hook === "useSnapshot" || hook === "useModel") return "array";
+        if (hook === "useState" || hook === "useLabelState" || hook === "useArrayState" || hook === "useReducer" || hook === "useSnapshot" || hook === "useModel") return "array";
         if (hook === "useMemo" && call.arguments[0]?.type !== "SpreadElement") {
           return callbackResultShape(call.arguments[0]);
         }
@@ -2079,6 +2080,17 @@ const evaluationPurityRule = {
             if (initial !== undefined && initial.type !== "SpreadElement") {
               return freshShape(initial) ?? callbackResultShape(initial);
             }
+          }
+          return undefined;
+        }
+        if (hook === "useArrayState" && pattern.type === "ArrayPattern") {
+          const first = pattern.elements[0];
+          if (first !== null && first !== undefined && patternVariables(sourceCode, first).includes(variable)) {
+            return "array";
+          }
+          const third = pattern.elements[2];
+          if (third !== null && third !== undefined && patternVariables(sourceCode, third).includes(variable)) {
+            return "object";
           }
           return undefined;
         }
@@ -2718,7 +2730,7 @@ const evaluationPurityRule = {
           }
 
           if (!parentIsEvaluation) continue;
-          const synchronousIndexes = name === "useMemo" || name === "useState"
+          const synchronousIndexes = name === "useMemo" || name === "useState" || name === "useArrayState"
             ? [0]
             : name === "useLabelState" ? [1]
             : name === "useReducer" ? [0, 2]
@@ -3054,7 +3066,7 @@ function directStableBehavonHookValue(sourceCode, variable) {
     return declaration.id.type === "Identifier" && variable.identifiers.includes(declaration.id);
   }
   // useModel is not listed: its setter belongs to the relation with one target and is replaced when the target changes.
-  if (hook !== "useState" && hook !== "useLabelState" && hook !== "useReducer" && hook !== "useSnapshot" && hook !== "useResource" && hook !== "useMachine") return false;
+  if (hook !== "useState" && hook !== "useLabelState" && hook !== "useArrayState" && hook !== "useReducer" && hook !== "useSnapshot" && hook !== "useResource" && hook !== "useMachine") return false;
   if (declaration.id.type !== "ArrayPattern") return false;
   const stableElement = declaration.id.elements[1];
   return stableElement?.type === "Identifier" && variable.identifiers.includes(stableElement);

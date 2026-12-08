@@ -26,6 +26,7 @@ Behavon은 React Hook 문법으로 React 밖의 상태와 동작을 작성하는
 ### 상태
 
 - [`useState()`](./api/useState.md)
+- [`useArrayState()`](./api/useArrayState.md)
 - [`useReducer()`](./api/useReducer.md)
 - [`useMutable()`](./api/useMutable.md)
 - [`useMemo()`](./api/useMemo.md)
