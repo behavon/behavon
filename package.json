@@ -1,6 +1,6 @@
 {
   "name": "behavon",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "React-like model hooks with Signal, Slot, and typed snapshot identities",
   "license": "MIT",
   "author": "janghaksang <janghaksang@gmail.com>",
@@ -21,7 +21,7 @@
   ],
   "type": "module",
   "engines": {
-    "node": ">=24.13 <25 || >=26.14 <27"
+    "node": ">=24"
   },
   "exports": {
     ".": {
