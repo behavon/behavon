@@ -34,6 +34,7 @@ Pick a case and a guide appears above its screen: what the case is, things to tr
 - DB session
 - Quote request
 - Bank transfer
+- Library circulation
 - Market simulation
 - Traffic light
 - Turnstile
@@ -62,6 +63,6 @@ Pick a case and a guide appears above its screen: what the case is, things to tr
 | [main.tsx](./main.tsx), [index.html](./index.html) | The case selector, the Start over button, and the `#id` in the address. |
 | [vite.config.ts](./vite.config.ts) | The configuration of `npm run demo:en`. |
 | [demo-host.test.tsx](./demo-host.test.tsx) | Checks cleaning up the Model after the screen is unmounted, restarting the same case, an unknown id, opening and closing every case without errors, that the guide is shown above the screen, that the code a guide quotes is in the sources of its case, and that the guides have the same shape in both languages. |
-| [guide-steps.test.tsx](./guide-steps.test.tsx) | Follows the things to try of a guide on the demo case, in the order they are written: all of them for the nine cases from the counter to the market simulation, and for the machine cases the items their own screen tests do not cover (calling the same floor twice in the elevator, the demo inputs of the Peano and Boolean cases, and the last item of the kitchen). |
+| [guide-steps.test.tsx](./guide-steps.test.tsx) | Follows the things to try of a guide on the demo case, in the order they are written: all of them for the ten cases from the counter to the market simulation, and for the machine cases the items their own screen tests do not cover (calling the same floor twice in the elevator, the demo inputs of the Peano and Boolean cases, and the last item of the kitchen). |
 | [main.test.tsx](./main.test.tsx) | Loads `index.html` and `main.tsx` into jsdom and checks the case list, the `#id` in the address, Start over, and that "Why it works this way" is folded. How the CSS looks is not checked. |
 | [browser-services.test.ts](./browser-services.test.ts) | Checks the answers and cancellation of the fake services. |

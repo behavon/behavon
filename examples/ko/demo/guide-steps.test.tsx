@@ -295,6 +295,47 @@ describe("the things to try of a demo guide", () => {
     expect(balances()).toEqual(["김: 7000원", "이: 5000원", "수수료: 1000원"]);
   });
 
+  it("library-circulation", async () => {
+    await open("library-circulation");
+    const book = (id: string) => text(`[data-book='${id}']`);
+    const member = (id: string) => text(`[data-member='${id}']`);
+    const historyItems = () => texts("ol[aria-label='작업 이력'] li");
+    const alert = () => text("[role='alert']");
+
+    // Step 1: borrow b1 as A, reserve b1 as B and C
+    await click("대출");
+    await choose("회원", "B");
+    await click("예약");
+    await choose("회원", "C");
+    await click("예약");
+
+    // Step 2: return b1 as A -> assigned to B in one history entry
+    await choose("회원", "A");
+    await click("반납");
+    expect(book("b1")).toBe("b1 컴퓨터 구조: 예약 배정 (B) · 대기열: C");
+    expect(member("A")).toBe("회원 A (0/2): 없음");
+    expect(historyItems()).toHaveLength(4);
+    expect(historyItems().at(-1)).toBe("반납:b1:A [member:A, reservation:b1, book:b1]");
+
+    // Step 3: Undo restores before return, Redo reapplies assignment
+    await click("Undo");
+    expect(book("b1")).toBe("b1 컴퓨터 구조: 대출 중 (A) · 대기열: B, C");
+    expect(member("A")).toBe("회원 A (1/2): b1");
+    await click("Redo");
+    expect(book("b1")).toBe("b1 컴퓨터 구조: 예약 배정 (B) · 대기열: C");
+
+    // Step 4: Start over, borrow b1 and b2 as A, then try b3 -> rolled back and excluded from history
+    await open("library-circulation");
+    await click("대출");
+    await choose("도서", "b2");
+    await click("대출");
+    await choose("도서", "b3");
+    await click("대출");
+    expect(alert()).toContain("대출 한도(2권)");
+    expect(book("b3")).toBe("b3 데이터베이스: 대출 가능");
+    expect(historyItems()).toHaveLength(2);
+  });
+
   it("market-simulation", async () => {
     const next = "다음 단계";
     const orders = () => [

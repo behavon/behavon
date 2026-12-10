@@ -295,6 +295,47 @@ describe("the things to try of a demo guide", () => {
     expect(balances()).toEqual(["Kim: 7000", "Lee: 5000", "Fees: 1000"]);
   });
 
+  it("library-circulation", async () => {
+    await open("library-circulation");
+    const book = (id: string) => text(`[data-book='${id}']`);
+    const member = (id: string) => text(`[data-member='${id}']`);
+    const historyItems = () => texts("ol[aria-label='History'] li");
+    const alert = () => text("[role='alert']");
+
+    // Step 1: borrow b1 as A, reserve b1 as B and C
+    await click("Borrow");
+    await choose("Member", "B");
+    await click("Reserve");
+    await choose("Member", "C");
+    await click("Reserve");
+
+    // Step 2: return b1 as A -> assigned to B in one history entry
+    await choose("Member", "A");
+    await click("Return");
+    expect(book("b1")).toBe("b1 Computer Architecture: Reserved (B) · Queue: C");
+    expect(member("A")).toBe("Member A (0/2): None");
+    expect(historyItems()).toHaveLength(4);
+    expect(historyItems().at(-1)).toBe("return:b1:A [member:A, reservation:b1, book:b1]");
+
+    // Step 3: Undo restores before return, Redo reapplies assignment
+    await click("Undo");
+    expect(book("b1")).toBe("b1 Computer Architecture: Borrowed (A) · Queue: B, C");
+    expect(member("A")).toBe("Member A (1/2): b1");
+    await click("Redo");
+    expect(book("b1")).toBe("b1 Computer Architecture: Reserved (B) · Queue: C");
+
+    // Step 4: Start over, borrow b1 and b2 as A, then try b3 -> rolled back and excluded from history
+    await open("library-circulation");
+    await click("Borrow");
+    await choose("Book", "b2");
+    await click("Borrow");
+    await choose("Book", "b3");
+    await click("Borrow");
+    expect(alert()).toContain("borrow limit (2)");
+    expect(book("b3")).toBe("b3 Database Systems: Available");
+    expect(historyItems()).toHaveLength(2);
+  });
+
   it("market-simulation", async () => {
     const next = "Next step";
     const orders = () => [

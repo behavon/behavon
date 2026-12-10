@@ -28,6 +28,7 @@ npm test
 | [db-session](./db-session/) | `useResource` actions, cancelling a query in progress |
 | [quote-request](./quote-request/) | Asking several suppliers and collecting their answers |
 | [bank-transfer](./bank-transfer/) | A transaction across several Models, rolling back on failure |
+| [library-circulation](./library-circulation/) | Cascading transactions across multiple Models with per-operation History (Undo/Redo) |
 | [api-server](./api-server/) | Receiving HTTP requests as Signals and handling them with services and stores, shutdown order |
 | [market-simulation](./market-simulation/) | A large Model graph, deterministic reproduction, transactions |
 | [traffic-light](./traffic-light/) | A finite state machine with `useMachine`, one rule for several states |

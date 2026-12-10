@@ -34,6 +34,7 @@ npm run demo:ko
 - DB 세션
 - 견적 요청
 - 계좌 이체
+- 도서관 대출·반납·예약 대기
 - 거래소 시뮬레이션
 - 신호등
 - 개찰구
@@ -62,6 +63,6 @@ npm run demo:ko
 | [main.tsx](./main.tsx), [index.html](./index.html) | 사례 선택 상자, '처음부터 다시' 버튼, 주소의 `#id` 연결. |
 | [vite.config.ts](./vite.config.ts) | `npm run demo:ko`의 설정. |
 | [demo-host.test.tsx](./demo-host.test.tsx) | 화면이 내려간 뒤 Model 정리, 같은 사례 다시 시작, 없는 id, 모든 사례를 오류 없이 열고 닫기, 설명이 화면 위에 나오는지, 설명이 인용한 코드가 그 사례의 소스에 있는지, 두 언어의 설명이 같은 구성인지를 확인합니다. |
-| [guide-steps.test.tsx](./guide-steps.test.tsx) | 설명의 "해 볼 것"을 데모 사례에서 적힌 순서대로 따라 해 봅니다. 카운터부터 거래소 시뮬레이션까지 9개는 전부, 머신 사례는 각 사례의 화면 테스트가 다루지 않는 항목(엘리베이터의 중복 호출, 페아노와 참·거짓 식의 데모 입력, 부엌의 마지막 항목)을 따라 합니다. |
+| [guide-steps.test.tsx](./guide-steps.test.tsx) | 설명의 "해 볼 것"을 데모 사례에서 적힌 순서대로 따라 해 봅니다. 카운터부터 거래소 시뮬레이션까지 10개는 전부, 머신 사례는 각 사례의 화면 테스트가 다루지 않는 항목(엘리베이터의 중복 호출, 페아노와 참·거짓 식의 데모 입력, 부엌의 마지막 항목)을 따라 합니다. |
 | [main.test.tsx](./main.test.tsx) | `index.html`과 `main.tsx`를 jsdom에 불러 사례 목록, 주소의 `#id`, '처음부터 다시', 접혀 있는 "왜 그렇게 되는가"를 확인합니다. CSS로 정해지는 겉모습은 확인하지 않습니다. |
 | [browser-services.test.ts](./browser-services.test.ts) | 가짜 서비스의 응답과 취소를 확인합니다. |

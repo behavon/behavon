@@ -28,6 +28,7 @@ npm test
 | [db-session](./db-session/) | `useResource` action, 진행 중인 query 취소 |
 | [quote-request](./quote-request/) | 여러 공급자에게 요청하고 응답 모으기 |
 | [bank-transfer](./bank-transfer/) | 여러 Model에 걸친 transaction, 실패 시 되돌리기 |
+| [library-circulation](./library-circulation/) | 여러 Model에 걸친 연쇄 transaction과 작업 단위 History(Undo/Redo) |
 | [api-server](./api-server/) | HTTP 요청을 Signal로 받아 서비스·저장소로 처리, 종료 순서 |
 | [market-simulation](./market-simulation/) | 큰 Model graph, 결정적 재현, transaction |
 | [traffic-light](./traffic-light/) | `useMachine`으로 유한 상태기계, 규칙 하나로 여러 상태 처리 |

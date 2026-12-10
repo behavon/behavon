@@ -2,6 +2,8 @@ import type { ReactElement } from "react";
 import Behavon from "behavon";
 import { BankView } from "../bank-transfer/bank-view";
 import { createBank } from "../bank-transfer/bank";
+import { createLibrary } from "../library-circulation/library";
+import { LibraryView } from "../library-circulation/library-view";
 import { Counter } from "../counter/counter";
 import { CounterView } from "../counter/counter-view";
 import { OrdersReport } from "../db-session/orders-report";
@@ -270,6 +272,43 @@ export const demoCases: readonly DemoCase[] = [
         fee: 500,
       });
       return { element: <BankView bank={bank.bank} accounts={bank.accounts} />, dispose: bank.dispose };
+    },
+  },
+  {
+    id: "library-circulation",
+    label: "Library circulation",
+    guide: {
+      summary: "Handles borrowing, reserving, returning, cancelling reservations, and borrowing reserved books across multiple Models in transactions, with Undo/Redo per committed operation.",
+      steps: [
+        "Borrow b1 as member A, then reserve b1 as member B and member C.",
+        "Return b1 as member A. The loan is removed from A, B is assigned automatically, and the whole cascade is recorded as one history entry.",
+        "Click Undo to restore the state before the return (borrowed by A, queue B and C), and click Redo to reapply the assignment to B.",
+        "Click Start over, borrow b1 and b2 as member A, then try to borrow b3 as A. The borrow limit error rolls back the transaction, leaving b3 available and the history unchanged.",
+      ],
+      why: [
+        {
+          code: "history.record(label, changes);",
+          text: "Changes from the domain Models that participated in the transaction are collected and recorded as one HistoryModel entry on commit. Failures roll back and are excluded.",
+        },
+      ],
+    },
+    create() {
+      const created = createLibrary({
+        books: { b1: "Computer Architecture", b2: "Operating Systems", b3: "Database Systems" },
+        members: { A: { name: "Member A" }, B: { name: "Member B" }, C: { name: "Member C" } },
+      });
+      return {
+        element: (
+          <LibraryView
+            library={created.library}
+            history={created.history}
+            books={created.books}
+            members={created.members}
+            reservations={created.reservations}
+          />
+        ),
+        dispose: created.dispose,
+      };
     },
   },
   {

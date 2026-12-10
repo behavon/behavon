@@ -2,6 +2,8 @@ import type { ReactElement } from "react";
 import Behavon from "behavon";
 import { BankView } from "../bank-transfer/bank-view";
 import { createBank } from "../bank-transfer/bank";
+import { createLibrary } from "../library-circulation/library";
+import { LibraryView } from "../library-circulation/library-view";
 import { Counter } from "../counter/counter";
 import { CounterView } from "../counter/counter-view";
 import { OrdersReport } from "../db-session/orders-report";
@@ -270,6 +272,43 @@ export const demoCases: readonly DemoCase[] = [
         fee: 500,
       });
       return { element: <BankView bank={bank.bank} accounts={bank.accounts} />, dispose: bank.dispose };
+    },
+  },
+  {
+    id: "library-circulation",
+    label: "도서관 대출·반납·예약 대기",
+    guide: {
+      summary: "도서 대출·예약·반납·예약 취소·예약 대출을 여러 Model에 걸친 transaction으로 처리하고, 확정된 작업 단위로 Undo/Redo합니다.",
+      steps: [
+        "도서 b1, 회원 A로 '대출'을 누릅니다. 이어서 회원 B와 C로 각각 '예약'을 누릅니다.",
+        "회원 A로 '반납'을 누릅니다. A의 대출에서 빠지고 첫 번째 예약자 B에게 자동 배정되며, 작업 이력에 하나의 항목으로 남습니다.",
+        "'Undo'를 누르면 반납 이전(A 대출 중, 대기열 B·C)으로 한 번에 돌아가고, 'Redo'를 누르면 다시 B 배정 상태가 됩니다.",
+        "'처음부터 다시'를 누른 뒤 회원 A로 b1·b2를 대출하고 b3을 대출하면 한도 초과로 실패하고, b3 상태와 작업 이력은 변하지 않습니다.",
+      ],
+      why: [
+        {
+          code: "history.record(label, changes);",
+          text: "한 transaction 안에서 바뀐 업무 Model들의 변경만 모아 확정될 때 HistoryModel에 하나의 항목으로 기록합니다. 실패하면 롤백되고 이력에 남지 않습니다.",
+        },
+      ],
+    },
+    create() {
+      const created = createLibrary({
+        books: { b1: "컴퓨터 구조", b2: "운영체제", b3: "데이터베이스" },
+        members: { A: { name: "회원 A" }, B: { name: "회원 B" }, C: { name: "회원 C" } },
+      });
+      return {
+        element: (
+          <LibraryView
+            library={created.library}
+            history={created.history}
+            books={created.books}
+            members={created.members}
+            reservations={created.reservations}
+          />
+        ),
+        dispose: created.dispose,
+      };
     },
   },
   {
