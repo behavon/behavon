@@ -30,6 +30,8 @@ export interface TasksPort {
   load: Signal;
 }
 
+export type TasksScreenPort = Pick<TasksPort, "view" | "add" | "toggle" | "load">;
+
 const tasksPort = Behavon.createPort<TasksPort>({
   view: Behavon.SnapshotType(),
   memberSelected: Behavon.SlotType(),

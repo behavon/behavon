@@ -156,6 +156,21 @@ export function createSnapshotIdentity(descriptor: unknown): object {
   return root;
 }
 
+// True only for a bare SnapshotType() marker. Markers are frozen empty objects, so the answer cannot change later.
+export function isSnapshotTypeMarker(value: unknown): boolean {
+  return isMarker(value);
+}
+
+// The identity createSnapshotIdentity builds for a bare marker descriptor, without walking the descriptor:
+// the same label counter, a frozen empty token, and the same metadata (one-payload family, root, payload).
+export function createMarkerSnapshotIdentity(): object {
+  const label = `SnapshotId#${nextFamilyId++}`;
+  const token = Object.freeze({});
+  const family: SnapshotFamilyMetadata = Object.freeze({ root: token, payloads: Object.freeze([token]), label });
+  metadata.set(token, Object.freeze({ family, path: label, payload: true, root: true }));
+  return token;
+}
+
 export function getSnapshotTokenMetadata(value: unknown): SnapshotTokenMetadata | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   return metadata.get(value);

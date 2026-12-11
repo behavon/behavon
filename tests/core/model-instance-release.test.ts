@@ -8,6 +8,7 @@ import {
   observeModelInstanceCreationForTests,
 } from "../../src/internal/model-inspection";
 import { inspectSnapshotChannelForTests } from "../../src/internal/snapshot-channels";
+import { readTransactionIdentityRecord } from "../../src/internal/state-identities";
 import { uniqueChannel, waitFor } from "../helpers";
 
 async function captureScheduledFailure(trigger: () => void): Promise<unknown> {
@@ -234,35 +235,57 @@ describe("retained Model operation terminal graph release", () => {
   });
 
   it("detaches an externally retained listener after normal disposal and cleanup failure", () => {
-    let listener: (() => void) | undefined;
-    let snapshotReads = 0;
     const cleanupFailure = new Error("unsubscribe failed");
 
-    function Model(): undefined {
-      Behavon.useSyncExternalStore(
-        (nextListener) => {
-          listener = nextListener;
-          return () => {
-            throw cleanupFailure;
-          };
-        },
-        () => {
-          // eslint-disable-next-line behavon-hooks/evaluation-purity -- test-only probe records evaluation or dispatch behavior outside supported authoring
-          snapshotReads += 1;
-          return 0;
-        },
-      );
-      return undefined;
+    function createSubscribingModel(failCleanup: boolean) {
+      let listener: (() => void) | undefined;
+      let snapshotReads = 0;
+      let unsubscribed = 0;
+
+      function Model(): undefined {
+        Behavon.useSyncExternalStore(
+          (nextListener) => {
+            listener = nextListener;
+            return () => {
+              unsubscribed += 1;
+              if (failCleanup) throw cleanupFailure;
+            };
+          },
+          () => {
+            // eslint-disable-next-line behavon-hooks/evaluation-purity -- test-only probe records evaluation or dispatch behavior outside supported authoring
+            snapshotReads += 1;
+            return 0;
+          },
+        );
+        return undefined;
+      }
+
+      const root = Behavon.createModel(Model, undefined);
+      return {
+        root,
+        retained: listener as () => void,
+        reads: () => snapshotReads,
+        unsubscribed: () => unsubscribed,
+      };
     }
 
-    const root = Behavon.createModel(Model, undefined);
-    const retained = listener as () => void;
-    expect(inspectRetainedOperationForTests(retained).cell).toBeDefined();
-    expect(() => root.dispose()).toThrow(cleanupFailure);
-    expectRetainedOperationReleased(retained, "externalStoreListener");
-    const readsAfterDispose = snapshotReads;
-    retained();
-    expect(snapshotReads).toBe(readsAfterDispose);
+    const normal = createSubscribingModel(false);
+    expect(inspectRetainedOperationForTests(normal.retained).cell).toBeDefined();
+    normal.root.dispose();
+    expect(normal.unsubscribed()).toBe(1);
+    expectRetainedOperationReleased(normal.retained, "externalStoreListener");
+    const readsAfterNormalDispose = normal.reads();
+    normal.retained();
+    expect(normal.reads()).toBe(readsAfterNormalDispose);
+
+    const failing = createSubscribingModel(true);
+    expect(inspectRetainedOperationForTests(failing.retained).cell).toBeDefined();
+    expect(() => failing.root.dispose()).toThrow(cleanupFailure);
+    expect(failing.unsubscribed()).toBe(1);
+    expectRetainedOperationReleased(failing.retained, "externalStoreListener");
+    const readsAfterFailingDispose = failing.reads();
+    failing.retained();
+    expect(failing.reads()).toBe(readsAfterFailingDispose);
   });
 
   it("detaches operations escaped from failed construction and subscribe failure", () => {
@@ -292,5 +315,89 @@ describe("retained Model operation terminal graph release", () => {
     expect(() => Behavon.createModel(BrokenSubscription, undefined)).toThrow(subscribeFailure);
     expectRetainedOperationReleased(escapedListener as Function, "externalStoreListener");
     expect(() => escapedListener?.()).not.toThrow();
+  });
+});
+
+describe("REVIEW-181: a long-lived TransactionId does not retain disposed Model instances", () => {
+  interface TransactionPort {
+    readonly open: Signal;
+    readonly commit: Signal;
+    readonly rollback: Signal;
+  }
+  const transactionPort = Behavon.createPort<TransactionPort>({
+    open: Behavon.SignalType(),
+    commit: Behavon.SignalType(),
+    rollback: Behavon.SignalType(),
+  });
+  const stateIds = Behavon.createId({ value: Behavon.StateType<number>() });
+  // Module-lifetime id shared by every Model below, the way a module-level constant would be.
+  const sharedId = Behavon.createId();
+
+  const TransactionModel: Model<undefined, number, TransactionPort> = () => {
+    const [value] = Behavon.useLabelState(stateIds.value, 0);
+    const open = Behavon.useCallback(() => {
+      Behavon.transaction.start(sharedId, [stateIds.value]);
+      Behavon.transaction.run(sharedId, ({ set }) => set(stateIds.value, 1));
+    }, []);
+    const commit = Behavon.useCallback(() => Behavon.transaction.commit(sharedId), []);
+    const rollback = Behavon.useCallback(() => Behavon.transaction.rollback(sharedId), []);
+    Behavon.useSignal(transactionPort, "open", open);
+    Behavon.useExport(transactionPort, "open");
+    Behavon.useSignal(transactionPort, "commit", commit);
+    Behavon.useExport(transactionPort, "commit");
+    Behavon.useSignal(transactionPort, "rollback", rollback);
+    Behavon.useExport(transactionPort, "rollback");
+    return value;
+  };
+
+  // Everything reachable from the id's record through own properties, array items, and Set/Map members.
+  function reachableFromIdRecord(): Set<unknown> {
+    const seen = new Set<unknown>();
+    const pending: unknown[] = [readTransactionIdentityRecord(sharedId)];
+    while (pending.length > 0) {
+      const value = pending.pop();
+      if ((typeof value !== "object" && typeof value !== "function") || value === null || seen.has(value)) continue;
+      seen.add(value);
+      if (value instanceof Map) for (const [key, item] of value) pending.push(key, item);
+      else if (value instanceof Set) for (const item of value) pending.push(item);
+      for (const key of Reflect.ownKeys(value)) {
+        const property = Object.getOwnPropertyDescriptor(value, key);
+        if (property !== undefined && "value" in property) pending.push(property.value);
+      }
+    }
+    return seen;
+  }
+
+  it.each(["commit", "rollback", "left open"] as const)(
+    "drops the instance from the id after the transaction ends by %s and the Model is disposed",
+    (ending) => {
+      const model = Behavon.createModel(TransactionModel, undefined);
+      const instance = inspectModelInstanceForTests(model as object);
+      model.open();
+      expect(reachableFromIdRecord().has(instance)).toBe(true);
+      if (ending === "commit") model.commit();
+      if (ending === "rollback") model.rollback();
+      model.dispose();
+      expect(reachableFromIdRecord().has(instance)).toBe(false);
+    },
+  );
+
+  it("keeps the id record bounded when many short-lived Models use the same id", () => {
+    const sizeOfRecord = (): number => {
+      const record = readTransactionIdentityRecord(sharedId);
+      return Array.isArray(record) ? record.length : record === undefined ? 0 : 1;
+    };
+    const live = Behavon.createModel(TransactionModel, undefined);
+    live.open();
+    live.commit();
+    for (let index = 0; index < 20; index += 1) {
+      const model = Behavon.createModel(TransactionModel, undefined);
+      model.open();
+      model.commit();
+      model.dispose();
+    }
+    expect(sizeOfRecord()).toBeLessThanOrEqual(2);
+    expect(() => live.open()).toThrow(/cannot reuse a TransactionId in the same Model instance/);
+    live.dispose();
   });
 });

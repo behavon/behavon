@@ -56,6 +56,11 @@ export const OrdersReport: Model<OrdersReportInput, QueryStatus, OrdersReportPor
   const [result, setResult] = Behavon.useState<QueryResult>(idle);
   const running = Behavon.useMutable(false);
 
+  // A refused connection does not throw: it arrives only as openFailed, so show its error.
+  Behavon.useEffect(() => session.openFailed.subscribe(({ error }) => {
+    setResult((previous) => ({ ...previous, error: error instanceof Error ? error.message : String(error) }));
+  }), [session, setResult]);
+
   Behavon.useEffect(() => {
     session.open();
     return () => {
@@ -109,8 +114,9 @@ export const OrdersReport: Model<OrdersReportInput, QueryStatus, OrdersReportPor
   Behavon.useExport(reportPort, "close");
 
   const connect = Behavon.useCallback(() => {
+    setResult((previous) => ({ ...previous, error: undefined }));
     session.open();
-  }, [session]);
+  }, [session, setResult]);
   Behavon.useSignal(reportPort, "connect", connect);
   Behavon.useExport(reportPort, "connect");
 

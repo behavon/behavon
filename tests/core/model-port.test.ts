@@ -238,6 +238,47 @@ describe("Model Port declarations", () => {
     );
   });
 
+  it("rejects flipping useExport before useSignal on a subsequent evaluation", async () => {
+    interface AddPort {
+      add: Signal;
+    }
+    const addPort = Behavon.createPort<AddPort>({ add: Behavon.SignalType() });
+    const FlipOrder: Model<undefined, boolean, AddPort> = () => {
+      const [flipped, setFlipped] = Behavon.useState(false);
+      const add = Behavon.useCallback(() => setFlipped(true), [setFlipped]);
+      if (flipped) {
+        // eslint-disable-next-line react-hooks/rules-of-hooks -- intentionally tests flipped Hook order on reevaluation
+        Behavon.useExport(addPort, "add");
+        // eslint-disable-next-line react-hooks/rules-of-hooks -- intentionally tests flipped Hook order on reevaluation
+        Behavon.useSignal(addPort, "add", add);
+      } else {
+        // eslint-disable-next-line react-hooks/rules-of-hooks -- intentionally tests flipped Hook order on reevaluation
+        Behavon.useSignal(addPort, "add", add);
+        // eslint-disable-next-line react-hooks/rules-of-hooks -- intentionally tests flipped Hook order on reevaluation
+        Behavon.useExport(addPort, "add");
+      }
+      return flipped;
+    };
+
+    const model = Behavon.createModel(FlipOrder, undefined);
+    let surfaced: unknown;
+    const originalEmit = process.emit;
+    process.emit = ((event: string | symbol, ...args: unknown[]) => {
+      if (event !== "uncaughtException") return Reflect.apply(originalEmit, process, [event, ...args]) as boolean;
+      surfaced = args[0];
+      return true;
+    }) as typeof process.emit;
+    try {
+      model.add();
+      await Promise.resolve();
+    } finally {
+      process.emit = originalEmit;
+    }
+    // activeHook(context, "export") runs before exportPortSignal's Signal registration check,
+    // so flipping order on reevaluation preserves hook order error precedence.
+    expect(String(surfaced)).toMatch(/hook order changed.*expected signal, received export/);
+  });
+
   it("treats every runtime descriptor key as required even when a widened variable bypasses excess-property typing", () => {
     interface PublicPort {
       fire: Signal;

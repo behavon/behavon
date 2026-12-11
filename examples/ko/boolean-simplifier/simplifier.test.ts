@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import Behavon from "behavon";
 import { Simplifier, and, not, or } from "./simplifier";
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("boolean simplifier", () => {
   it("simplifies one law at a time, inside the expression too", async () => {

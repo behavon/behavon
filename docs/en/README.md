@@ -8,6 +8,7 @@ Behavon is a library for writing state and behavior outside React with React Hoo
 - [Core concepts](./core-concepts.md): Model, instance, Port, Signal and Slot, snapshot, errors and termination
 - [Scheduling](./scheduling.md): when, and how many times, a Model is evaluated again after you change state
 - [Lifecycle](./lifecycle.md): what happens when an instance is created and terminated, and what is cleaned up
+- [Testing Models](./testing.md): creating a Model without a View, calling Signals, waiting, and reading published values
 - [Handling state with machines](./machines.md): building machines that change state with rules, starting small
 - [Lint setup](./lint.md): checking the Hook rules
 
@@ -29,6 +30,7 @@ Behavon is a library for writing state and behavior outside React with React Hoo
 - [`useArrayState()`](./api/useArrayState.md)
 - [`useReducer()`](./api/useReducer.md)
 - [`useMutable()`](./api/useMutable.md)
+- [`useSelection()`](./api/useSelection.md)
 - [`useMemo()`](./api/useMemo.md)
 - [`useCallback()`](./api/useCallback.md)
 - [`useEffect()`](./api/useEffect.md)
@@ -39,7 +41,16 @@ Behavon is a library for writing state and behavior outside React with React Hoo
 - [`useSignal()`](./api/useSignal.md): creates a Signal that sends a command or an event.
 - [`useSlot()`](./api/useSlot.md): creates a Slot that receives a Signal.
 - [`useConnect()`](./api/useConnect.md): connects a Signal to a Slot.
+- [`useListen()`](./api/useListen.md)
 - [`useExport()`](./api/useExport.md): opens Signals and snapshot ids to the outside.
+
+### Rules
+
+- [`createRules()` · `Fact` · `useRules()`](./api/useRules.md)
+
+### Time Models
+
+- [Heartbeat · Deadline](./api/time.md)
 
 ### Showing values outside
 
@@ -48,7 +59,7 @@ Behavon is a library for writing state and behavior outside React with React Hoo
 
 ### Async
 
-- [`useFuture()`](./api/useFuture.md): runs async work and tracks its state.
+- [`useFuture()` · `futureDiagnostics`](./api/useFuture.md): runs async work and tracks its state.
 - [`createResource()` / `useResource()`](./api/useResource.md): manages an external resource that is opened and closed.
 
 ### Rewriting machines
@@ -58,3 +69,11 @@ Behavon is a library for writing state and behavior outside React with React Hoo
 ### Advanced
 
 - [`useLabelState()` / `transaction`](./api/transaction.md): commits or rolls back several state changes at once.
+
+### Testing
+
+- [`behavon/testing`](./api/testing.md): drives Models step by step without a View, with a virtual clock and error capture.
+
+### DevTools
+
+- [`behavon/inspector`](./api/inspector.md): records what a running Behavon does and shows it to the DevTools hosts.

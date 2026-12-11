@@ -18,11 +18,13 @@ import {
   type MachineController,
   type MachineOptions,
   type MachineRef,
+  type MachineTraceEntry,
   type RuleTerm,
   type Term,
 } from "behavon";
 import { createMachineRuntime, type MachineRuntime } from "../../src/internal/machine/runtime";
 import { equalTerms } from "../../src/internal/machine/terms";
+import { createTraceRecorder } from "../../src/internal/machine/trace";
 
 function runtime(initial: Term, rules: readonly RuleTerm[], options?: MachineOptions): MachineRuntime {
   return createMachineRuntime({ initial, rules }, undefined, options);
@@ -339,5 +341,105 @@ describe("machine trace", () => {
     expect(silent.controller.trace.read()).toEqual([]);
     expect(() => silent.controller.trace.subscribe(() => undefined)).toThrow(/trace is not enabled/);
     expect(() => runtime("a", [], { trace: { limit: 0 } })).toThrow(/positive integer/);
+  });
+
+  it("keeps the most recent entries oldest first after the bounded buffer wraps several times", () => {
+    const rules = [rl("ab", "a", "b"), rl("ba", "b", "a")];
+    const full = runtime("a", rules, { trace: true });
+    const bounded = runtime("a", rules, { trace: { limit: 3 } });
+    const single = runtime("a", rules, { trace: { limit: 1 } });
+    // A listener failure is reported, not thrown, so the listener only collects and the test asserts afterwards.
+    const seen: { length: number; lastIsEntry: boolean }[] = [];
+    bounded.controller.trace.subscribe((entry) => {
+      const kept = bounded.controller.trace.read();
+      seen.push({ length: kept.length, lastIsEntry: kept[kept.length - 1] === entry });
+    });
+    // Two entries first, so the three entries of each step do not line up with the limit of three.
+    for (const machine of [full, bounded, single]) machine.controller.addRule(rl("extra", "p", "q"));
+    for (let i = 0; i < 7; i++) {
+      full.controller.step();
+      bounded.controller.step();
+      single.controller.step();
+      const all = full.controller.trace.read();
+      expect(bounded.controller.trace.read()).toEqual(all.slice(-3));
+      expect(single.controller.trace.read()).toEqual(all.slice(-1));
+    }
+    expect(full.controller.trace.read().map((entry) => entry.kind).slice(0, 5)).toEqual([
+      "rule-added", "publish", "transition", "command-end", "publish",
+    ]);
+    expect(full.controller.trace.read()).toHaveLength(23);
+    expect(seen).toHaveLength(23);
+    expect(seen.map((item) => item.length)).toEqual([1, 2, ...new Array<number>(21).fill(3)]);
+    expect(seen.every((item) => item.lastIsEntry)).toBe(true);
+    const first = bounded.controller.trace.read();
+    expect(bounded.controller.trace.read()).not.toBe(first);
+    // A limit above 64 drops entries without copying the kept range on every record.
+    const wide = runtime("a", rules, { trace: { limit: 70 } });
+    const wideFull = runtime("a", rules, { trace: true });
+    for (let i = 0; i < 80; i++) {
+      wide.controller.step();
+      wideFull.controller.step();
+      if (i % 7 === 0 || i > 70) expect(wide.controller.trace.read()).toEqual(wideFull.controller.trace.read().slice(-70));
+    }
+    expect(wideFull.controller.trace.read()).toHaveLength(240);
+    expect(wide.controller.trace.read()).toHaveLength(70);
+  });
+
+  it("matches the copy-on-overflow recorder for random limits, records, reads, and dispose", () => {
+    // Reference: the recorder as it was when every record past the limit copied the kept range (REVIEW-115).
+    function reference(limit: number) {
+      let entries: MachineTraceEntry[] = [];
+      return {
+        read: () => entries.slice(),
+        record(entry: MachineTraceEntry) {
+          entries.push(entry);
+          if (entries.length > limit) entries = entries.slice(entries.length - limit);
+        },
+        dispose() { entries = []; },
+      };
+    }
+    let seed = 115;
+    const sameEntries = (left: readonly MachineTraceEntry[], right: readonly MachineTraceEntry[]) =>
+      left.length === right.length && left.every((entry, index) => entry === right[index]);
+    const random = (bound: number) => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let mixed = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+      return ((mixed ^ (mixed >>> 14)) >>> 0) % bound;
+    };
+    for (let round = 0; round < 300; round++) {
+      // Limits up to 64 copy the kept range; limits above 64 clear the dropped slot and cut in batches.
+      const limit = round % 7 === 0 ? Number.POSITIVE_INFINITY : round % 3 === 0 ? 65 + random(40) : 1 + random(9);
+      const expected = reference(limit);
+      const recorder = createTraceRecorder(Number.isFinite(limit) ? { limit } : true, () => undefined);
+      const heard: MachineTraceEntry[][] = [];
+      const expectedHeard: MachineTraceEntry[][] = [];
+      recorder.source.subscribe(() => heard.push(recorder.source.read().slice()));
+      const batched = limit > 64 && Number.isFinite(limit);
+      // A batched limit needs more than two limits of records to cut its cleared prefix at least once.
+      const operations = batched ? 3 * limit + random(200) : random(150);
+      for (let step = 0; step < operations; step++) {
+        const choice = random(20);
+        if (choice === 0 && (!batched || random(30) === 0)) {
+          expected.dispose();
+          recorder.dispose();
+          recorder.source.subscribe(() => heard.push(recorder.source.read().slice()));
+        } else {
+          const entry: MachineTraceEntry = { kind: "publish" };
+          expected.record(entry);
+          expectedHeard.push(expected.read());
+          recorder.record(entry);
+          expect(Object.isFrozen(entry)).toBe(true);
+        }
+        const actual = recorder.source.read();
+        const wanted = expected.read();
+        expect(actual.length).toBe(wanted.length);
+        expect(sameEntries(actual, wanted)).toBe(true);
+        expect(Array.isArray(actual)).toBe(true);
+        expect(Object.isFrozen(actual)).toBe(false);
+      }
+      expect(heard.length).toBe(expectedHeard.length);
+      expect(heard.every((kept, index) => sameEntries(kept, expectedHeard[index]))).toBe(true);
+    }
   });
 });

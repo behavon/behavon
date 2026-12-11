@@ -145,12 +145,12 @@ describe("Model construction and React-corresponding hooks", () => {
     expect(callbackIdentities.at(-1)).toBe(callbackIdentities[0]);
     expect(memoRuns).toBe(2);
     signalOf(root, "publishAgain")();
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await Promise.resolve();
     expect(memoRuns).toBe(2);
     root.dispose();
   });
 
-  it("applies a state update requested during evaluation through the Model scheduler", async () => {
+  it("applies a state update requested during evaluation via synchronous render-phase retry", async () => {
     const channel = uniqueChannel("evaluation-update");
     const evaluations: number[] = [];
 
@@ -167,6 +167,7 @@ describe("Model construction and React-corresponding hooks", () => {
     }
 
     const root = Behavon.createModel(Model, undefined);
+    expect(evaluations).toEqual([0, 1]);
     await waitForSnapshot<number>(channel, (value) => value === 1);
     expect(evaluations).toEqual([0, 1]);
     root.dispose();
@@ -286,7 +287,7 @@ describe("Model construction and React-corresponding hooks", () => {
     expect(warning).toHaveBeenCalledWith(expect.stringMatching(
       /Model#\d+ called useSnapshot\.publish '.*' owned by Model#\d+ while evaluating.*Behavon\.useEffect.*managed callback/,
     ));
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await Promise.resolve();
     expect(evaluations).toBe(1);
 
     signalOf(root, "reevaluate")();
@@ -635,7 +636,7 @@ describe("Model construction and React-corresponding hooks", () => {
     expect(unsubscribeCount).toBe(0);
 
     for (const listener of [...listeners]) listener();
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await Promise.resolve();
     expect(evaluations).toBe(3);
 
     useSecondSubscribe = true;
@@ -681,7 +682,7 @@ describe("Model construction and React-corresponding hooks", () => {
     );
     expect(updaterCalls).toBe(0);
     expect(childInputs).toEqual([1]);
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await Promise.resolve();
     expect(childInputs).toEqual([1]);
 
     setInput?.((previous) => previous + 2);
@@ -725,7 +726,7 @@ describe("Model construction and React-corresponding hooks", () => {
     );
     expect(updaterCalls).toBe(1);
     expect(targetValues).toEqual([0]);
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await Promise.resolve();
     expect(targetValues).toEqual([0]);
     expect(() => Behavon.getInterface(source)).toThrow(/disposed/);
     target.dispose();

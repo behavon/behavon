@@ -2,8 +2,9 @@
 // and checks the results each page states.
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import Behavon, { bag, term } from "behavon";
-import { outputOf, settle } from "./support";
+import Behavon, { bag, term, type Model, type Signal } from "behavon";
+import { Deadline } from "behavon/time";
+import { outputOf, settle, settleChain } from "./support";
 
 describe("documentation example coverage", () => {
   it("checks every extracted example in a docs test", () => {
@@ -15,6 +16,14 @@ describe("documentation example coverage", () => {
     expect(examples.length).toBeGreaterThan(0);
     expect(examples.filter((name) => !tests.includes(`./.generated/${name}"`))).toEqual([]);
   });
+
+  it("extracts at least one example from every API page", () => {
+    const pages = readdirSync(new URL("../../docs/ko/api/", import.meta.url))
+      .filter((name) => name.endsWith(".md"))
+      .map((name) => name.replace(/\.md$/, ""));
+    const examples = readdirSync(new URL("./.generated/", import.meta.url));
+    expect(pages.filter((page) => !examples.some((name) => name.startsWith(`api-${page}-`)))).toEqual([]);
+  });
 });
 
 describe("English documentation", () => {
@@ -24,9 +33,25 @@ describe("English documentation", () => {
     ...readdirSync(root).filter((name) => name.endsWith(".md")),
     ...readdirSync(new URL("api/", root)).map((name) => `api/${name}`),
   ].sort();
+  // Drops a trailing // comment, but not a // inside a string on the same line (a URL, for example).
+  const withoutComment = (line: string) => {
+    let quote = "";
+    for (let index = 0; index < line.length; index += 1) {
+      const char = line[index];
+      if (quote !== "") {
+        if (char === "\\") index += 1;
+        else if (char === quote) quote = "";
+      } else if (char === "\"" || char === "'" || char === "`") {
+        quote = char;
+      } else if (char === "/" && line[index + 1] === "/") {
+        return line.slice(0, index);
+      }
+    }
+    return line;
+  };
   const codeBlocks = (text: string) => [...text.replace(/\r\n/g, "\n").matchAll(/```\w*\n([\s\S]*?)```/g)].map(([, code]) => code
     .split("\n")
-    .map((line) => line.replace(/\/\/.*$/, "").trimEnd())
+    .map((line) => withoutComment(line).trimEnd())
     .filter((line) => line !== "")
     .join("\n"));
 
@@ -41,10 +66,44 @@ describe("English documentation", () => {
     }
   });
 
+  it("compares the text after // inside a string and drops only real comments", () => {
+    const block = (line: string) => `\`\`\`ts\n${line}\n\`\`\`\n`;
+    expect(codeBlocks(block("const u = \"ws://a/?t=1\"; // 주석"))).toEqual(["const u = \"ws://a/?t=1\";"]);
+    expect(codeBlocks(block("const u = 'ws://a/?t=1'; // comment"))).toEqual(["const u = 'ws://a/?t=1';"]);
+    expect(codeBlocks(block("const u = `ws://a/${\"//\"}`; // comment"))).toEqual(["const u = `ws://a/${\"//\"}`;"]);
+    expect(codeBlocks(block("const s = \"a\\\"//b\"; // comment"))).toEqual(["const s = \"a\\\"//b\";"]);
+    expect(codeBlocks(block("  // only a comment"))).toEqual([""]);
+    expect(codeBlocks(block("uiHostUrl: \"ws://127.0.0.1:9229/?token=A\",")))
+      .not.toEqual(codeBlocks(block("uiHostUrl: \"ws://10.9.9.9:1/?token=WRONG\",")));
+  });
+
   it("contains no Korean text", () => {
     for (const page of pagesIn(english)) {
       expect(readFileSync(new URL(page, english), "utf8"), page).not.toMatch(/[가-힣]/);
     }
+  });
+
+  it("keeps root README.md and README.ko.md heading structure and code blocks aligned", () => {
+    const enReadme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+    const koReadme = readFileSync(new URL("../../README.ko.md", import.meta.url), "utf8");
+    const headingLevels = (text: string) => {
+      const levels: string[] = [];
+      let inFence = false;
+      for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
+        if (/^`{3,}/.test(line)) {
+          inFence = !inFence;
+          continue;
+        }
+        if (!inFence && /^#{1,6}\s/.test(line)) {
+          levels.push(line.match(/^#+/)![0]);
+        }
+      }
+      return levels;
+    };
+    expect(headingLevels(enReadme)).toEqual(headingLevels(koReadme));
+    expect(codeBlocks(enReadme)).toEqual(codeBlocks(koReadme));
+    // README.md only allows the single "한국어" language-switch label
+    expect(enReadme.replace("한국어", "")).not.toMatch(/[가-힣]/);
   });
 });
 
@@ -192,6 +251,69 @@ describe("docs/ko/machines.md", () => {
     expect(outputOf(light)).toEqual(["go: red -> green", "slow: green -> yellow"]);
     light.dispose();
   });
+
+  it("keeps the timer of the current stay only, even after leaving and entering in one synchronous block", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const flush = () => vi.advanceTimersByTimeAsync(0);
+    const { Loader, loader } = await import("./.generated/machines-10");
+    await flush();
+    expect(outputOf(loader)).toEqual(term("loading", 1));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(outputOf(loader)).toBe("failed");
+    loader.dispose();
+
+    const fresh = Behavon.createModel(Loader, undefined);
+    fresh.start();
+    await flush();
+    await vi.advanceTimersByTimeAsync(2000);
+    fresh.cancel();
+    fresh.start();
+    await flush();
+    expect(outputOf(fresh)).toEqual(term("loading", 2));
+    await vi.advanceTimersByTimeAsync(1500); // the first stay's timer was due here
+    expect(outputOf(fresh)).toEqual(term("loading", 2));
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(outputOf(fresh)).toBe("failed");
+    fresh.dispose();
+  });
+
+  it("applies only the response of the current stay and leaves no unhandled rejection", async () => {
+    const requests: Array<{ url: string; resolve(body: unknown): void }> = [];
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => new Promise((resolve, reject) => {
+      requests.push({ url, resolve: (body) => resolve({ json: async () => body }) });
+      init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+    })));
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const { Fetcher, fetcher } = await import("./.generated/machines-11");
+      await settleChain();
+      expect(outputOf(fetcher)).toEqual(term("loading", 1));
+      requests[0].resolve("data");
+      await vi.waitFor(() => expect(outputOf(fetcher)).toBe("ready"));
+      fetcher.dispose();
+
+      const fresh = Behavon.createModel(Fetcher, undefined);
+      fresh.start();
+      await settleChain();
+      fresh.cancel();
+      fresh.start();
+      await settleChain();
+      await settleChain();
+      expect(requests.map((request) => request.url)).toEqual(["/data?run=1", "/data?run=1", "/data?run=2"]);
+      requests[1].resolve("first");
+      await settleChain();
+      expect(outputOf(fresh)).toEqual(term("loading", 2));
+      requests[2].resolve("second");
+      await vi.waitFor(() => expect(outputOf(fresh)).toBe("ready"));
+      fresh.dispose();
+      await settleChain();
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });
 
 describe("docs/ko/core-concepts.md", () => {
@@ -236,6 +358,45 @@ describe("docs/ko/scheduling.md", () => {
     expect(outputOf(steps)).toBe(3);
     fresh.dispose();
     steps.dispose();
+  });
+});
+
+describe("docs/ko/testing.md", () => {
+  it("reads the published value after one microtask and disposes the instance", async () => {
+    const { Counter, counter, before, after } = await import("./.generated/testing-1");
+    expect(before).toBe(0);
+    expect(after).toBe(5);
+    expect(() => counter.dispose()).toThrow(/dispose\(\) called more than once/);
+    const fresh = Behavon.createModel(Counter, 10);
+    const read = Behavon.getSnapshot(fresh.view);
+    fresh.add(1);
+    expect(read()).toBe(10);
+    await Promise.resolve();
+    expect(read()).toBe(11);
+    fresh.dispose();
+  });
+
+  it("needs a macrotask, not one microtask, for a Future that awaits", async () => {
+    const { Loader, loader, afterMicrotask, afterMacrotask, waitUntil } = await import("./.generated/testing-2");
+    expect(afterMicrotask).toBe("pending");
+    expect(afterMacrotask).toBe("loaded");
+    expect(() => loader.dispose()).toThrow(/dispose\(\) called more than once/);
+    const fresh = Behavon.createModel(Loader, undefined);
+    const read = Behavon.getSnapshot(fresh.view);
+    await waitUntil(() => read() === "loaded");
+    expect(read()).toBe("loaded");
+    fresh.dispose();
+    await expect(waitUntil(() => false)).rejects.toThrow(/did not hold/);
+  });
+
+  it("expires a Deadline only when the test clock reaches dueAt", async () => {
+    const { timer, observer, beforeDue, afterDue, expirations, tasks } = await import("./.generated/testing-3");
+    expect(beforeDue).toBe(0);
+    expect(afterDue).toBe(1);
+    expect(expirations).toEqual([{ dueAt: 1000, now: 1000 }]);
+    expect(tasks).toEqual([]);
+    expect(() => observer.dispose()).toThrow(/dispose\(\) called more than once/);
+    expect(() => timer.dispose()).toThrow(/dispose\(\) called more than once/);
   });
 });
 
@@ -343,6 +504,16 @@ describe("docs/ko/api/useReducer.md", () => {
   });
 });
 
+it("publishes nested selection cells from the documented table", async () => {
+  const { table, model } = await import("./.generated/api-useSelection-1");
+  await settle();
+  const doc = Behavon.getSnapshot(table)()!;
+  const [row] = doc.selection;
+  expect(row.__data__.id).toBe("B");
+  expect(Array.from(doc.children(row), cell => cell.__data__)).toEqual([10, 20]);
+  model.dispose();
+});
+
 describe("docs/ko/api/useMutable.md", () => {
   it("shows 0 and then 1", async () => {
     const { Sender, sender } = await import("./.generated/api-useMutable-1");
@@ -388,18 +559,24 @@ describe("docs/ko/api/useEffect.md", () => {
 });
 
 describe("docs/ko/api/useSignal.md", () => {
-  it("reads 2 after the Signal call and one microtask", async () => {
+  it("reads the updated value only after one microtask following a Signal call", async () => {
     const { counter, readCount } = await import("./.generated/api-useSignal-1");
     expect(readCount()).toBe(2);
+    counter.increment(3);
+    expect(readCount()).toBe(2);
+    await Promise.resolve();
+    expect(readCount()).toBe(5);
     counter.dispose();
   });
 });
 
 describe("docs/ko/api/useSlot.md", () => {
-  it("logs the value of a direct Slot call", async () => {
+  it("logs the value delivered to a Slot via useConnect without warning", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const { logger } = await import("./.generated/api-useSlot-1");
     expect(log).toHaveBeenCalledWith(1);
+    expect(warn).not.toHaveBeenCalled();
     logger.dispose();
   });
 });
@@ -417,8 +594,10 @@ describe("docs/ko/api/useConnect.md", () => {
 
 describe("docs/ko/api/useExport.md", () => {
   it("reads the exported snapshot id", async () => {
-    const { counter, readCount } = await import("./.generated/api-useExport-1");
+    const { counter, panel, readCount } = await import("./.generated/api-useExport-1");
     expect(readCount()).toBe(0);
+    expect(panel.count).toBe(counter.count);
+    panel.dispose();
     counter.dispose();
   });
 });
@@ -493,6 +672,23 @@ describe("docs/ko/api/useResource.md", () => {
     expect(sockets[0].sent).toEqual(["hello"]);
     chat.dispose();
   });
+
+  it("tells how each request was accepted apart from its result", async () => {
+    const { log, session } = await import("./.generated/api-useResource-2");
+    await vi.waitFor(() => expect(log).toHaveLength(8));
+    expect(log).toEqual([
+      "open started pending",
+      "open coalesced pending",
+      "close queued pending",
+      "same operation true",
+      "open started opened",
+      "open coalesced opened",
+      "close queued closed",
+      "close alreadySatisfied operation undefined",
+    ]);
+    await vi.waitFor(() => expect(outputOf(session)).toBe("closed"));
+    session.dispose();
+  });
 });
 
 describe("docs/ko/api/useMachine.md", () => {
@@ -510,7 +706,56 @@ describe("docs/ko/api/useMachine.md", () => {
   });
 });
 
+describe("docs/ko/api/time.md", () => {
+  it("records the expiration of the armed Deadline with its due time", async () => {
+    const { expirations, dueAt, timer, observer } = await import("./.generated/api-time-1");
+    expect(expirations).toEqual([]);
+    await vi.waitFor(() => expect(expirations).toHaveLength(1));
+    expect(expirations[0].dueAt).toBe(dueAt);
+    expect(expirations[0].now).toBeGreaterThanOrEqual(dueAt);
+    observer.dispose();
+    timer.dispose();
+  });
+  it("takes the first of the response and the expiration and drops the later one", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const { Backend, Request, backend, timer, request } = await import("./.generated/api-time-2");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(outputOf(request)).toBe("response: ok");
+      await vi.advanceTimersByTimeAsync(5000); // the released wait never fires
+      expect(outputOf(request)).toBe("response: ok");
+      request.dispose(); timer.dispose(); backend.dispose();
+
+      const freshBackend = Behavon.createModel(Backend, undefined);
+      const freshTimer = Behavon.createModel(Deadline, {});
+      const fresh = Behavon.createModel(Request, { backend: freshBackend, timer: freshTimer });
+      fresh.send();
+      await vi.advanceTimersByTimeAsync(0); // re-evaluated with "waiting"; the useMutable flag stays on
+      expect(outputOf(fresh)).toBe("waiting");
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(outputOf(fresh)).toBe("timeout");
+      freshBackend.responded("late");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(outputOf(fresh)).toBe("timeout");
+
+      fresh.send();
+      fresh.dispose(); // its useListen connections end with it
+      expect(() => freshBackend.responded("after dispose")).not.toThrow();
+      freshTimer.dispose(); freshBackend.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("docs/ko/api/transaction.md", () => {
+  it("commits the first atomic transfer and rejects the overdraft", async () => {
+    const { accounts } = await import("./.generated/api-transaction-2");
+    await settle();
+    expect(outputOf(accounts)).toBe("70 / 30");
+    accounts.dispose();
+  });
+
   it("moves 30 in one transaction", async () => {
     const { accounts } = await import("./.generated/api-transaction-1");
     await settle();
@@ -539,6 +784,99 @@ describe("docs/ko/api/useArrayState.md", () => {
     fresh.dispose();
   });
 
+  it("changes one row in place through setAt.unsafe and reports the marked cells", async () => {
+    const { heat, warmedCells } = await import("./.generated/api-useArrayState-3");
+    const rows = outputOf(heat) as readonly Float32Array[];
+    const row = rows[1];
+    await settle();
+    expect(Behavon.getSnapshot(warmedCells)()).toEqual(["(1,0)=0.5", "(1,1)=0.5", "(1,2)=0.5"]);
+    expect(outputOf(heat)).toBe(rows);
+    expect((outputOf(heat) as readonly Float32Array[])[1]).toBe(row);
+    expect(Array.from(row)).toEqual([0.5, 0.5, 0.5]);
+    heat.dispose();
+  });
+
+  it("restores the saved root array as is and reports every cell of the replaced row", async () => {
+    const { Sheet, sheet, sheetChanges } = await import("./.generated/api-useArrayState-4");
+    await settle();
+    expect(outputOf(sheet)).toEqual([[1, 2], [3]]);
+    expect(Behavon.getSnapshot(sheetChanges)()).toEqual(["0:0,1"]);
+    sheet.dispose();
+
+    const fresh = Behavon.createModel(Sheet, undefined);
+    const original = outputOf(fresh) as readonly (readonly number[])[];
+    fresh.save();
+    fresh.edit(0, 1, 9);
+    await settle();
+    expect(outputOf(fresh)).toEqual([[1, 9], [3]]);
+    expect(original).toEqual([[1, 2], [3]]); // the array received before the edit is unchanged
+    expect(Behavon.getSnapshot(sheetChanges)()).toEqual(["0:1"]);
+    fresh.restore();
+    await settle();
+    expect(outputOf(fresh)).toBe(original);
+    expect(Behavon.getSnapshot(sheetChanges)()).toEqual(["0:0,1"]);
+    fresh.dispose();
+  });
+
+  it("undoes a mixed plain/functional batch (V then F: 6) with the inverse patch", async () => {
+    const { Editor, editor } = await import("./.generated/api-useArrayState-4");
+    await settle();
+    expect(outputOf(editor)).toEqual([0, 0]);
+    editor.dispose();
+
+    const fresh = Behavon.createModel(Editor, undefined);
+    fresh.bump();
+    await settle();
+    expect(outputOf(fresh)).toEqual([6, 0]);
+    fresh.undo();
+    await settle();
+    expect(outputOf(fresh)).toEqual([0, 0]);
+    fresh.undo(); // nothing left to undo
+    await settle();
+    expect(outputOf(fresh)).toEqual([0, 0]);
+    fresh.dispose();
+  });
+
+  it("gives a wrong inverse patch without an error when setAt follows setAt.unsafe in one batch", async () => {
+    const { collectPatches } = await import("./.generated/api-useArrayState-4");
+    type Patches = ReturnType<typeof collectPatches>;
+    const run = async (both: boolean) => {
+      const port = Behavon.createPort<{ go: Signal }>({ go: Behavon.SignalType() });
+      const log: Array<Patches | string> = [];
+      const Subject: Model<undefined, readonly number[], { go: Signal }> = () => {
+        const [cells, setAt, dirty] = Behavon.useArrayState<readonly number[]>(() => [1, 0, 0]);
+        const last = Behavon.useMutable<readonly number[]>(cells);
+        Behavon.useEffect(() => {
+          if (!dirty.isInitial && !dirty.isEmpty) {
+            try { log.push(collectPatches(dirty, last.get(), cells)); } catch (error) { log.push((error as Error).message); }
+          }
+          last.set(cells);
+        }, [cells, dirty, last]);
+        const go = Behavon.useCallback(() => {
+          setAt.unsafe(({ array, dirty }) => { array[0] += 1; dirty.mark(0); return { array, dirty }; });
+          if (both) setAt([2], 7);
+        }, [setAt]);
+        Behavon.useSignal(port, "go", go);
+        Behavon.useExport(port, "go");
+        return cells;
+      };
+      const subject = Behavon.createModel(Subject, undefined);
+      subject.go();
+      await settle();
+      const result = { cells: [...(outputOf(subject) as readonly number[])], log };
+      subject.dispose();
+      return result;
+    };
+    expect(await run(true)).toEqual({
+      cells: [2, 0, 7],
+      log: [{
+        patches: [{ path: [0], value: 2 }, { path: [2], value: 7 }],
+        inverse: [{ path: [0], value: 2 }, { path: [2], value: 0 }], // the right value for [0] is 1
+      }],
+    });
+    expect(await run(false)).toEqual({ cells: [2, 0, 0], log: ["path [] was changed in place: no previous value"] });
+  });
+
   it("coordinates hierarchical two-Model aggregation through useModel", async () => {
     const { Cells, Groups, cells, groups } = await import("./.generated/api-useArrayState-2");
     await settle();
@@ -560,5 +898,132 @@ describe("docs/ko/api/useArrayState.md", () => {
     expect(outputOf(freshGroups)).toEqual(["Alpha:0", "B:5", "C:0"]);
     freshGroups.dispose();
     freshCells.dispose();
+  });
+});
+
+describe("docs/ko/api/inspector.md", () => {
+  it("checks refund outcomes and skips observation after cancellation", async () => {
+    const { checkRefund } = await import("./.generated/api-inspector-2");
+    const observe = vi.fn(async () => true);
+    await expect(checkRefund(1, observe)).resolves.toBe("passed");
+    await expect(checkRefund(2, async () => false)).resolves.toBe("failed");
+    await expect(checkRefund(3, async () => undefined)).resolves.toBe("unavailable");
+    await expect(checkRefund(4, observe, AbortSignal.abort())).resolves.toBe("cancelled");
+    await expect(checkRefund(0, observe)).rejects.toThrow(TypeError);
+    expect(observe).toHaveBeenCalledTimes(1);
+  });
+
+  it("masks the password in the exported session and replays it offline", async () => {
+    const { collector, login, session, replay } = await import("./.generated/api-inspector-1");
+    expect(outputOf(login)).toBe("kim");
+    const text = JSON.stringify(session);
+    expect(text).not.toContain("hunter2");
+    expect(text).toContain("[hidden]");
+    expect(collector.connected).toBe(false);
+    expect(replay.getModels().some((model) => model.name === "Login")).toBe(true);
+    login.dispose();
+  });
+});
+
+describe("README.ko.md / README.md examples", () => {
+  it("runs useFuture latest search example and cancels superseded requests", async () => {
+    const aborted: string[] = [];
+    const resolvers = new Map<string, (items: readonly string[]) => void>();
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+      const q = decodeURIComponent(String(url).replace("/search?q=", ""));
+      init?.signal?.addEventListener("abort", () => aborted.push(q), { once: true });
+      return new Promise((resolve) => {
+        resolvers.set(q, (items) => resolve({ json: async () => items }));
+      });
+    }));
+
+    const { Search, search } = await import("./.generated/root-readme-2");
+    await settleChain();
+    expect(outputOf(search)).toBe("pending");
+    search.dispose();
+    expect(aborted).toEqual(["behavon"]);
+
+    const fresh = Behavon.createModel(Search, "first");
+    await settleChain();
+    expect(outputOf(fresh)).toBe("pending");
+    resolvers.get("first")?.(["alpha", "beta"]);
+    await settleChain();
+    await settleChain();
+    expect(outputOf(fresh)).toBe("alpha, beta");
+    fresh.dispose();
+  });
+
+  it("commits valid transfers and rolls back overdrawn transfers atomically", async () => {
+    const { accounts } = await import("./.generated/root-readme-3");
+    expect(outputOf(accounts)).toBe("70 / 30");
+    accounts.transfer(20);
+    expect(outputOf(accounts)).toBe("50 / 50");
+    accounts.transfer(999);
+    expect(outputOf(accounts)).toBe("50 / 50");
+    accounts.dispose();
+  });
+
+  it("delivers Signal pulses to a decoupled Sink Slot wired via useConnect", async () => {
+    const { source, sink, wiring } = await import("./.generated/root-readme-4");
+    await settle();
+    await settle();
+    expect(outputOf(source)).toBe(1);
+    expect(outputOf(sink)).toBe(1);
+    source.tick();
+    await settle();
+    await settle();
+    expect(outputOf(source)).toBe(2);
+    expect(outputOf(sink)).toBe(2);
+    wiring.dispose();
+    sink.dispose();
+    source.dispose();
+  });
+
+  it("exports a callable dynamic DevTools bridge setup helper", async () => {
+    const { setupDevTools } = await import("./.generated/root-readme-5");
+    expect(typeof setupDevTools).toBe("function");
+  });
+});
+
+type GuardPort = { failure: import("behavon").Signal<readonly []>; request: import("behavon").Signal<readonly []> };
+const guardPort = Behavon.createPort<GuardPort>({ failure: Behavon.SignalType(), request: Behavon.SignalType() });
+const GuardSource: import("behavon").Model<undefined, undefined, GuardPort> = () => {
+  const emit = Behavon.useCallback(() => {}, []);
+  Behavon.useSignal(guardPort, "failure", emit);
+  Behavon.useSignal(guardPort, "request", emit);
+  Behavon.useExport(guardPort, "failure");
+  Behavon.useExport(guardPort, "request");
+  return undefined;
+};
+it("consumes three failures once in the documented guard", async () => {
+  const { Guard } = await import("./.generated/api-useRules-1");
+  const source = Behavon.createModel(GuardSource, undefined);
+  const guard = Behavon.createModel(Guard, source);
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    source.failure();
+    source.failure();
+    source.failure();
+    source.request();
+    source.request();
+    expect(log.mock.calls).toEqual([["deny"], ["allow"]]);
+  } finally {
+    log.mockRestore();
+    guard.dispose();
+    source.dispose();
+  }
+});
+
+it("receives private pings without a Slot or rules", async () => {
+  const { received } = await import("./.generated/api-useListen-1");
+  expect(received).toEqual([0, 7]);
+});
+
+describe("docs/ko/api/testing.md", () => {
+  it("drives a Deadline-based Model with createTestDriver and createVirtualClock", async () => {
+    const { first, clock, driver } = await import("./.generated/api-testing-1");
+    expect(first).toEqual({ output: 1, previous: 0, changed: true });
+    expect(clock.now()).toBe(350);
+    expect(driver.alive).toBe(false);
   });
 });

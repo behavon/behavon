@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import Behavon from "behavon";
 import { createGrid } from "./wiring";
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("grid events", () => {
   it("allocates a row for a new group and tells Groups only the rows whose sum changed", async () => {

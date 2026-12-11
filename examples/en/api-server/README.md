@@ -1,6 +1,21 @@
-# Member API server
+# Headless HTTP member API server
 
 An HTTP server that handles sign-up, sign-in, and reading your own profile. It uses only Node's built-in `node:http`.
+
+## Learning guide
+
+<!-- catalog-meta:start (generated from catalog.ts; npm run docs:demo-guide) -->
+- **ID**: `api-server` · **Tier**: Showcase · Domain theme · **Topic**: Servers and workflow automation · **Environment**: Browser simulation (Node runtime source included)
+- **When to read**: When building a headless Node.js HTTP gateway, auth service, and user store as Models with ordered shutdown
+- **Keywords**: `#Server & backend` `#Model assembly & wiring` `#Architecture & benchmarks`
+<!-- catalog-meta:end -->
+
+1. **Purpose** — Turns HTTP requests into request objects (input, reply, reject) routed from Gateway Signals to UserService Slots.
+2. **APIs used** — `createPort`, `useSignal`, `useSlot`, `usePort`, `useConnect`, `createModel`
+3. **Prerequisites** — [Basic: Signal/Slot wiring & event rules (useConnect · useListen · useRules)](../basic-connect/), [Basic: Ports & selective Snapshots (createPort · useSnapshot)](../basic-port-snapshot/)
+4. **Run and observe** — Click 'My profile (GET /me)' before signing in to see a 401 UNAUTHORIZED response. Click 'Sign up (POST /users)' and then 'Sign in (POST /sessions)' to receive a session token. Click 'My profile (GET /me)' again to receive 200 with the registered member profile.
+5. **Try changing** — Challenge: Add a sign-out (`DELETE /sessions`) Signal/Slot pair across Gateway, Routes, and UserService so `GET /me` returns 401 after signing out.
+6. **Related examples** — [Concurrent multi-supplier quote aggregation](../quote-request/), [Live-compiled order approval workflow](../reflective-workflow/), [Role-Oriented (ROP) dynamic bank context](../role-oriented-bank/)
 
 ## What it shows
 
@@ -21,6 +36,16 @@ An HTTP server that handles sign-up, sign-in, and reading your own profile. It u
 
 Failures are `{ error: { code, message } }`: invalid input `400`, authentication failure `401`, an already registered email `409`, a processing error `500`, a response timeout `503`. A wrong password and an unknown email get the same response.
 
+## Try it in the demo
+
+<!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
+Open 'Headless HTTP member API server' in the demo app (`npm run demo:en`) and try the following.
+
+1. Click 'My profile (GET /me)' before signing in to see a 401 UNAUTHORIZED response.
+2. Click 'Sign up (POST /users)' and then 'Sign in (POST /sessions)' to receive a session token.
+3. Click 'My profile (GET /me)' again to receive 200 with the registered member profile.
+<!-- demo-guide:end -->
+
 ## Files
 
 | File | Role |
@@ -29,7 +54,7 @@ Failures are `{ error: { code, message } }`: invalid input `400`, authentication
 | [application.ts](./application.ts) | The `Gateway` and `Routes` Models and the assembly function `createApplication`. |
 | [user-service.ts](./user-service.ts) | The `UserService` Model. The sign-up, sign-in, and profile Slots. |
 | [user-store.ts](./user-store.ts) | An in-memory store. A real server would put a DB here. |
-| [security.ts](./security.ts) | `scrypt` password hashing and token generation. |
+| [security.ts](./security.ts) | PBKDF2-SHA-256 (Web Crypto) password hashing and token generation. |
 | [http.ts](./http.ts) | The handler that turns HTTP requests into Signal calls. |
 | [server.ts](./server.ts) | `startServer`: starting the server and shutting down in order. |
 | [application.test.ts](./application.test.ts) | Checks sign-up, sign-in, and profile reads through Signals without HTTP, duplicates, invalid input, and authentication. Also checks one answer per request. |
@@ -38,7 +63,7 @@ Failures are `{ error: { code, message } }`: invalid input `400`, authentication
 ## Note
 
 - Error isolation happens on the side that calls the Signal (the HTTP adapter).
-- If the response times out before async work (`scrypt`) finishes, the work keeps going and its late answer is dropped. A save that already started is not undone.
+- If the response times out before async work (PBKDF2-SHA-256 hashing) finishes, the work keeps going and its late answer is dropped. A save that already started is not undone.
 - This is an example. Session expiry, sign-out, rate limiting, TLS, and so on are not covered.
 
 ## Usage

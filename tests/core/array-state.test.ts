@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { describe, expect, it, vi } from "vitest";
 import Behavon, {
   type ArrayStateDirty,
@@ -43,6 +44,30 @@ async function captureScheduledFailure(trigger: () => void): Promise<unknown> {
     process.emit = originalEmit;
   }
   return surfaced;
+}
+
+type NumericView = ArrayBufferView & Iterable<number> & { readonly length: number; readonly [index: number]: number };
+const float16 = (globalThis as { Float16Array?: new (values: readonly number[]) => NumericView }).Float16Array;
+type TypedTestRoot = NumericView | BigInt64Array | (Uint8Array | Int16Array | Float32Array | number[])[];
+
+interface TypedTestPort {
+  update: Signal<[changes: readonly (readonly [path: readonly number[], value: unknown])[]]>;
+}
+
+const typedTestPort = Behavon.createPort<TypedTestPort>({ update: Behavon.SignalType() });
+
+const TypedArrayStateModel: Model<TypedTestRoot, unknown, TypedTestPort> = (initial) => {
+  const [state, setAt, dirty] = Behavon.useArrayState(initial);
+  const update = Behavon.useCallback((changes: Parameters<TypedTestPort["update"]>[0]) => {
+    for (const [path, value] of changes) Reflect.apply(setAt, undefined, [path, value]);
+  }, [setAt]);
+  Behavon.useSignal(typedTestPort, "update", update);
+  Behavon.useExport(typedTestPort, "update");
+  return { state, dirty, setAt };
+};
+
+function typedOutput<T extends TypedTestRoot>(model: object) {
+  return outputOf<{ state: T; dirty: ArrayStateDirty; setAt: ArrayStateSetter<T> }>(model);
 }
 
 describe("useArrayState", () => {
@@ -120,13 +145,13 @@ describe("useArrayState", () => {
       "Behavon.useArrayState initial state must be an array",
     );
 
-    function TypedArrayInitial(): undefined {
-      // eslint-disable-next-line behavon-hooks/canonical-api -- test-only invalid reproduction exercises runtime TypedArray rejection
-      Behavon.useArrayState(new Int32Array([1, 2]) as never);
+    function DataViewInitial(): undefined {
+      // eslint-disable-next-line behavon-hooks/canonical-api -- test-only invalid reproduction checks runtime DataView rejection
+      Behavon.useArrayState(new DataView(new ArrayBuffer(8)) as never);
       return undefined;
     }
-    expect(() => Behavon.createModel(TypedArrayInitial, undefined)).toThrow(
-      "Behavon.useArrayState initial state must be an array",
+    expect(() => Behavon.createModel(DataViewInitial, undefined)).toThrow(
+      /Behavon\.useArrayState initial state/,
     );
 
     const initFailure = new Error("lazy array initializer failed");
@@ -167,6 +192,263 @@ describe("useArrayState", () => {
     expect(inspectMutableStateForTests(provisionalCell as MutableStateSubject).status).toBe("released");
     expect(inspectRetainedOperationForTests(escapedSetAt as Function).cell).toBeUndefined();
     expect(() => escapedSetAt?.([0], 9)).not.toThrow();
+  });
+
+  for (const typed of [false, true]) {
+    for (const target of [0, 1]) {
+      it(`preserves independent ${typed ? "Uint8Array" : "array"} copies when writing row ${target}`, async () => {
+        const row = () => typed ? Uint8Array.of(0, 0) : [0, 0];
+        const initial = [row(), row()];
+        const model = Behavon.createModel(TypedArrayStateModel, initial);
+        try {
+          model.update([
+            [[0, 0], 1],
+            [[], (rows: typeof initial) => [rows[0].slice(), rows[0].slice()]],
+            [[target, 1], 2],
+          ]);
+          await waitFor(() => typedOutput<typeof initial>(model).state[target][1] === 2);
+          const { state } = typedOutput<typeof initial>(model);
+          expect(state).not.toBe(initial);
+          expect(state[0]).not.toBe(state[1]);
+          expect(initial).toStrictEqual([row(), row()]);
+          for (const current of state) expect(current).toBeInstanceOf(typed ? Uint8Array : Array);
+          expect([...state[target]]).toEqual([1, 2]);
+          expect([...state[1 - target]]).toEqual([1, 0]);
+        } finally {
+          model.dispose();
+        }
+      });
+    }
+  }
+
+  it("copies only the written TypedArray view, applies queued coercions in order, and retains older snapshots", async () => {
+    const backing = Uint8Array.of(99, 1, 2, 3, 4, 88);
+    const view = backing.subarray(1, 5);
+    const model = Behavon.createModel(TypedArrayStateModel, view);
+    try {
+      const first = typedOutput<Uint8Array>(model);
+      expect(first.state).toBe(view);
+      expect(first.dirty.isInitial).toBe(true);
+      expect(first.dirty.indices()).toEqual([0, 1, 2, 3]);
+      expect(first.dirty.lengthChanged()).toBe(true);
+
+      model.update([[[2], 511], [[1], 258], [[2], (value: number) => value + 2], [[0], 257]]);
+      await waitFor(() => typedOutput<Uint8Array>(model).state[2] === 1);
+      const second = typedOutput<Uint8Array>(model);
+      expect(second.state).toBeInstanceOf(Uint8Array);
+      expect(second.state).not.toBe(view);
+      expect(second.state.buffer).not.toBe(backing.buffer);
+      expect(second.state.byteOffset).toBe(0);
+      expect(second.state.buffer.byteLength).toBe(view.byteLength);
+      expect([...second.state]).toEqual([1, 2, 1, 4]);
+      expect([...first.state]).toEqual([1, 2, 3, 4]);
+      expect([...backing]).toEqual([99, 1, 2, 3, 4, 88]);
+      expect(second.dirty.indices()).toEqual([2]);
+      expect(second.dirty.has(2)).toBe(true);
+      expect(second.dirty.has(2, 0)).toBe(false);
+      expect(second.dirty.lengthChanged()).toBe(false);
+      expect(second.setAt).toBe(first.setAt);
+
+      model.update([[[3], 9]]);
+      await waitFor(() => typedOutput<Uint8Array>(model).state[3] === 9);
+      expect([...second.state]).toEqual([1, 2, 1, 4]);
+      expect(second.dirty.indices()).toEqual([2]);
+      expect(typedOutput<Uint8Array>(model).dirty.indices()).toEqual([3]);
+    } finally {
+      model.dispose();
+    }
+  });
+
+  it("retains TypedArray references across net-zero writes and distinguishes signed zero from NaN", async () => {
+    const original = Float64Array.of(NaN, 0, 4);
+    const model = Behavon.createModel(TypedArrayStateModel, original);
+    try {
+      const before = typedOutput<Float64Array>(model);
+      model.update([[[0], NaN], [[2], 12], [[2], 4]]);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(typedOutput<Float64Array>(model).state).toBe(before.state);
+
+      model.update([[[1], -0]]);
+      await waitFor(() => Object.is(typedOutput<Float64Array>(model).state[1], -0));
+      const changed = typedOutput<Float64Array>(model);
+      expect(changed.state).not.toBe(original);
+      expect(Object.is(original[1], +0)).toBe(true);
+      expect(changed.dirty.indices()).toEqual([1]);
+      expect(changed.dirty.has(0)).toBe(false);
+    } finally {
+      model.dispose();
+    }
+  });
+
+  it("reconciles a TypedArray replacement and subsequent path writes, including length changes", async () => {
+    const original = Uint8Array.of(1, 2, 3);
+    const model = Behavon.createModel(TypedArrayStateModel, original);
+    try {
+      const equal = Uint8Array.of(1, 2, 3);
+      model.update([[[], equal]]);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(typedOutput<Uint8Array>(model).state).toBe(original);
+
+      const replacement = Uint8Array.of(7, 8);
+      model.update([[[], replacement], [[1], (value: number) => value + 1]]);
+      await waitFor(() => typedOutput<Uint8Array>(model).state[1] === 9);
+      const { state, dirty } = typedOutput<Uint8Array>(model);
+      expect([...state]).toEqual([7, 9]);
+      expect([...replacement]).toEqual([7, 8]);
+      expect([...original]).toEqual([1, 2, 3]);
+      expect(dirty.lengthChanged()).toBe(true);
+      expect(dirty.indices()).toEqual([0, 1]);
+      expect(dirty.has(2)).toBe(false);
+    } finally {
+      model.dispose();
+    }
+  });
+
+  it("copies a nested typed view without copying untouched siblings and tracks a nested brand change", async () => {
+    const backing = Uint8Array.of(1, 2, 3, 4);
+    const root = [backing.subarray(0, 2), backing.subarray(2), [9]];
+    const model = Behavon.createModel(TypedArrayStateModel, root);
+    try {
+      model.update([[[0, 1], 7]]);
+      await waitFor(() => typedOutput<typeof root>(model).state[0][1] === 7);
+      const first = typedOutput<typeof root>(model);
+      expect(first.state).not.toBe(root);
+      expect(first.state[0]).not.toBe(root[0]);
+      expect(first.state[1]).toBe(root[1]);
+      expect(first.state[2]).toBe(root[2]);
+      expect([...backing]).toEqual([1, 2, 3, 4]);
+      expect(first.dirty.indices()).toEqual([0]);
+      expect(first.dirty.indices(0)).toEqual([1]);
+      expect(first.dirty.indices(1)).toEqual([]);
+      expect(first.dirty.lengthChanged(0)).toBe(false);
+
+      model.update([[[0], Int16Array.of(1, 7)]]);
+      await waitFor(() => typedOutput<typeof root>(model).state[0] instanceof Int16Array);
+      const second = typedOutput<typeof root>(model);
+      expect(second.dirty.indices()).toEqual([0]);
+      expect(second.dirty.indices(0)).toEqual([0, 1]);
+      expect(second.dirty.lengthChanged(0)).toBe(false);
+      expect(second.dirty.has(1)).toBe(false);
+    } finally {
+      model.dispose();
+    }
+  });
+
+  it("retains an equal-content nested Float32Array and compares coerced precision", async () => {
+    const leaf = Float32Array.of(0.1, 2);
+    const initial = [leaf, [3]];
+    const model = Behavon.createModel(TypedArrayStateModel, initial);
+    try {
+      const sameValues = Float32Array.of(0.1, 2);
+      model.update([[[0], sameValues]]);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(typedOutput<typeof initial>(model).state).toBe(initial);
+      expect(typedOutput<typeof initial>(model).state[0]).toBe(leaf);
+
+      model.update([[[0, 0], 0.1], [[0, 1], 0.2]]);
+      await waitFor(() => typedOutput<typeof initial>(model).state[0][1] === Math.fround(0.2));
+      const after = typedOutput<typeof initial>(model);
+      expect(after.state[0]).toBeInstanceOf(Float32Array);
+      expect(after.dirty.indices(0)).toEqual([1]);
+      expect(after.state[1]).toBe(initial[1]);
+      expect([...leaf]).toEqual([Math.fround(0.1), 2]);
+    } finally {
+      model.dispose();
+    }
+  });
+
+  it.runIf(float16 !== undefined)("preserves a Float16Array brand and tracks native rounding", async () => {
+    const Float16 = float16!;
+    const initial = new Float16([1, 2]);
+    const model = Behavon.createModel(TypedArrayStateModel, initial);
+    try {
+      model.update([[[0], 1 + 2 ** -13], [[1], 1 + 2 ** -10]]);
+      await waitFor(() => typedOutput<NumericView>(model).state[1] === 1 + 2 ** -10);
+      const { state, dirty } = typedOutput<NumericView>(model);
+      expect(state).toBeInstanceOf(Float16);
+      expect(state[0]).toBe(1);
+      expect(initial[1]).toBe(2);
+      expect(dirty.indices()).toEqual([1]);
+    } finally {
+      model.dispose();
+    }
+  });
+
+  it("preserves Buffer as an opaque ordinary-array leaf and rejects it as a TypedArray root", async () => {
+    const original = Buffer.from([1, 2]);
+    const replacement = Buffer.from([1, 2]);
+    expect(() => Behavon.createModel(TypedArrayStateModel, original)).toThrow(/standard TypedArray/i);
+
+    const initial = [original, [3]];
+    const model = Behavon.createModel(TypedArrayStateModel, initial);
+    model.update([[[0], replacement]]);
+    await waitFor(() => typedOutput<typeof initial>(model).state[0] === replacement);
+    const after = typedOutput<typeof initial>(model);
+    expect(after.state[0]).toBe(replacement);
+    expect(after.state[1]).toBe(initial[1]);
+    expect(after.dirty.indices()).toEqual([0]);
+    expect(after.dirty.indices(0)).toEqual([]);
+    expect(after.dirty.has(0, 0)).toBe(false);
+
+    const failure = await captureScheduledFailure(() => model.update([[[0, 0], 99]]));
+    expect(failure).toBeInstanceOf(Error);
+    expect(inspectModelInstanceForTests(model).status).toBe("disposed");
+    expect([...replacement]).toEqual([1, 2]);
+  });
+
+  it("supports BigInt typed values and keeps a disposed setter inert", async () => {
+    const initial = BigInt64Array.of(2n, 3n);
+    const model = Behavon.createModel(TypedArrayStateModel, initial);
+    let result: ReturnType<typeof typedOutput<BigInt64Array>>;
+    try {
+      model.update([[[0], (value: bigint) => value + 5n], [[1], (1n << 64n) + 8n]]);
+      await waitFor(() => typedOutput<BigInt64Array>(model).state[1] === 8n);
+      result = typedOutput<BigInt64Array>(model);
+      expect([...result.state]).toEqual([7n, 8n]);
+      expect([...initial]).toEqual([2n, 3n]);
+      expect(result.dirty.indices()).toEqual([0, 1]);
+    } finally {
+      model.dispose();
+    }
+    expect(() => result.setAt([0], 99n)).not.toThrow();
+    await Promise.resolve();
+    expect([...result.state]).toEqual([7n, 8n]);
+  });
+
+  it("rejects typed path or root errors before publishing a partial write", async () => {
+    const cases: [TypedTestRoot, Parameters<TypedTestPort["update"]>[0], RegExp][] = [
+      [Uint8Array.of(1, 2), [[[0], 99], [[2], 8]], /index 2.*length 2/],
+      [Uint8Array.of(1, 2), [[[0], 99], [[0, 0], 8]], /array|TypedArray/i],
+      [Uint8Array.of(1, 2), [[[0], 99], [[], Int16Array.of(1, 2)]], /root.*(?:brand|type|Uint8)/i],
+      [Uint8Array.of(1, 2), [[[0], 99], [[], [1, 2]]], /root.*(?:array|type)/i],
+      [BigInt64Array.of(1n, 2n), [[[0], 99n], [[1], 8]], /BigInt/i],
+    ];
+    for (const [initial, changes, expected] of cases) {
+      const model = Behavon.createModel(TypedArrayStateModel, initial);
+      const { state, setAt } = typedOutput(model);
+      const retained = [...state];
+      const failure = await captureScheduledFailure(() => model.update(changes));
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toMatch(expected);
+      expect(inspectModelInstanceForTests(model).status).toBe("disposed");
+      expect(inspectRetainedOperationForTests(setAt).cell).toBeUndefined();
+      expect([...state]).toEqual(retained);
+    }
+  });
+
+  it("rejects detached, resizable and shared TypedArray roots", () => {
+    const detached = Uint8Array.of(1, 2);
+    structuredClone(detached.buffer, { transfer: [detached.buffer] });
+    for (const view of [
+      detached,
+      new Uint8Array(new ArrayBuffer(4, { maxByteLength: 8 })),
+      new Uint8Array(new SharedArrayBuffer(4)),
+    ]) {
+      expect(() => Behavon.createModel(TypedArrayStateModel, view)).toThrow(/useArrayState|TypedArray/i);
+    }
   });
 
   it("tracks 4D hierarchical paths in ascending index order while preserving untouched sibling references", async () => {
@@ -595,7 +877,7 @@ describe("useArrayState", () => {
     const cycleA: unknown[] = [];
     cycleA.push(cycleA);
     const cycleB: unknown[] = [];
-    cycleB.push(cycleB);
+    cycleB.push(cycleB, "replaced");
 
     const CyclicModel: Model<undefined, number, CyclicPort> = () => {
       const [arr, setAt, dirty] = Behavon.useArrayState<unknown[]>(cycleA);
@@ -611,7 +893,7 @@ describe("useArrayState", () => {
     cyclic.swap();
     await Promise.resolve();
     await Promise.resolve();
-    expect(outputOf(cyclic)).toBe(2);
+    expect(outputOf(cyclic)).toBe(4);
     cyclic.dispose();
   });
 
@@ -641,7 +923,7 @@ describe("useArrayState", () => {
       Behavon.useExport(guardPort, "badBounds");
 
       const badNonArrayPath = Behavon.useCallback(() => {
-        (setAt as (path: readonly number[], update: unknown) => void)([0, 0], 99);
+        (setAt as unknown as (path: readonly number[], update: unknown) => void)([0, 0], 99);
       }, [setAt]);
       Behavon.useSignal(guardPort, "badNonArrayPath", badNonArrayPath);
       Behavon.useExport(guardPort, "badNonArrayPath");
@@ -760,8 +1042,12 @@ describe("useArrayState", () => {
     // Pre-queued setAt before transaction.start commits synchronously alongside transaction.commit
     txInstance.runTx("prequeueAndCommit");
     expect(outputOf(txInstance)).toEqual({ locked: 2, arr: [99, 30] });
-    expect(warning).toHaveBeenCalledTimes(1);
-    expect(String(warning.mock.calls[0]?.[0])).toMatch(/useArrayState setter.*nontransactional/);
+    if (process.env.BEHAVON_TEST_QA === "1") {
+      expect(warning).not.toHaveBeenCalled();
+    } else {
+      expect(warning).toHaveBeenCalledTimes(1);
+      expect(String(warning.mock.calls[0]?.[0])).toMatch(/useArrayState setter.*nontransactional/);
+    }
     txInstance.dispose();
     warning.mockRestore();
   });
@@ -1050,3 +1336,770 @@ describe("useArrayState", () => {
     groups.dispose();
   });
 });
+
+/* eslint-disable behavon-hooks/evaluation-purity -- these tests leak the setter and count evaluations from the Model body */
+// BUG-096. An update that returns the array it was given is not a replacement: it must not widen dirty and must
+// not stop a change that came back to its committed value from being taken back.
+describe("useArrayState updates that return the array they were given", () => {
+  const nextTick = (): Promise<void> => Promise.resolve();
+  type Grid = readonly (readonly number[])[];
+
+  interface SameHarness<State extends readonly unknown[]> {
+    setAt: ArrayStateSetter<State>;
+    setOther: StateSetter<number>;
+    state: State;
+    dirty: ArrayStateDirty;
+    first: State;
+    evaluations: number;
+    stateEffects: number;
+    dirtyEffects: number;
+    dispose(): void;
+  }
+
+  function mountSame<State extends readonly unknown[]>(
+    initial: () => State,
+    body?: (h: SameHarness<State>) => void,
+  ): SameHarness<State> {
+    const h = { evaluations: 0, stateEffects: 0, dirtyEffects: 0 } as SameHarness<State>;
+    const ref = Behavon.createModel(() => {
+      const [state, setAt, dirty] = Behavon.useArrayState<State>(initial);
+      const [, setOther] = Behavon.useState(0);
+      h.evaluations += 1;
+      h.setAt = setAt;
+      h.setOther = setOther;
+      h.state = state as State;
+      h.dirty = dirty;
+      h.first ??= state as State;
+      body?.(h);
+      Behavon.useEffect(() => { h.stateEffects += 1; }, [state]);
+      Behavon.useEffect(() => { h.dirtyEffects += 1; }, [dirty]);
+      return state;
+    }, undefined);
+    h.dispose = () => ref.dispose();
+    return h;
+  }
+
+  const grid = (): Grid => [[0, 0, 0, 0], [0, 0, 0, 0]];
+  const sameRoot = (h: SameHarness<Grid>): void => h.setAt([], (rows) => rows);
+  const increment = (h: SameHarness<Grid>): void => h.setAt([0, 0], (n) => n + 1);
+
+  it.each([
+    ["after the change", (h: SameHarness<Grid>) => { increment(h); sameRoot(h); }],
+    ["before the change", (h: SameHarness<Grid>) => { sameRoot(h); increment(h); }],
+    ["between two changes", (h: SameHarness<Grid>) => { increment(h); sameRoot(h); h.setAt([0, 0], (n) => n + 1); h.setAt([0, 0], (n) => n - 1); }],
+    ["ten times", (h: SameHarness<Grid>) => { increment(h); for (let i = 0; i < 10; i += 1) sameRoot(h); }],
+    ["as a value while the root is still the committed one", (h: SameHarness<Grid>) => { h.setAt([], h.state); increment(h); }],
+    ["below the root", (h: SameHarness<Grid>) => { increment(h); h.setAt([0], (row) => row); h.setAt([1], (row) => row); }],
+  ])("reports only the changed cell when the same root comes back %s", async (_name, act) => {
+    const h = mountSame(grid);
+    await nextTick();
+    act(h);
+    await nextTick();
+    expect(h.state).toEqual([[1, 0, 0, 0], [0, 0, 0, 0]]);
+    expect(h.dirty.indices()).toEqual([0]);
+    expect(h.dirty.indices(0)).toEqual([0]);
+    expect(h.dirty.lengthChanged()).toBe(false);
+    expect(h.dirty.lengthChanged(0)).toBe(false);
+    expect(h.dirty.has(0, 0)).toBe(true);
+    expect(h.dirty.has(0, 1)).toBe(false);
+    expect(h.dirty.has(1)).toBe(false);
+    expect(h.state[1]).toBe(h.first[1]);
+    expect([h.evaluations, h.stateEffects, h.dirtyEffects]).toEqual([2, 2, 2]);
+    h.dispose();
+  });
+
+  describe.each([false, true])("with intervening identity update = %s", (identity) => {
+    it.each([
+      ["VF", 6], ["FV", 5], ["VV", 5], ["FF", 2],
+    ] as const)("preserves snapshot and updater order in one batch (%s)", async (order, expected) => {
+      const h = mountSame<readonly number[]>(() => [0, 0]);
+      await nextTick();
+      const value = (h.state[0] as number) + 5;
+      const enqueue = (kind: string): void => {
+        if (kind === "V") h.setAt([0], value);
+        else h.setAt([0], (n) => n + 1);
+      };
+      enqueue(order.charAt(0));
+      if (identity) h.setAt([], (root) => root);
+      enqueue(order.charAt(1));
+      await nextTick();
+      expect(h.state).toEqual([expected, 0]);
+      expect(h.dirty.indices()).toEqual([0]);
+      expect(h.dirty.lengthChanged()).toBe(false);
+      expect([h.stateEffects, h.dirtyEffects]).toEqual([2, 2]);
+      h.dispose();
+    });
+
+    it.each([true, false])("respects the scope of a later value write (whole root %s)", async (whole) => {
+      const h = mountSame<readonly number[]>(() => [0, 0]);
+      await nextTick();
+      h.setAt([1], (n) => n + 1);
+      if (identity) h.setAt([], (root) => root);
+      if (whole) h.setAt([], [5, 0]);
+      else h.setAt([0], 5);
+      await nextTick();
+      expect(h.state).toEqual(whole ? [5, 0] : [5, 1]);
+      expect(h.dirty.indices()).toEqual(whole ? [0] : [0, 1]);
+      expect(h.dirty.lengthChanged()).toBe(false);
+      h.dispose();
+    });
+  });
+
+  it.each([255, 256, 257])("compares offset Float64 views by value at shared length %i", async (length) => {
+    const before = new Float64Array(length + 1).subarray(1);
+    const after = new Float64Array(length + 3).subarray(2);
+    new BigUint64Array(before.buffer, before.byteOffset)[31] = 0x7ff8000000000001n;
+    new BigUint64Array(after.buffer, after.byteOffset)[31] = 0x7ff8000000000002n;
+    after[32] = -0;
+    after[64] = 1;
+    after[length - 1] = 3;
+    after[length] = 7;
+    const expected = Array.from(after.keys()).filter((i) => !Object.is(before[i], after[i]));
+    const h = mountSame<readonly Float64Array[]>(() => [before]);
+    await nextTick();
+    h.setAt([0], after);
+    h.setAt([], (root) => root);
+    await nextTick();
+    expect(h.state[0]).toBe(after);
+    expect(h.dirty.indices(0)).toEqual(expected);
+    expect(h.dirty.has(0, 31)).toBe(false);
+    expect(h.dirty.has(0, 32)).toBe(true);
+    expect(h.dirty.lengthChanged(0)).toBe(true);
+    expect(h.dirty.lengthChanged()).toBe(false);
+    h.dispose();
+  });
+
+  it.each([31, 32, 33])("scans a short TypedArray row of length %i after the same root returns", async (length) => {
+    const h = mountSame<readonly Uint8Array[]>(() => [new Uint8Array(length), new Uint8Array(length)]);
+    await nextTick();
+    const changed = length === 33 ? [31, 32] : [length - 1];
+    for (const i of changed) h.setAt([0, i], 7);
+    h.setAt([], (root) => root);
+    await nextTick();
+    expect(h.state[1]).toBe(h.first[1]);
+    expect(h.dirty.indices()).toEqual([0]);
+    expect(h.dirty.indices(0)).toEqual(changed);
+    expect(h.dirty.indices(1)).toEqual([]);
+    expect(h.dirty.has(0, 31)).toBe(length >= 32);
+    expect(h.dirty.has(0, 32)).toBe(length === 33);
+    expect(h.dirty.lengthChanged(0)).toBe(false);
+    for (const i of changed) expect(h.state[0]?.[i]).toBe(7);
+    h.dispose();
+  });
+
+  it.each([16, 24, 30, 32])("restores only cancelled Float32 rows without changing a retained root, width %i", async (width) => {
+    for (const partial of [false, true]) {
+      const h = mountSame<readonly Float32Array[]>(() => [new Float32Array(width), new Float32Array(width)]);
+      await nextTick();
+      for (const v of [1, 2, 1]) {
+        const previous = h.state;
+        let captured: readonly unknown[] | undefined;
+        let capturedRow: unknown;
+        for (const row of [0, 1]) {
+          h.setAt([row, 0], 3);
+          h.setAt([row, 1], 3);
+          h.setAt([row, 0], partial && row === 1 ? 0 : v);
+          h.setAt([row, 1], partial && row === 0 ? v : 0);
+        }
+        h.setAt([], (root) => {
+          captured = root;
+          capturedRow = root[1];
+          return root;
+        });
+        await nextTick();
+        expect(captured?.[1]).toBe(capturedRow);
+        expect(capturedRow).not.toBe(previous[1]);
+        expect(h.state === captured).toBe(!partial);
+        expect(h.state[1] === previous[1]).toBe(partial);
+        expect(h.state.map((row) => [row[0], row[1]])).toEqual(partial ? [[v, v], [0, 0]] : [[v, 0], [v, 0]]);
+        expect(h.dirty.indices()).toEqual(partial ? [0] : [0, 1]);
+        expect(h.dirty.indices(0)).toEqual(partial ? [0, 1] : [0]);
+        expect(h.dirty.indices(1)).toEqual(partial ? [] : [0]);
+        expect(h.dirty.lengthChanged(0)).toBe(false);
+      }
+      expect([h.stateEffects, h.dirtyEffects]).toEqual([4, 4]);
+      h.dispose();
+    }
+  });
+
+  it.each([255, 256, 257])("reports only surviving changes when Float32 shrinks to %i", async (length) => {
+    const before = new Float32Array(length + 1);
+    before[0] = NaN;
+    const after = before.slice(0, length);
+    after[length - 1] = -0;
+    const h = mountSame<readonly Float32Array[]>(() => [before]);
+    await nextTick();
+    h.setAt([0], after);
+    h.setAt([], (root) => root);
+    await nextTick();
+    expect(h.dirty.indices(0)).toEqual([length - 1]);
+    expect(h.dirty.has(0, length)).toBe(false);
+    expect(h.dirty.lengthChanged(0)).toBe(true);
+    expect(h.state[0]?.[length - 1]).toBe(-0);
+    h.dispose();
+  });
+
+  it.each([false, true])("reads the committed row again during reconciliation (throw %s)", async (fail) => {
+    const first = [0, 0];
+    const rows = [first];
+    const error = new Error("second row read");
+    let armed = false;
+    let reads = 0;
+    Object.defineProperty(rows, 0, {
+      get() {
+        if (!armed || ++reads === 1) return first;
+        if (fail) throw error;
+        return [0, 5];
+      },
+    });
+    const h = mountSame<Grid>(() => rows);
+    await nextTick();
+    const queue = (): void => {
+      h.setAt([0, 0], 1);
+      h.setAt([], (root) => {
+        armed = true;
+        return root;
+      });
+    };
+    if (fail) {
+      expect(await captureScheduledFailure(queue)).toBe(error);
+      expect(h.state).toBe(rows);
+      expect([h.stateEffects, h.dirtyEffects]).toEqual([1, 1]);
+    } else {
+      queue();
+      await nextTick();
+      expect(h.dirty.indices(0)).toEqual([0, 1]);
+    }
+    expect(reads).toBe(2);
+    if (!fail) h.dispose(); // A failed evaluation already disposed the Model.
+  });
+
+  it("takes a cancelled change back and does not commit when the same root came back in the batch", async () => {
+    const h = mountSame(grid);
+    await nextTick();
+    increment(h);
+    h.setAt([0, 0], (n) => n - 1);
+    sameRoot(h);
+    await nextTick();
+    expect(h.state).toBe(h.first);
+    expect([h.stateEffects, h.dirtyEffects]).toEqual([1, 1]);
+    h.dispose();
+  });
+
+  it("keeps the range of a length change, a row replacement and a fully changed row", async () => {
+    const longer = mountSame(grid);
+    await nextTick();
+    longer.setAt([0], (row) => [...row, 9]);
+    sameRoot(longer);
+    await nextTick();
+    expect(longer.dirty.indices(0)).toEqual([4]);
+    expect(longer.dirty.lengthChanged(0)).toBe(true);
+    expect(longer.dirty.has(0, 0)).toBe(false);
+    longer.dispose();
+
+    const replaced = mountSame(grid);
+    await nextTick();
+    replaced.setAt([0], [5, 0, 0, 0]);
+    sameRoot(replaced);
+    await nextTick();
+    expect(replaced.dirty.indices(0)).toEqual([0]);
+    expect(replaced.dirty.lengthChanged(0)).toBe(false);
+    replaced.dispose();
+
+    const all = mountSame(grid);
+    await nextTick();
+    for (let c = 0; c < 4; c += 1) all.setAt([0, c], 7);
+    sameRoot(all);
+    await nextTick();
+    expect(all.dirty.indices(0)).toEqual([0, 1, 2, 3]);
+    expect(all.dirty.lengthChanged(0)).toBe(false);
+    expect(all.dirty.indices()).toEqual([0]);
+    all.dispose();
+  });
+
+  it("works three levels deep when an array below the root comes back", async () => {
+    const h = mountSame<readonly (readonly (readonly number[])[])[]>(() => [[[0, 0], [0, 0]], [[0, 0], [0, 0]]]);
+    await nextTick();
+    h.setAt([0, 0, 0], 1);
+    h.setAt([0], (plane) => plane);
+    h.setAt([1], (plane) => plane);
+    await nextTick();
+    expect(h.state).toEqual([[[1, 0], [0, 0]], [[0, 0], [0, 0]]]);
+    expect(h.dirty.indices()).toEqual([0]);
+    expect(h.dirty.indices(0)).toEqual([0]);
+    expect(h.dirty.indices(0, 0)).toEqual([0]);
+    expect(h.dirty.lengthChanged(0)).toBe(false);
+    expect(h.dirty.lengthChanged(0, 0)).toBe(false);
+    expect(h.state[0]![1]).toBe(h.first[0]![1]);
+    expect(h.state[1]).toBe(h.first[1]);
+    h.dispose();
+  });
+
+  it("restores TypedArray rows whose writes convert to the committed value", async () => {
+    const h = mountSame<readonly Uint8Array[]>(() => [new Uint8Array(4), new Uint8Array(4)]);
+    await nextTick();
+    h.setAt([0, 0], 256);
+    h.setAt([], (rows) => rows);
+    await nextTick();
+    expect(h.state).toBe(h.first);
+    expect([h.stateEffects, h.dirtyEffects]).toEqual([1, 1]);
+    h.dispose();
+  });
+
+  it("reads indices past 31 and long TypedArrays exactly", async () => {
+    const wide = mountSame<readonly (readonly number[])[]>(() => [Array.from({ length: 70 }, () => 0), [0]]);
+    await nextTick();
+    wide.setAt([0, 40], 1);
+    wide.setAt([0, 69], 1);
+    wide.setAt([0, 31], 1);
+    wide.setAt([0, 32], 1);
+    wide.setAt([0, 32], 0);
+    wide.setAt([], (rows) => rows);
+    await nextTick();
+    expect(wide.dirty.indices(0)).toEqual([31, 40, 69]);
+    expect([31, 32, 40, 41, 69].map((c) => wide.dirty.has(0, c))).toEqual([true, false, true, false, true]);
+    expect(wide.dirty.lengthChanged(0)).toBe(false);
+    wide.dispose();
+
+    for (const make of [() => new Float32Array(600), () => new Float64Array(600), () => new BigInt64Array(600)]) {
+      const long = mountSame<readonly (Float32Array | Float64Array | BigInt64Array)[]>(() => [make()]);
+      await nextTick();
+      const big = long.first[0] instanceof BigInt64Array;
+      const setCell = long.setAt as unknown as (path: readonly number[], value: unknown) => void;
+      setCell([0, 5], big ? 3n : Number.NaN);
+      setCell([0, 300], big ? 1n : -0);
+      setCell([0, 599], big ? 2n : 0.5);
+      setCell([0, 7], big ? 0n : 0);
+      long.setAt([], (rows) => rows);
+      await nextTick();
+      expect(long.dirty.indices(0)).toEqual([5, 300, 599]);
+      expect([5, 7, 300, 301, 599].map((c) => long.dirty.has(0, c))).toEqual([true, false, true, false, true]);
+      expect(long.dirty.lengthChanged(0)).toBe(false);
+      long.dispose();
+    }
+  });
+
+  it("still reports a copied row whole when the root is really replaced", async () => {
+    const h = mountSame(grid);
+    await nextTick();
+    increment(h);
+    h.setAt([], (rows) => [...rows]);
+    await nextTick();
+    expect(h.state).toEqual([[1, 0, 0, 0], [0, 0, 0, 0]]);
+    expect(h.dirty.indices(0)).toEqual([0, 1, 2, 3]);
+    expect(h.dirty.lengthChanged(0)).toBe(true);
+    expect(h.dirty.has(1)).toBe(false);
+    h.dispose();
+  });
+
+  it("gives an empty dirty and no state Effect when another state commits the evaluation", async () => {
+    const h = mountSame(grid);
+    await nextTick();
+    h.setOther(1);
+    await nextTick();
+    const before = [h.stateEffects, h.dirtyEffects];
+    for (let round = 0; round < 3; round += 1) {
+      increment(h);
+      sameRoot(h);
+      h.setAt([0, 0], (n) => n - 1);
+      h.setOther((n) => n + 1);
+      await nextTick();
+      expect(h.state).toBe(h.first);
+      expect(h.dirty.isEmpty).toBe(true);
+    }
+    expect([h.stateEffects, h.dirtyEffects]).toEqual(before);
+    h.dispose();
+  });
+
+  it("gives the same result when the same root comes back in a later attempt of the evaluation", async () => {
+    let returned = false;
+    const h = mountSame(grid, (harness) => {
+      if (harness.state[0]![0] === 1 && !returned) {
+        returned = true;
+        harness.setAt([], (rows) => rows);
+      }
+    });
+    await nextTick();
+    increment(h);
+    await nextTick();
+    expect(returned).toBe(true);
+    expect(h.state).toEqual([[1, 0, 0, 0], [0, 0, 0, 0]]);
+    expect(h.dirty.indices()).toEqual([0]);
+    expect(h.dirty.indices(0)).toEqual([0]);
+    expect(h.dirty.lengthChanged(0)).toBe(false);
+    expect(h.state[1]).toBe(h.first[1]);
+    h.dispose();
+  });
+
+  it("does not fold a fully changed array into all new when the same root came back", async () => {
+    const h = mountSame<readonly (readonly (readonly number[])[])[]>(() => [[[0, 0], [0, 0]], [[0, 0], [0, 0]]]);
+    await nextTick();
+    for (const r of [0, 1]) for (const c of [0, 1]) h.setAt([0, r, c], 7);
+    h.setAt([], (planes) => planes);
+    await nextTick();
+    expect(h.dirty.indices(0)).toEqual([0, 1]);
+    expect(h.dirty.indices(0, 0)).toEqual([0, 1]);
+    expect([h.dirty.lengthChanged(0), h.dirty.lengthChanged(0, 0), h.dirty.lengthChanged(0, 1)]).toEqual([false, false, false]);
+    h.dispose();
+  });
+
+  it("leaves no record on the way to an array that came back, so a replaced array above still reads as all new", async () => {
+    const h = mountSame<readonly (readonly (readonly number[])[])[]>(() => [[[0, 0], [0, 0]], [[0, 0], [0, 0]]]);
+    await nextTick();
+    h.setAt([], (planes) => [planes[0]!.map((row) => [...row]), planes[1]!]);
+    h.setAt([0, 1], (row) => row);
+    await nextTick();
+    expect(h.dirty.indices()).toEqual([0]);
+    expect(h.dirty.indices(0)).toEqual([0, 1]);
+    expect(h.dirty.lengthChanged(0)).toBe(true);
+    expect(h.state[0]).not.toBe(h.first[0]);
+    h.dispose();
+  });
+
+  it("keeps the record of cells past index 31 when the evaluation is tried again", async () => {
+    let again = false;
+    const h = mountSame<readonly number[]>(() => Array.from({ length: 70 }, () => 0), (harness) => {
+      if (harness.state[40] === 1 && !again) {
+        again = true;
+        harness.setAt([1], 1);
+      }
+    });
+    await nextTick();
+    h.setAt([40], 1);
+    h.setAt([69], 1);
+    await nextTick();
+    expect(again).toBe(true);
+    expect(h.dirty.indices()).toEqual([1, 40, 69]);
+    expect([h.dirty.has(40), h.dirty.has(41)]).toEqual([true, false]);
+    h.dispose();
+  });
+
+  it("gives the same value, references and dirty as the same calls without the ones that return what they got", async () => {
+    let seed = 96;
+    const random = (n: number): number => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      return (seed >>> 8) % n;
+    };
+    const used = { cell: 0, row: 0, sameRoot: 0, sameRow: 0, sameUnsafe: 0 };
+    const observe = (h: SameHarness<Grid>): unknown => ({
+      state: h.state,
+      rows: h.state.map((row, r) => row === h.first[r]),
+      root: h.state === h.first,
+      indices: h.dirty.indices(),
+      below: h.state.map((_row, r) => [h.dirty.indices(r), h.dirty.lengthChanged(r), h.dirty.has(r)]),
+      cells: h.state.map((row, r) => row.map((_cell, c) => h.dirty.has(r, c))),
+      effects: [h.stateEffects, h.dirtyEffects],
+    });
+    for (let round = 0; round < 80; round += 1) {
+      const withSame = mountSame(grid);
+      const without = mountSame(grid);
+      await nextTick();
+      // One commit first: the dirty of the first evaluation reads as all changed and is not what is compared here.
+      withSame.setOther(1);
+      without.setOther(1);
+      await nextTick();
+      const calls: ((h: SameHarness<Grid>) => void)[] = [];
+      const same: boolean[] = [];
+      for (let n = 1 + random(5); n > 0; n -= 1) {
+        const kind = random(6);
+        const r = random(2), c = random(4), value = random(2);
+        if (kind === 0) { used.cell += 1; same.push(false); calls.push((h) => h.setAt([r, c], value)); }
+        else if (kind === 1) { used.cell += 1; same.push(false); calls.push((h) => h.setAt([r, c], (cell) => (cell + 1) % 2)); }
+        else if (kind === 2) { used.row += 1; same.push(false); calls.push((h) => h.setAt([r], (row) => [...row])); }
+        else if (kind === 3) { used.sameRoot += 1; same.push(true); calls.push((h) => h.setAt([], (rows) => rows)); }
+        else if (kind === 4) { used.sameRow += 1; same.push(true); calls.push((h) => h.setAt([r], (row) => row)); }
+        else { used.sameUnsafe += 1; same.push(true); calls.push((h) => h.setAt.unsafe((refs) => refs)); }
+      }
+      calls.forEach((call, i) => { call(withSame); if (!same[i]) call(without); });
+      await nextTick();
+      const expected = observe(without) as { effects: number[] };
+      const actual = observe(withSame) as { effects: number[] };
+      // setAt.unsafe gives a new dirty object to an evaluation that commits; the other answers must not move.
+      if (calls.some((_call, i) => same[i]) && actual.effects[0] === expected.effects[0]) actual.effects = expected.effects;
+      expect(actual).toEqual(expected);
+      withSame.dispose();
+      without.dispose();
+    }
+    for (const count of Object.values(used)) expect(count).toBeGreaterThan(20);
+  }, 30_000);
+
+  it.each(["plain", "row", "root", "replace", "throw"])("observes an untouched trailing Proxy row only during a root scan (%s)", async (mode) => {
+    const rows = Array.from({ length: 10_000 }, () => [0, 0]);
+    const error = new Error("trailing row");
+    let armed = false;
+    let reads = 0;
+    const proxy = new Proxy(rows, {
+      get(target, key, receiver) {
+        if (armed && key === "9999") {
+          reads += 1;
+          if (mode === "throw") throw error;
+          if (mode === "replace") return [7, 0];
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const h = mountSame<Grid>(() => proxy);
+    await nextTick();
+    const queue = (): void => {
+      h.setAt([0, 0], 1);
+      h.setAt([0, 1], () => {
+        armed = true;
+        return 2;
+      });
+      if (mode === "row") h.setAt([0], (row) => row);
+      else if (mode !== "plain") h.setAt([], (root) => root);
+    };
+    if (mode === "throw") {
+      const failure = await captureScheduledFailure(queue);
+      armed = false;
+      expect(failure).toBe(error);
+      expect(reads).toBe(1);
+      expect(h.state).toBe(proxy);
+      expect([h.stateEffects, h.dirtyEffects]).toEqual([1, 1]);
+      return;
+    }
+    queue();
+    await nextTick();
+    armed = false;
+    expect(reads).toBe(mode === "plain" || mode === "row" ? 0 : 1);
+    expect(h.dirty.indices()).toEqual(mode === "replace" ? [0, 9999] : [0]);
+    expect(h.dirty.indices(9999)).toEqual(mode === "replace" ? [0, 1] : []);
+    expect(h.state[9999]).toBe(rows[9999]);
+    h.dispose();
+  });
+
+  it.each(["root", "repeated row"])("publishes only changed row sums across edits, balanced changes and cancellation (%s)", async (mode) => {
+    interface OutputPort { changed: Signal<[sum: number]> }
+    const port = Behavon.createPort<OutputPort>({ changed: Behavon.SignalType() });
+    const events: number[] = [];
+    const outputs: number[] = [];
+    const firstRowOutputs: number[] = [];
+    const changedRows: Array<readonly number[]> = [];
+    const columns: Array<readonly number[]> = [];
+    let setAt!: ArrayStateSetter<Grid>;
+    const Cells: Model<undefined, readonly [readonly number[], number], OutputPort> = () => {
+      const [rows, set, dirty] = Behavon.useArrayState<Grid>([[0, 0], [0, 0]]);
+      setAt = set;
+      const [sum, setSum] = Behavon.useState(0);
+      const body = Behavon.useCallback((_sum: number) => undefined, []);
+      const changed = Behavon.useSignal(port, "changed", body);
+      Behavon.useExport(port, "changed");
+      Behavon.useEffect(() => {
+        if (dirty.isInitial || dirty.isEmpty) return;
+        changedRows.push(dirty.indices());
+        for (const r of dirty.indices()) {
+          if (r !== 1) continue;
+          columns.push(dirty.indices(r));
+          const next = rows[r].reduce((a, b) => a + b, 0);
+          if (sum !== next) {
+            setSum(next);
+            changed(next);
+          }
+        }
+      }, [rows, dirty, sum, setSum, changed]);
+      const firstRow = rows[0];
+      const output = Behavon.useMemo(() => [firstRow, sum] as const, [firstRow, sum]);
+      return output;
+    };
+    const cells = Behavon.createModel(Cells, undefined);
+    const destination = Behavon.createPort<{ receive: Slot<[number]> }>({ receive: Behavon.SlotType() });
+    const consumer = Behavon.createModel((source: typeof cells) => {
+      const [[row, sum]] = Behavon.useModel(source);
+      const total = row.reduce((a, b) => a + b, 0);
+      Behavon.useEffect(() => { firstRowOutputs.push(total); }, [row, total]);
+      const signals = Behavon.usePort(source);
+      const receive = Behavon.useCallback((value: number) => { events.push(value); }, []);
+      const slot = Behavon.useSlot(destination, "receive", receive);
+      Behavon.useConnect(signals.changed, slot);
+      Behavon.useEffect(() => { outputs.push(sum); }, [sum]);
+      return [total, sum] as const;
+    }, cells);
+    await nextTick();
+    setAt([0, 1], 7);
+    setAt([], (root) => root);
+    await nextTick();
+    expect(outputOf(consumer)).toEqual([7, 0]);
+    expect(firstRowOutputs).toEqual([0, 7]);
+    expect(changedRows).toEqual([[0]]);
+    expect(events).toEqual([]);
+    expect(outputs).toEqual([0]);
+    for (const [a, b] of [[4, 0], [3, 1], [3, 1]] as const) {
+      setAt([1, 0], 99);
+      if (mode === "repeated row") {
+        setAt([1], (row) => row);
+        setAt([1], (row) => row);
+      }
+      setAt([1, 0], a);
+      setAt([1, 1], b);
+      if (mode === "root") setAt([], (root) => root);
+      await nextTick();
+      expect(outputOf(consumer)).toEqual([7, 4]);
+      expect(events).toEqual([4]);
+      expect(outputs).toEqual([0, 4]);
+      expect(firstRowOutputs).toEqual([0, 7]);
+    }
+    expect(changedRows).toEqual([[0], [1], [1]]);
+    expect(columns).toEqual([[0], [0, 1]]);
+    consumer.dispose();
+    cells.dispose();
+  });
+
+  it.each(["plain", "mark first", "mark last", "retry"])("retains exact high columns across mixed Float32 row widths (%s)", async (mode) => {
+    const published: number[][] = [];
+    const last: number[] = [];
+    const neighbor: number[] = [];
+    let retried = false;
+    const h = mountSame<readonly Float32Array[]>(
+      () => [new Float32Array(30), new Float32Array(60), new Float32Array(120)],
+      ({ state, setAt, dirty }) => {
+        if (mode === "retry" && !retried && state[2][35] === 4) {
+          retried = true;
+          setAt([], (rows) => rows);
+        }
+        Behavon.useEffect(() => {
+          if (!dirty.has(2)) return;
+          const output = published.at(-1)?.slice() ?? [0, 0, 0, 0];
+          for (const c of dirty.indices(2)) {
+            if (c >= 32 && c <= 35) output[c - 32] = state[2][c];
+            if (c === 35) last.push(state[2][c]);
+            if (c === 36) neighbor.push(state[2][c]);
+          }
+          published.push(output);
+        }, [state, dirty]);
+      },
+    );
+    await nextTick();
+    const mark = (): void => h.setAt.unsafe((refs) => {
+      refs.dirty.mark(2, 35);
+      refs.dirty.mark(2, 32);
+      return refs;
+    });
+    if (mode === "mark first") mark();
+    h.setAt([1, 59], 7);
+    for (const c of [35, 32, 34, 33]) h.setAt([2, c], c - 31);
+    h.setAt([1, 59], 0);
+    if (mode === "mark last") mark();
+    await nextTick();
+    expect(retried).toBe(mode === "retry");
+    expect(h.state[0]).toBe(h.first[0]);
+    expect(h.state[1]).toBe(h.first[1]);
+    expect(h.state[2]).not.toBe(h.first[2]);
+    expect(h.state[1][59]).toBe(0);
+    const previous = h.dirty;
+    const indices = previous.indices(2);
+    expect(Object.isFrozen(indices)).toBe(true);
+    expect(previous.indices()).toEqual([2]);
+    expect(indices).toEqual([32, 33, 34, 35]);
+    expect(previous.lengthChanged(2)).toBe(false);
+    for (const c of [31, 36, 64, 119, 120]) expect(previous.has(2, c)).toBe(false);
+    expect(published).toEqual([[0, 0, 0, 0], [1, 2, 3, 4]]);
+    h.setAt([2, 35], 8);
+    h.setAt([], (rows) => rows);
+    await nextTick();
+    expect(h.dirty.indices(2)).toEqual([35]);
+    expect(previous.indices(2)).toEqual([32, 33, 34, 35]);
+    expect(previous.has(2, 32)).toBe(true);
+    expect(h.dirty.has(2, 32)).toBe(false);
+    const committed = h.state;
+    h.setAt([2, 35], 9);
+    h.setAt([2, 35], 8);
+    h.setAt([], (rows) => rows);
+    await nextTick();
+    expect(h.state).toBe(committed);
+    expect(published).toEqual([[0, 0, 0, 0], [1, 2, 3, 4], [1, 2, 3, 8]]);
+    expect(last).toEqual([0, 4, 8]);
+    expect(neighbor).toEqual([0]);
+    expect([h.stateEffects, h.dirtyEffects]).toEqual([3, 3]);
+    h.dispose();
+  });
+
+  it.each(["plain", "repeat", "retry after return", "retry after writes", "other row", "replace"])(
+    "keeps retained rows and updates selected and unselected columns (%s)", async (mode) => {
+      const retained: Grid[number][] = [];
+      const columns: number[][] = [];
+      const observe = (row: Grid[number]): Grid[number] => {
+        retained.push(row);
+        return row;
+      };
+      const finish = (set: ArrayStateSetter<Grid>): void => {
+        if (mode === "replace") set([0], [1, 0]);
+        set([0, 1], (n) => n + 2);
+        set([1, 0], (n) => n + 3);
+      };
+      const h = mountSame<Grid>(() => [[0, 0], [0, 0], [0, 0]], ({ state, setAt, dirty, evaluations }) => {
+        if (evaluations === 2) {
+          if (mode === "retry after return") {
+            setAt([0], observe);
+            finish(setAt);
+          }
+          if (mode === "retry after writes") setAt([1], (row) => row);
+        }
+        Behavon.useEffect(() => {
+          if (dirty.isInitial || dirty.isEmpty) return;
+          const next = columns.at(-1)?.slice() ?? [0, 0, 0, 0, 0, 0];
+          for (const r of dirty.indices()) {
+            for (const c of dirty.indices(r)) next[2 * r + c] = state[r][c];
+          }
+          columns.push(next);
+        }, [state, dirty]);
+      });
+      await nextTick();
+      h.setAt([0, 0], 1);
+      if (mode !== "plain") {
+        const r = mode === "other row" ? 2 : 0;
+        h.setAt([r], observe);
+        if (mode !== "retry after return") h.setAt([r], observe);
+      }
+      if (mode !== "retry after return") finish(h.setAt);
+      await nextTick();
+      expect(h.evaluations).toBe(mode.startsWith("retry") ? 3 : 2);
+      expect(retained).toHaveLength(mode === "plain" ? 0 : 2);
+      if (retained.length) {
+        expect(retained[0]).toBe(retained[1]);
+        expect(retained[0]).toEqual(mode === "other row" ? [0, 0] : [1, 0]);
+        expect(h.state[0]).not.toBe(retained[0]);
+      }
+      expect(h.state[2]).toBe(h.first[2]);
+      expect(h.state).toEqual([[1, 2], [3, 0], [0, 0]]);
+      const previous = h.dirty;
+      expect(previous.indices()).toEqual([0, 1]);
+      expect(previous.indices(0)).toEqual([0, 1]);
+      expect(previous.indices(1)).toEqual([0]);
+      expect(previous.lengthChanged(0)).toBe(false);
+      const committed = h.state;
+      h.setAt([0, 0], 9);
+      h.setAt([0], (row) => row);
+      h.setAt([0], (row) => row);
+      h.setAt([0, 0], 1);
+      h.setAt([1, 1], 4);
+      await nextTick();
+      expect(h.state[0]).toBe(committed[0]);
+      expect(h.dirty.indices()).toEqual([1]);
+      expect(h.dirty.indices(1)).toEqual([1]);
+      expect(previous.indices(1)).toEqual([0]);
+      expect(columns).toEqual([[1, 2, 3, 0, 0, 0], [1, 2, 3, 4, 0, 0]]);
+      expect([h.stateEffects, h.dirtyEffects]).toEqual([3, 3]);
+      h.dispose();
+    },
+  );
+
+  it("ends a failed batch without publishing a retained row or invoking later writes", async () => {
+    const h = mountSame(grid);
+    await nextTick();
+    const error = new Error("row callback failed");
+    const calls: string[] = [];
+    const failure = await captureScheduledFailure(() => {
+      h.setAt([0, 0], 1);
+      h.setAt([0], (row) => { calls.push("return"); return row; });
+      h.setAt([0], () => { calls.push("throw"); throw error; });
+      h.setAt([1], (row) => { calls.push("later"); return row; });
+    });
+    expect(failure).toBe(error);
+    expect(calls).toEqual(["return", "throw"]);
+    expect(h.state).toBe(h.first);
+    expect(h.state).toEqual(grid());
+    expect([h.stateEffects, h.dirtyEffects]).toEqual([1, 1]);
+    expect(() => h.dispose()).toThrow(/dispose\(\) called more than once/);
+  });
+});
+/* eslint-enable behavon-hooks/evaluation-purity */

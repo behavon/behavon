@@ -8,7 +8,7 @@ import { MediaPlayerView } from "./media-player-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("MediaPlayerView", () => {
   it("names the buttons after the mode and disables what cannot apply", async () => {

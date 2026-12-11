@@ -110,8 +110,62 @@ export function* matchBag(
   yield* matchElements(0, bindings);
 }
 
+const singleMatchPatterns = new WeakMap<object, boolean>();
+
+/**
+ * Whether a pattern can match a subject in at most one way: it has no bag below it. Only bag patterns
+ * enumerate several matches; everything else either matches or does not.
+ */
+export function matchesAtMostOnce(pattern: Term): boolean {
+  if (isVar(pattern)) return true;
+  if (isBag(pattern)) return false;
+  if (isQuote(pattern) || isNative(pattern) || !isCompound(pattern)) return true;
+  const cached = singleMatchPatterns.get(pattern);
+  if (cached !== undefined) return cached;
+  const result = pattern.args.every(matchesAtMostOnce);
+  singleMatchPatterns.set(pattern, result);
+  return result;
+}
+
+/**
+ * The single match of a pattern without bags, written into `bindings` in the same left-to-right order as
+ * `matchTerm`. Returns false when there is none; `bindings` is then to be discarded.
+ */
+function matchOnce(pattern: Term, subject: Term, bindings: Map<string, Term>): boolean {
+  if (isVar(pattern)) {
+    if (bindings.has(pattern.var)) return equalTerms(bindings.get(pattern.var), subject);
+    bindings.set(pattern.var, subject);
+    return true;
+  }
+  if (isQuote(pattern) || isNative(pattern) || !isCompound(pattern)) return equalTerms(pattern, subject);
+  if (!isCompound(subject) || subject.op !== pattern.op || subject.args.length !== pattern.args.length) return false;
+  for (let index = 0; index < pattern.args.length; index += 1) {
+    if (!matchOnce(pattern.args[index], subject.args[index], bindings)) return false;
+  }
+  return true;
+}
+
+/**
+ * The single match of a pattern for which `matchesAtMostOnce` holds, or undefined. Gives the same bindings
+ * as the one match `matchTerm` and `matchTop` would enumerate.
+ */
+export function matchSingle(pattern: Term, subject: Term): Bindings | undefined {
+  if (isCompound(pattern) && !isQuote(pattern)) {
+    if (!isCompound(subject) || subject.op !== pattern.op || subject.args.length !== pattern.args.length) return undefined;
+  }
+  const bindings = new Map<string, Term>();
+  return matchOnce(pattern, subject, bindings) ? bindings : undefined;
+}
+
 /** Matches a pattern against a whole term. A bag pattern below the top has to match its whole subject bag. */
 export function* matchTerm(pattern: Term, subject: Term, bindings: Bindings): Generator<Bindings> {
+  if (isCompound(pattern) && !isQuote(pattern) && matchesAtMostOnce(pattern)) {
+    // Fails fast on the outer shape before copying the bindings.
+    if (!isCompound(subject) || subject.op !== pattern.op || subject.args.length !== pattern.args.length) return;
+    const next = new Map(bindings);
+    if (matchOnce(pattern, subject, next)) yield next;
+    return;
+  }
   if (isVar(pattern)) {
     const next = bind(bindings, pattern.var, subject);
     if (next !== undefined) yield next;

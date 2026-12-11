@@ -1,0 +1,48 @@
+{
+  "name": "behavon-devtools-mcp",
+  "version": "0.4.0",
+  "description": "Model Context Protocol (MCP) server and WebSocket bridge host for Behavon DevTools",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/behavon/behavon.git",
+    "directory": "packages/devtools-mcp"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "behavon-devtools-mcp": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint --config ../../eslint.config.js \"src/**/*.ts\" \"tests/**/*.ts\"",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "npm run typecheck && npm run build && node ../../scripts/run-vitest.mjs run",
+    "pack:check": "npm pack --dry-run",
+    "prepublishOnly": "node ../../scripts/check-release-guards.mjs --forbid-file-deps && npm test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "behavon": "file:../..",
+    "ws": "^8.23.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.2",
+    "typescript": "7.0.2",
+    "vitest": "5.0.0"
+  }
+}

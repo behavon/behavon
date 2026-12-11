@@ -2,7 +2,7 @@
 // API pages contribute the blocks under "## 예제"; intro pages contribute every block, grouped by section.
 // Each module gets `import Behavon from "behavon"` when missing and exports its top-level values,
 // so tests/docs can import and check exactly what the documentation shows.
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "@babel/parser";
@@ -11,12 +11,27 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const docs = path.join(root, "docs", "ko");
 const out = path.join(root, "tests/docs/.generated");
 
-rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 
 const pages = [
-  ...readdirSync(docs).filter((name) => name.endsWith(".md")).map((name) => path.join(docs, name)),
-  ...readdirSync(path.join(docs, "api")).map((name) => path.join(docs, "api", name)),
+  ...readdirSync(docs).filter((name) => name.endsWith(".md")).map((name) => ({
+    file: path.join(docs, name),
+    relative: name,
+    sourceLabel: `docs/ko/${name}`,
+    prefix: name.replace(/\.md$/, ""),
+  })),
+  ...readdirSync(path.join(docs, "api")).map((name) => ({
+    file: path.join(docs, "api", name),
+    relative: `api/${name}`,
+    sourceLabel: `docs/ko/api/${name}`,
+    prefix: `api-${name.replace(/\.md$/, "")}`,
+  })),
+  {
+    file: path.join(root, "README.ko.md"),
+    relative: "root-readme",
+    sourceLabel: "README.ko.md",
+    prefix: "root-readme",
+  },
 ];
 
 function blocks(text) {
@@ -24,12 +39,29 @@ function blocks(text) {
   let section = "";
   const lines = text.split(/\r?\n/);
   for (let index = 0; index < lines.length; index += 1) {
-    if (lines[index].startsWith("#")) section = lines[index];
-    const fence = /^```(ts|tsx)$/.exec(lines[index]);
-    if (!fence) continue;
-    const body = [];
-    for (index += 1; lines[index] !== "```"; index += 1) body.push(lines[index]);
-    result.push({ section, language: fence[1], code: body.join("\n") });
+    const line = lines[index];
+    const openFence = /^(`{3,})(\S*)\s*$/.exec(line);
+    if (openFence) {
+      const marker = openFence[1];
+      const language = openFence[2];
+      const body = [];
+      let closed = false;
+      for (index += 1; index < lines.length; index += 1) {
+        if (lines[index].trimEnd() === marker) {
+          closed = true;
+          break;
+        }
+        body.push(lines[index]);
+      }
+      if (!closed) {
+        throw new Error(`Unclosed code fence (${marker}${language}) in section "${section}"`);
+      }
+      if (language === "ts" || language === "tsx") {
+        result.push({ section, language, code: body.join("\n") });
+      }
+      continue;
+    }
+    if (line.startsWith("#")) section = line;
   }
   return result;
 }
@@ -56,10 +88,10 @@ function topLevelValues(code, language) {
 
 const written = [];
 for (const page of pages) {
-  const relative = path.relative(docs, page).replaceAll("\\", "/");
+  const { file, relative, sourceLabel, prefix } = page;
   const isApi = relative.startsWith("api/");
   const groups = new Map();
-  for (const block of blocks(readFileSync(page, "utf8"))) {
+  for (const block of blocks(readFileSync(file, "utf8"))) {
     if (isApi && !block.section.startsWith("## 예제")) continue;
     // core-concepts builds one example across its sections.
     const key = relative === "core-concepts.md" ? "all" : block.section;
@@ -74,10 +106,25 @@ for (const page of pages) {
     let code = group.code.join("\n\n");
     if (!/import Behavon\b/.test(code)) code = `import Behavon from "behavon";\n${code}`;
     const names = topLevelValues(code, group.language);
-    const name = `${relative.replace(/\.md$/, "").replaceAll("/", "-")}-${index}.${group.language}`;
+    const name = `${prefix}-${index}.${group.language}`;
     const exports = names.length > 0 ? `\nexport { ${names.join(", ")} };\n` : "\n";
-    writeFileSync(path.join(out, name), `// Generated from docs/ko/${relative}. Do not edit.\n${code}\n${exports}`);
+    const targetPath = path.join(out, name);
+    const nextContent = `// Generated from ${sourceLabel}. Do not edit.\n${code}\n${exports}`;
+    const existingContent = existsSync(targetPath) ? readFileSync(targetPath, "utf8") : undefined;
+    if (existingContent !== nextContent) {
+      writeFileSync(targetPath, nextContent);
+    }
     written.push(name);
+  }
+}
+const writtenSet = new Set(written);
+for (const existing of readdirSync(out)) {
+  if (!writtenSet.has(existing)) {
+    try {
+      unlinkSync(path.join(out, existing));
+    } catch {
+      // Ignore concurrent removal.
+    }
   }
 }
 console.log(`Extracted ${written.length} documentation examples into tests/docs/.generated`);

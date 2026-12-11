@@ -1,5 +1,7 @@
 # `usePort(ref)`
 
+[useListen](./useListen.md) — Signal을 같은 Model의 비공개 콜백으로 받습니다.
+
 다른 instance가 바깥에 내놓은 Signal·Slot·snapshot id를 Model 안에서 쓸 수 있게 합니다.
 
 ```ts

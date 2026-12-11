@@ -7,7 +7,7 @@ import { LibraryView } from "./library-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("LibraryView", () => {
   it("runs borrow, reserve, cascaded return, and Undo/Redo from the screen", async () => {

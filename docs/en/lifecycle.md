@@ -1,5 +1,9 @@
 # Lifecycle
 
+[useSelection](./api/useSelection.md) editing ends with its Model. Published views follow the lifetime of their snapshot channel.
+
+Owner disposal clears [useRules](./api/useRules.md) memory and [useListen](./api/useListen.md) connections. Dispose shared [Heartbeat and Deadline](./api/time.md) in their creator.
+
 When is an instance created, and when is it terminated? Who cleans up timers and subscriptions at termination? What happens if you call a function of a terminated instance? This page answers those questions.
 
 What a Model and an instance are is covered in [Core concepts](./core-concepts.md).
@@ -75,7 +79,7 @@ An instance is terminated without a `dispose()` call only when an error happens.
 
 - The Model body throws while it is being evaluated again.
 - An Effect or an Effect cleanup function throws after the evaluation is committed.
-- The evaluation of [`transaction.commit`](./api/transaction.md), or an Effect after it, throws. In this case the error is not reported; `commit` throws it.
+- The evaluation of [`transaction.commit` or `transaction.atomic`](./api/transaction.md), or an Effect after it, throws. In this case the error is not reported; the call throws it.
 - A Model passes an already terminated instance to `useModel`, `usePort`, or `useConnect`. The Model that passed it is terminated ([What a Model owns and does not own](#what-a-model-owns-and-does-not-own)).
 
 ## What is cleaned up at termination
@@ -95,7 +99,7 @@ Even if one cleanup function throws, the rest of the cleanup runs to the end. Wh
 
 | How it was terminated | The cleanup function's error |
 | --- | --- |
-| `dispose()` | After all cleanup is done, `dispose()` throws the first error. The rest are discarded. |
+| `dispose()` | After all cleanup is done, `dispose()` throws the error if one occurred, or an `AggregateError` containing all of them if two or more occurred. |
 | The body threw | Discarded. What is reported is the body's error. |
 | An Effect or cleanup function threw | Grouped with the original error and reported as an `AggregateError`. |
 
@@ -162,7 +166,7 @@ When an instance is terminated, the functions you kept from it remain in your va
 - A function made with `useCallback` runs as is.
 - Anything else you kept from the instance throws an error.
 
-`getSnapshot` and `subscribe`, which read a snapshot from outside, are a little different. They look up the value by the snapshot's id, not by the instance, so they throw an error only when no Model that uses that id is left.
+`getSnapshot` and `subscribe`, which read a snapshot from outside, are a little different. They look up the value by the snapshot's id, not by the instance. Calling them fresh throws an error when no live Model uses that id. However, a function already returned by `getSnapshot(id)` or `subscribe(id)` closes once the last Model using that id terminates, so it keeps throwing even if a new Model later uses the same id (the unsubscribe callback returned by `subscribe(id)(listener)` does not throw after closing).
 
 Which outcome applies to each function is in the [Reference](#what-happens-if-you-use-it-after-termination).
 
@@ -194,20 +198,20 @@ Be careful with functions made with `useCallback`. If you passed one to a timer 
 | [`useModel`](./api/useModel.md) | The observation ends. Another Model can now observe the observed instance. If the termination happened while Models were being evaluated again, it can be observed only after all of those evaluations have finished. |
 | [`usePort`](./api/usePort.md) | Nothing to clean up. |
 | [`useSnapshot`](./api/useSnapshot.md) | If no other Model uses that id, the snapshot is gone. Subscribers are not notified. |
-| [`useFuture`](./api/useFuture.md) | Runs in progress and pending runs are all cancelled. The run's Promise rejects with a `FutureCancellationError` (`kind` is `"owner-dispose"`), and the `signal` of a run in progress is aborted. |
-| [`useResource`](./api/useResource.md) | A resource that is open or opening is `abort`ed. `abort` is not called for a resource that was never opened or is already closed. |
+| [`useFuture`](./api/useFuture.md) | Runs in progress and pending runs are all cancelled. The run's Promise rejects with a `FutureCancellationError` (`kind` is `"owner-dispose"`), and the `signal` of a run in progress is aborted. The Inspector records a `future-transition` event (`cancelled`, `cancellationKind: "owner-dispose"`) for each cancelled run, before `model-disposed`. |
+| [`useResource`](./api/useResource.md) | A resource that is open or opening is `abort`ed. `abort` is not called for a resource that was never opened or is already closed. The Inspector records a `resource-transition` event (`aborted`) for each aborted resource, before `model-disposed`. |
 | [`useMachine`](./api/useMachine.md) | The machine is terminated. |
 
 Two more things to know.
 
 - If the Model is terminated while a Resource is opening, `abort` is called once without `resource`, and once more with the resource when `open` later returns it.
-- Inside an Effect cleanup function that runs during termination, a `useModel` `setInput` can be called. A `useState` setter or a `useArrayState` `setAt` does nothing when called.
+- Inside an Effect cleanup function that runs during termination, a `useModel` `setInput` can be called. A `useState` setter or a `useArrayState` `setAt` or `setAt.unsafe` does nothing when called.
 
 ### What happens if you use it after termination
 
 | What is left | If used after termination |
 | --- | --- |
-| A `useState` or `useLabelState` setter, a `useArrayState` `setAt`, a `useReducer` `dispatch` | Nothing happens. `setAt` still checks only its argument count and path shape. |
+| A `useState` or `useLabelState` setter, a `useArrayState` `setAt`, a `useReducer` `dispatch` | Nothing happens. `setAt` still checks only its argument count and path shape. `setAt.unsafe` checks nothing and does not run its function. |
 | A `useSnapshot` `publish` | Nothing happens. |
 | A function made with `useCallback` | The function runs as is. What it uses inside follows the other rows of this table. |
 | A Signal of the instance | An error. Even only accessing the property, as in `instance.increment`, is an error. |
@@ -216,7 +220,7 @@ Two more things to know.
 | A `useMutable` handle | An error. |
 | A `useFuture` Future, a `useResource` controller, a `useMachine` machine | An error. |
 | The disconnect function returned by `useConnect` | An error. That holds even for a connection already cut because the other side was terminated. |
-| `getSnapshot`, `subscribe`, and the functions they return | An error if no other Model uses that id. |
+| `getSnapshot`, `subscribe`, and the functions they return | Fresh calls throw if no Model uses that id. A previously returned channel function closes when the last Model terminates and keeps throwing even if a new Model later uses the same id (the unsubscribe callback returned by `subscribe(id)(listener)` does not throw). |
 
 Passing a terminated instance to `useModel`, `usePort`, or [`getInterface`](./api/getInterface.md) is also an error.
 

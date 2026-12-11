@@ -105,6 +105,45 @@ export function ModelInputSetterModel(instance: ModelInstance<number, number>): 
   Behavon.useEffect(() => setInput(1), []);
   return undefined;
 }
+
+export function DefaultParameterModel(input: number): () => number {
+  const callback = Behavon.useCallback((value = input) => value, []);
+  return callback;
+}
+
+export function DestructuredDefaultModel(input: number): (box: { readonly value?: number }) => number {
+  const callback = Behavon.useCallback(({ value = input }: { readonly value?: number }) => value, []);
+  return callback;
+}
+
+export function ReassignedCallbackModel(input: number): number {
+  let compute = () => 0;
+  compute = () => input;
+  const value = Behavon.useMemo(compute, []);
+  return value;
+}
+
+export function ReassignedCapturedFunctionModel(input: number): number {
+  let compute = () => 0;
+  compute = () => input;
+  const value = Behavon.useMemo(() => compute(), []);
+  return value;
+}
+
+export function SparseDependencyLiteralModel(a: number, b: number): number {
+  const value = Behavon.useMemo(() => a + b, [a, , b]);
+  return value;
+}
+
+export function OptionalChainingDependencyModel(input?: {
+  readonly user?: { readonly id: string; readonly format?: () => string };
+  readonly extra?: string;
+}): readonly [string | undefined, readonly [string | undefined, string | undefined], string | undefined] {
+  const first = Behavon.useMemo(() => input?.user?.id, []);
+  const second = Behavon.useMemo(() => [input?.user?.id, input?.extra] as const, [input?.user?.id]);
+  const third = Behavon.useMemo(() => input?.user?.format?.(), []);
+  return [first, second, third] as const;
+}
 import type { Model, ModelInstance, Signal as PortOnlySignal, Slot as PortOnlySlot } from "behavon";
 type AliasAndCustomHookModelPortType = { "callback": PortOnlySignal<any> };
 const aliasAndCustomHookModelPort = Behavon.createPort<AliasAndCustomHookModelPortType>({ "callback": Behavon.SignalType() });

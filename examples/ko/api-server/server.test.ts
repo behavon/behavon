@@ -1,5 +1,5 @@
 import { createServer, request } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import Behavon, { type Model } from "behavon";
 import { Gateway, Routes } from "./application";
@@ -73,6 +73,23 @@ describe("api-server over HTTP", () => {
     expect([bad.status, await bad.json()]).toEqual([400, { error: { code: "INVALID_JSON", message: expect.any(String) } }]);
     const me = await fetch(`${server.url}/me`);
     expect([me.status, await me.json()]).toEqual([401, { error: { code: "UNAUTHORIZED", message: expect.any(String) } }]);
+    await server.stop();
+  });
+
+  it("answers 400 to a request target that cannot be parsed, and keeps serving", async () => {
+    const server = await startServer({ port: 0 });
+    const { port } = new URL(server.url);
+    const statusLine = await new Promise<string>((resolve, reject) => {
+      const socket = connect(Number(port), "127.0.0.1", () => {
+        socket.write("GET // HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+      });
+      let received = "";
+      socket.on("data", (chunk) => { received += chunk.toString("latin1"); });
+      socket.on("end", () => resolve(received.split("\r\n")[0] ?? ""));
+      socket.on("error", reject);
+    });
+    expect(statusLine).toMatch(/^HTTP\/1\.1 400 /);
+    expect((await fetch(`${server.url}/health`)).status).toBe(200);
     await server.stop();
   });
 

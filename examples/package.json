@@ -8,16 +8,23 @@
     "node": ">=24"
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && npm run docs:readme-usage && tsc -p tsconfig.readme-usage.json --noEmit",
     "lint": "eslint \"**/*.ts\" \"**/*.tsx\"",
-    "test": "npm run typecheck && npm run lint && vitest run",
+    "test": "npm run typecheck && npm run lint && node ../scripts/run-vitest.mjs run",
     "demo:ko": "vite --config ko/demo/vite.config.ts",
-    "demo:en": "vite --config en/demo/vite.config.ts"
+    "demo:en": "vite --config en/demo/vite.config.ts",
+    "docs:lolli-verification": "node scripts/update-lolli-verification-readme.mjs",
+    "docs:readme-usage": "node scripts/extract-readme-usage.mjs",
+    "docs:demo-guide": "node scripts/update-demo-guide-readme.mjs",
+    "docs:examples-index": "node scripts/update-examples-index.mjs"
   },
   "dependencies": {
+    "@reduxjs/toolkit": "^2.16.0",
     "behavon": "file:..",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "react-redux": "^9.3.1",
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
     "@babel/core": "^7.29.7",

@@ -165,8 +165,16 @@ describe("user-code failure boundaries", () => {
     }
 
     const root = Behavon.createModel((Model as unknown as Model<any, any, ModelPort1Type>), undefined);
-    expect(await captureScheduledFailure(() => signalOf(root, "fail")())).toBe(failure);
-    expect(stableCalls).toBe(0);
+    expect(Behavon.getInterface(root).endpoints.map((entry) => entry.name).sort()).toEqual(["fail", "stable"]);
+    signalOf(root, "stable")();
+    expect(stableCalls).toBe(1);
+    expect(await captureScheduledFailure(() => {
+      signalOf(root, "fail")();
+      // Until the scheduled re-evaluation runs and fails, the latest successful endpoint registry stays intact.
+      expect(Behavon.getInterface(root).endpoints.map((entry) => entry.name).sort()).toEqual(["fail", "stable"]);
+      signalOf(root, "stable")();
+    })).toBe(failure);
+    expect(stableCalls).toBe(2);
     expect(() => Behavon.getInterface(root)).toThrow(/disposed/);
   });
 
@@ -201,11 +209,9 @@ describe("user-code failure boundaries", () => {
     expect(() => Behavon.getInterface(root)).toThrow(/disposed/);
   });
 
-  it("B06 preserves dependency-list every and index accessor failures", async () => {
-    interface Endpoints {
-      readonly reevaluate: Signal;
-    }
-    const everyFailure = new Error("dependency every failed");
+  it("B06 preserves dependency-list length and index accessor failures without reading every", async () => {
+    const everyFailure = new Error("dependency every should not be read");
+    const lengthFailure = new Error("dependency length failed");
     const indexFailure = new Error("dependency index failed");
     const everyDependencies = new Proxy([0], {
       get(target, property, receiver) {
@@ -214,7 +220,7 @@ describe("user-code failure boundaries", () => {
       },
     });
 
-    function createBrokenRoot(mode: "every" | "index"): TypedModelRef<any> {
+    function createBrokenRoot(mode: "every" | "length" | "index"): TypedModelRef<any> {
       type ModelPort3Type = { "reevaluate": PortOnlySignal<any> };
       const modelPort3 = Behavon.createPort<ModelPort3Type>({ "reevaluate": Behavon.SignalType() });
       function Model(): undefined {
@@ -227,7 +233,14 @@ describe("user-code failure boundaries", () => {
               return Reflect.get(target, property, receiver);
             },
           })
-          : initial;
+          : mode === "length" && epoch > 0
+            ? new Proxy([0], {
+              get(target, property, receiver) {
+                if (property === "length") throw lengthFailure;
+                return Reflect.get(target, property, receiver);
+              },
+            })
+            : initial;
         // eslint-disable-next-line behavon-hooks/canonical-api, behavon-hooks/exhaustive-deps -- test-only dependency-access failure probe requires a dynamic dependency object
         Behavon.useMemo(() => 1, next);
         const reevaluateBody = Behavon.useCallback(() => {
@@ -241,23 +254,31 @@ describe("user-code failure boundaries", () => {
     }
 
     const everyRoot = createBrokenRoot("every");
-    expect(await captureScheduledFailure(() => signalOf(everyRoot, "reevaluate")())).toBe(everyFailure);
-    expect(() => Behavon.getInterface(everyRoot)).toThrow(/disposed/);
+    try {
+      signalOf(everyRoot, "reevaluate")();
+      await Promise.resolve();
+      expect(() => Behavon.getInterface(everyRoot)).not.toThrow();
+    } finally {
+      everyRoot.dispose();
+    }
+
+    const lengthRoot = createBrokenRoot("length");
+    expect(await captureScheduledFailure(() => signalOf(lengthRoot, "reevaluate")())).toBe(lengthFailure);
+    expect(() => Behavon.getInterface(lengthRoot)).toThrow(/disposed/);
 
     const indexRoot = createBrokenRoot("index");
     expect(await captureScheduledFailure(() => signalOf(indexRoot, "reevaluate")())).toBe(indexFailure);
     expect(() => Behavon.getInterface(indexRoot)).toThrow(/disposed/);
   });
 
-  it("B06 preserves a custom dependency every method failure", async () => {
-    interface Endpoints {
-      readonly reevaluate: Signal;
-    }
-    const failure = new Error("custom dependency every method failed");
+  it("B06 does not invoke a custom dependency every method", async () => {
+    const failure = new Error("custom dependency every method should not be called");
+    let everyCalled = false;
     const dependencies = {
       0: 0,
       length: 1,
       every() {
+        everyCalled = true;
         throw failure;
       },
     } as unknown as readonly unknown[];
@@ -277,8 +298,14 @@ describe("user-code failure boundaries", () => {
     }
 
     const root = Behavon.createModel((Model as unknown as Model<any, any, ModelPort4Type>), undefined);
-    expect(await captureScheduledFailure(() => signalOf(root, "reevaluate")())).toBe(failure);
-    expect(() => Behavon.getInterface(root)).toThrow(/disposed/);
+    try {
+      signalOf(root, "reevaluate")();
+      await Promise.resolve();
+      expect(everyCalled).toBe(false);
+      expect(() => Behavon.getInterface(root)).not.toThrow();
+    } finally {
+      root.dispose();
+    }
   });
 
   it("B07 preserves a primitive thrown by an ordinary managed callback", () => {
@@ -604,5 +631,117 @@ describe("user-code failure boundaries", () => {
     expect((surfaced as AggregateError).errors).toEqual([primary, cleanupFailure]);
     expect(cleanupCalls).toBe(1);
     expect(inspectSnapshotChannelForTests(channel)).toBeUndefined();
+  });
+
+  it("BUG-035 publishes surviving Model Future transitions even when another Model's commit-phase effect throws", async () => {
+    const effectFailure = new Error("sibling effect failed");
+    interface FuturePort {
+      startWork: Signal<[value: number]>;
+    }
+    const futurePort = Behavon.createPort<FuturePort>({ startWork: Behavon.SignalType() });
+    interface TriggerPort {
+      trigger: Signal;
+    }
+    const triggerPort = Behavon.createPort<TriggerPort>({ trigger: Behavon.SignalType() });
+
+    let promise: Promise<number> | undefined;
+    const ModelA: Model<undefined, number, FuturePort> = () => {
+      const future = Behavon.useFuture(async (x: number) => x * 2, { concurrency: "serial" });
+      const startWork = Behavon.useCallback((value: number) => {
+        promise = future.start(value);
+      }, [future]);
+      Behavon.useSignal(futurePort, "startWork", startWork);
+      Behavon.useExport(futurePort, "startWork");
+      const snap = future.snapshot();
+      return snap.status === "fulfilled" ? snap.value : 0;
+    };
+
+    const ModelB: Model<undefined, number, TriggerPort> = () => {
+      const [count, setCount] = Behavon.useState(0);
+      const trigger = Behavon.useCallback(() => setCount((c) => c + 1), [setCount]);
+      Behavon.useSignal(triggerPort, "trigger", trigger);
+      Behavon.useExport(triggerPort, "trigger");
+      Behavon.useEffect(() => {
+        if (count > 0) throw effectFailure;
+      }, [count]);
+      return count;
+    };
+
+    const a = Behavon.createModel(ModelA, undefined);
+    const b = Behavon.createModel(ModelB, undefined);
+
+    const scheduledErr = await captureScheduledFailure(() => {
+      a.startWork(21);
+      b.trigger();
+    });
+    expect(scheduledErr).toBe(effectFailure);
+    await expect(promise).resolves.toBe(42);
+    a.dispose();
+  });
+
+  it("REVIEW-041 unifies disposal order, snapshot readability during cleanup, and AggregateError reporting across dispose() and commit-phase failure", async () => {
+    const chDispose = uniqueChannel("review-041-dispose");
+    const chCommit = uniqueChannel("review-041-commit");
+    const orderDispose: string[] = [];
+    const orderCommit: string[] = [];
+    const err1 = new Error("unsubscribe-boom");
+    const err2 = new Error("effect-boom");
+    const commitErr = new Error("effect-setup-boom");
+
+    function makeModel(channel: ReturnType<typeof uniqueChannel>, log: string[], failSetupOnUpdate: boolean) {
+      interface CtrlPort {
+        boom: Signal;
+      }
+      const ctrlPort = Behavon.createPort<CtrlPort>({ boom: Behavon.SignalType() });
+      const M: Model<undefined, number, CtrlPort> = () => {
+        const [tick, setTick] = Behavon.useState(0);
+        const boom = Behavon.useCallback(() => setTick((n) => n + 1), [setTick]);
+        Behavon.useSignal(ctrlPort, "boom", boom);
+        Behavon.useExport(ctrlPort, "boom");
+
+        const [, publish] = Behavon.useSnapshot(channel);
+        Behavon.useEffect(() => {
+          publish(tick);
+        }, [publish, tick]);
+        Behavon.useEffect(() => () => {
+          log.push(`effect-cleanup:snapshot=${String(Behavon.getSnapshot(channel)())}`);
+          throw err2;
+        }, []);
+        const subscribe = Behavon.useCallback(
+          () => () => {
+            log.push(`store-unsub:snapshot=${String(Behavon.getSnapshot(channel)())}`);
+            throw err1;
+          },
+          [],
+        );
+        const getStoreSnap = Behavon.useCallback(() => 1, []);
+        Behavon.useSyncExternalStore(subscribe, getStoreSnap);
+        Behavon.useEffect(() => {
+          if (failSetupOnUpdate && tick > 0) throw commitErr;
+        }, [tick]);
+        return tick;
+      };
+      return M;
+    }
+
+    const m1 = Behavon.createModel(makeModel(chDispose, orderDispose, false), undefined);
+    const disposeThrown = captureThrown(() => m1.dispose());
+    expect(disposeThrown).toBeInstanceOf(AggregateError);
+    expect((disposeThrown as AggregateError).errors).toEqual([err1, err2]);
+    expect(orderDispose).toEqual([
+      "store-unsub:snapshot=0",
+      "effect-cleanup:snapshot=0",
+    ]);
+    expect(inspectSnapshotChannelForTests(chDispose)).toBeUndefined();
+
+    const m2 = Behavon.createModel(makeModel(chCommit, orderCommit, true), undefined);
+    const commitThrown = await captureScheduledFailure(() => m2.boom());
+    expect(commitThrown).toBeInstanceOf(AggregateError);
+    expect((commitThrown as AggregateError).errors).toEqual([commitErr, err1, err2]);
+    expect(orderCommit).toEqual([
+      "store-unsub:snapshot=1",
+      "effect-cleanup:snapshot=1",
+    ]);
+    expect(inspectSnapshotChannelForTests(chCommit)).toBeUndefined();
   });
 });

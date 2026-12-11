@@ -6,6 +6,7 @@ const hookAuthoringRules = {
   "react-hooks/rules-of-hooks": "error",
   "behavon-hooks/canonical-api": "error",
   "behavon-hooks/evaluation-purity": "error",
+  "behavon-hooks/atomic-body-return": "warn",
   "behavon-hooks/exhaustive-deps": "error",
 };
 
@@ -45,6 +46,8 @@ export default [
     ignores: [
       "dist/**",
       "node_modules/**",
+      "packages/**/dist/**",
+      "packages/**/node_modules/**",
       "tests/lint-fixtures/invalid/**",
     ],
   },
@@ -54,16 +57,39 @@ export default [
     },
   },
   typescriptConfig(
-    ["src/**/*.ts"],
+    [
+      "src/**/*.ts",
+      "packages/devtools-ui/src/**/*.ts",
+      "packages/devtools-mcp/src/**/*.ts",
+      "packages/devtools-app/src/**/*.ts",
+    ],
     false,
     staticModelDefinitionRules,
   ),
   typescriptConfig(
-    ["tests/**/*.ts"],
+    [
+      "src/**/*.tsx",
+      "packages/devtools-ui/src/**/*.tsx",
+      "packages/devtools-app/src/**/*.tsx",
+    ],
+    true,
+    staticModelDefinitionRules,
+  ),
+  typescriptConfig(
+    [
+      "tests/**/*.ts",
+      "packages/devtools-ui/tests/**/*.ts",
+      "packages/devtools-mcp/tests/**/*.ts",
+      "packages/devtools-app/tests/**/*.ts",
+    ],
     false,
   ),
   typescriptConfig(
-    ["tests/**/*.tsx"],
+    [
+      "tests/**/*.tsx",
+      "packages/devtools-ui/tests/**/*.tsx",
+      "packages/devtools-app/tests/**/*.tsx",
+    ],
     true,
   ),
   {
@@ -78,6 +104,8 @@ export default [
       "tests/lint-fixtures/invalid/port-*.ts",
       "tests/lint-fixtures/invalid/dynamic-resource-definition.ts",
       "tests/lint-fixtures/invalid/indirect-resource-definition.ts",
+      "tests/lint-fixtures/invalid/evaluation-rules.ts",
+      "tests/lint-fixtures/invalid/indirect-rules-definition.ts",
       "tests/lint-fixtures/invalid/dynamic-machine-definition.ts",
       "tests/lint-fixtures/invalid/indirect-machine-definition.ts",
     ],

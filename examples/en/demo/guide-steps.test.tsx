@@ -482,4 +482,75 @@ describe("the things to try of a demo guide", () => {
     expect(texts("ol li")).toHaveLength(laws);
     expect(button("To the end").disabled).toBe(true);
   });
+
+  it("rule-compiler", async () => {
+    await open("rule-compiler");
+    expect(text("[data-target]")).toBe("g(42)");
+    await click("Reverse f(X) → g(X)");
+    expect(text("[data-outcome]")).toContain("(installed)");
+    expect(text("[data-rules]")).toContain("undo");
+    await click("Step the target");
+    expect(text("[data-target]")).toBe("f(42)");
+    await click("Reverse f(X, Y) → g(X)");
+    expect(text("[data-outcome]")).toMatch(/^rejected: /);
+  });
+
+  it("reflective-interpreter", async () => {
+    await open("reflective-interpreter");
+    await click("Run with fuel 10");
+    expect(text("output")).toBe("stuck");
+    expect(text("[data-term]")).toBe("wrap(same(k), diff(x, y))");
+    expect(texts("[data-trace] li")).toEqual(["dup @ [0]", "other @ [1]"]);
+    await click("Run with fuel 1");
+    expect(text("output")).toBe("limit");
+    expect(texts("[data-trace] li")).toEqual(["dup @ [0]"]);
+  });
+
+  it("strategy-language", async () => {
+    await open("strategy-language");
+    await click("repeat(step)");
+    expect(text("[data-original]")).toBe("success: c, applied 2 times");
+    await click("seq(skip, seq(apply(ab), skip))");
+    expect(text("[data-optimized]")).toBe("apply(ab)");
+    expect(text("[data-original]")).toBe("success: b, applied 1 times");
+    expect(text("[data-after]")).toBe("success: b, applied 1 times");
+    await click("limit(1, seq(skip, apply(ab)))");
+    expect(text("[data-optimized]")).toBe(text("[data-strategy]"));
+    expect(text("[data-original]")).toBe("exhausted: a, applied 0 times");
+    expect(text("[data-after]")).toBe("exhausted: a, applied 0 times");
+  });
+
+  // The English screens of these cases have no screen test of their own.
+  it("reflective-workflow", async () => {
+    await open("reflective-workflow");
+    await click("Advance to pay");
+    expect(text("output")).toBe("pay");
+    await click("Insert inspect before ship");
+    expect(text("[data-stages]")).toBe("order -> pay -> inspect -> ship");
+    await click("Insert inspect before ship");
+    expect(text("[role=alert]")).toContain("duplicate-stage");
+    await click("Advance to ship");
+    expect(text("output")).toBe("pay");
+    await click("Advance to inspect");
+    await click("Advance to ship");
+    expect(text("output")).toBe("ship");
+  });
+
+  it("lolli-interpreter", async () => {
+    await open("lolli-interpreter");
+    await click("Run query");
+    expect(text("output")).toBe("Provable");
+    expect(text("[data-events-summary]")).toContain("first answer at entry 415");
+    await click("Switch search policy");
+    expect(text("[data-policy]")).toBe("bfs");
+    await click("Run query");
+    expect(text("output")).toBe("Provable");
+    expect(text("[data-events-summary]")).toContain("first answer at entry 478");
+    await click("Require inspect for bread");
+    await click("Run query");
+    expect(text("output")).toBe("Not provable");
+    await click("Reset");
+    await click("Run query");
+    expect(text("output")).toBe("Provable");
+  }, 20_000);
 });

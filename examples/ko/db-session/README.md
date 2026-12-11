@@ -1,6 +1,21 @@
-# DB 세션
+# DB 세션과 진행 중 쿼리 정리
 
 DB 세션을 열고 금액 조건으로 주문을 조회합니다. 진행 중인 조회를 취소하거나, 조회가 끝난 뒤 세션을 닫을 수 있습니다.
+
+## 학습 가이드
+
+<!-- catalog-meta:start (generated from catalog.ts; npm run docs:demo-guide) -->
+- **ID**: `db-session` · **분류**: Integrated · 간단한 통합 · **주제**: 비동기 작업과 자원 수명
+- **언제 보는가**: DB 세션 위에서 쿼리가 돌고 있을 때 쿼리 완료 후 안전 종료(close)와 즉시 강제 종료(abort)를 처리할 때
+- **테마 키워드**: `#비동기·네트워크·자원` `#서버·백엔드·세션`
+<!-- catalog-meta:end -->
+
+1. **목적** — DB 연결을 열고, 조회하고, 조회 중에 취소하거나 연결을 닫습니다.
+2. **사용 기능** — `createResource`, `useResource`, `useState`
+3. **선행 지식** — [기초: 외부 자원 열기·정상 닫기·강제 중단 (useResource)](../basic-resource/)
+4. **실행과 관찰** — '연결됨'이 될 때까지 0.5초 기다립니다. 조회를 누르면 2초 뒤에 최소 금액 이상인 주문이 금액이 큰 순서로 나옵니다. 처음 값 10000이면 3건, 0을 넣으면 4건입니다. 다시 조회를 누르고 곧바로 '연결 닫기'를 누릅니다. 조회는 끝까지 가서 결과가 나오고, 그 뒤에 연결이 닫힙니다. '다시 연결'을 누릅니다. 조회를 누르고 곧바로 취소를 누릅니다. 조회가 취소되면서 연결도 끊깁니다. 다시 조회하려면 '다시 연결'을 눌러야 합니다.
+5. **직접 해보기** — 최소 금액 필터에 더해 고객 이름 검색 조건을 쿼리 파라미터로 추가하고, 조회 중 close와 abort의 동작 차이를 다시 확인해 보세요.
+6. **관련 예제** — [기초: 외부 자원 열기·정상 닫기·강제 중단 (useResource)](../basic-resource/), [실시간 채팅과 WebSocket 수명](../chat/), [순차 업로드 대기열](../upload-queue/)
 
 ## 구성 요소
 
@@ -21,6 +36,18 @@ OrdersReport (Model) → DbSession (Resource) → DB driver (JS 라이브러리)
 - 정상 `close()`는 진행 중인 query가 끝난 뒤 닫힘. 닫는 동안 새 query는 실행되지 않습니다.
 - 다시 연결한 뒤 새 조회
 
+## 데모에서 해 볼 것
+
+<!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
+데모 앱(`npm run demo:ko`)에서 'DB 세션과 진행 중 쿼리 정리' 사례를 열고 다음을 해 봅니다.
+
+1. '연결됨'이 될 때까지 0.5초 기다립니다.
+2. 조회를 누르면 2초 뒤에 최소 금액 이상인 주문이 금액이 큰 순서로 나옵니다. 처음 값 10000이면 3건, 0을 넣으면 4건입니다.
+3. 다시 조회를 누르고 곧바로 '연결 닫기'를 누릅니다. 조회는 끝까지 가서 결과가 나오고, 그 뒤에 연결이 닫힙니다.
+4. '다시 연결'을 누릅니다.
+5. 조회를 누르고 곧바로 취소를 누릅니다. 조회가 취소되면서 연결도 끊깁니다. 다시 조회하려면 '다시 연결'을 눌러야 합니다.
+<!-- demo-guide:end -->
+
 ## 구성
 
 | 파일 | 역할 |
@@ -39,6 +66,7 @@ OrdersReport (Model) → DbSession (Resource) → DB driver (JS 라이브러리)
 ## 사용
 
 ```tsx
+declare const driver: DatabaseDriver // 실제 DB 드라이버
 const report = Behavon.createModel(OrdersReport, { url: "postgres://shop", driver })
 root.render(<OrdersReportView report={report} />)
 // 화면을 내린 뒤

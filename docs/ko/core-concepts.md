@@ -74,6 +74,8 @@ Signal을 부르면 그 Signal의 함수를 실행하고, [`useConnect`](./api/u
 
 Snapshot은 Model이 React 같은 바깥에 보여 주는 값입니다. Model은 [`useSnapshot`](./api/useSnapshot.md)으로 발행하고, 바깥은 [`subscribe` / `getSnapshot`](./api/subscribe.md)으로 읽습니다.
 
+Model의 내부 상태 변화와 화면의 갱신은 서로 다른 실행 경계를 가집니다. Model의 구조와 View 계층을 분리해 구성하는 원칙은 [Model의 구조를 View의 구조에 종속시키지 마라](../essays/why-model-architecture-should-be-independent-of-view-hierarchy.ko.md)를 보세요.
+
 ## 오류와 종료
 
 | 어디서 오류가 나는가 | 결과 |
@@ -82,14 +84,14 @@ Snapshot은 Model이 React 같은 바깥에 보여 주는 값입니다. Model은
 | Signal·Slot 함수가 reject되는 Promise를 반환 | 받는 쪽이 없는 비동기 오류(`unhandledRejection`)가 됩니다. |
 | 첫 평가나 첫 Effect | `createModel`이 그 오류를 throw하고 instance는 만들어지지 않습니다. |
 | state 변경으로 다시 평가하다가, 또는 그 뒤 Effect에서 | Model이 종료되고, 오류는 React가 처리하지 못한 렌더링 오류를 알리는 방식으로 보고됩니다(`reportError`, 없으면 `error` 이벤트, Node는 `process`의 `uncaughtException` 이벤트). state를 바꾼 Signal은 정상으로 반환합니다. |
-| [`transaction.commit`](./api/transaction.md)의 평가 | Model이 종료되고, `commit`이 그 오류를 throw합니다. |
+| [`transaction.commit` 또는 `transaction.atomic`](./api/transaction.md)의 평가 | Model이 종료되고, 호출한 함수가 그 오류를 throw합니다. |
 
 Model이 종료되면(오류든 `dispose()`든) 다음이 일어납니다.
 
 - Effect 정리 함수가 실행되고, 외부 store 구독이 해제되고, Resource가 `abort`되고, 진행 중인 Future가 취소됩니다.
 - 그 Model이 보내거나 받던 연결이 끊깁니다.
 - 그 Model을 `useModel`로 읽던 Model도, 다시 평가될 때 다른 살아 있는 instance로 바꾸지 않으면 종료됩니다. 대상이 오류로 종료됐으면 같은 오류로, `dispose()`됐으면 `disposed during model observation` 오류로 종료되고, 각각 위와 같은 방식으로 보고됩니다.
-- 종료된 instance의 Signal을 부르거나, `useModel`·`usePort`·`getInterface`에 넘기면 오류입니다. 종료된 Model의 `useState` setter와 `useArrayState`의 `setAt`은 아무 일도 하지 않습니다.
+- 종료된 instance의 Signal을 부르거나, `useModel`·`usePort`·`getInterface`에 넘기면 오류입니다. 종료된 Model의 `useState` setter와 `useArrayState`의 `setAt`·`setAt.unsafe`는 아무 일도 하지 않습니다.
 
 ## 지원 범위
 

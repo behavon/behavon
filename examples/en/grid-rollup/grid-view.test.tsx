@@ -7,7 +7,7 @@ import { GridView } from "./grid-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("GridView", () => {
   it("adds a cell, renames a group, and adds a group", async () => {

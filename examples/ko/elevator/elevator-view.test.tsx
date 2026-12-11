@@ -8,7 +8,7 @@ import { ElevatorView } from "./elevator-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("ElevatorView", () => {
   it("moves one floor at a time toward a call and clears the call on arriving", async () => {

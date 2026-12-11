@@ -1,5 +1,7 @@
 # `useCallback(callback, dependencies)`
 
+[useListen](./useListen.md) — Receive a Signal in a private callback owned by this Model.
+
 The same as React's `useCallback`. Returns a new function only when its dependencies change.
 
 ```ts

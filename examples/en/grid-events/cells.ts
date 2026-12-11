@@ -36,7 +36,7 @@ export const Cells: Model<number, undefined, CellsPort> = (rowCount) => {
   const viewId = Behavon.useExport(cellsPort, "view");
   const [rows, setAt, dirty] = Behavon.useArrayState<Rows>(() => Array.from({ length: rowCount }, emptyRow));
   // The row sums told last. They are not shown, so they live in useMutable.
-  const lastSums = Behavon.useMutable<number[]>(Array.from({ length: rowCount }, () => 0));
+  const lastSums = Behavon.useMutable<number[]>([]);
   const [, publish] = Behavon.useSnapshot(viewId);
   Behavon.useEffect(() => publish(rows), [publish, rows]);
 
@@ -48,12 +48,11 @@ export const Cells: Model<number, undefined, CellsPort> = (rowCount) => {
   Behavon.useEffect(() => {
     if (dirty.isInitial || !dirty.has()) return;
     const sums = lastSums.get();
-    while (sums.length < rows.length) sums.push(0);
-    sums.length = rows.length;
+    if (sums.length > rows.length) sums.length = rows.length;
     const deltas: RowDelta[] = [];
     for (const r of dirty.indices()) {
       const sum = sumRow(rows[r]);
-      if (sums[r] !== sum) {
+      if ((sums[r] ?? 0) !== sum) {
         sums[r] = sum;
         deltas.push({ row: r, sum });
       }

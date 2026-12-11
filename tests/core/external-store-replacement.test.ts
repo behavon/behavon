@@ -2,9 +2,8 @@ import { describe, expect, it } from "vitest";
 import Behavon from "behavon";
 import { waitFor } from "../helpers";
 
-async function settle(): Promise<void> {
-  await Promise.resolve();
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+function settle(): Promise<void> {
+  return Promise.resolve();
 }
 
 async function captureScheduledFailure(trigger: () => void): Promise<unknown> {

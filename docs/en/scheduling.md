@@ -1,5 +1,7 @@
 # Scheduling
 
+After the Signal bodies finish, [rule recording](./api/useRules.md) completes before Slots and [Listeners](./api/useListen.md) run in registration order. Recording alone does not schedule a Model evaluation. [Time Models](./api/time.md) follow the same delivery order.
+
 When you change state, when does the Model function run again? If you change it several times, does it run several times? Do other Models run with it? This page answers those questions.
 
 In Behavon, running a Model function again is called "evaluating it again". What a Model and an instance are is covered in [Core concepts](./core-concepts.md).
@@ -200,9 +202,11 @@ If the Model body, not an Effect, calls its own setter or `dispatch`, the rules 
 
 ## transaction
 
+The same evaluation and notification rules apply when the outermost `transaction.atomic` body returns `true`. A nested `true` defers evaluation to the outer commit.
+
 A transaction commits several states at once. How to use `start`, `run`, `set`, `commit`, and `rollback` is in [`useLabelState` / `transaction`](./api/transaction.md); read that page first if this is new to you. This section covers only what changes for scheduling.
 
-`commit` evaluates right there, without waiting for the next microtask. It evaluates every Model that holds a state changed with `set` in `run`, commits them together, runs their Effects, and then returns.
+`commit` evaluates right there, without waiting for the next microtask. It evaluates every Model that holds a state changed with `set` in `run`, commits them together, runs their Effects, and then returns. Subscribers of the Snapshots published meanwhile are called together after all the Effects have finished, so a subscriber sees the Snapshots of the Models committed together only with all of them changed.
 
 What is committed together is as follows.
 
@@ -213,9 +217,9 @@ What is committed together is as follows.
 
 Setters called while a transaction is in progress are handled as follows. A "locked state" is a state passed to `start`, which that transaction now handles.
 
-- If the setter of a locked state is called outside `run`, the change is applied after the transaction ends. It is applied whether the transaction ends with `commit` or with `rollback`.
-- A `useState` setter, a `useArrayState` `setAt`, or a `useReducer` `dispatch` called inside `run` is also applied after the transaction ends. It is not part of the evaluation of `commit`; it is applied in the evaluation after that.
-- Calling the setter of a locked state inside `run` is an error. Inside `run`, change it with `set`.
+- Calling the setter of a locked state throws an error immediately regardless of where it is called (inside `run`, in another callback, or during Model evaluation). Inside `run`, change a locked state with `set`.
+- A `useState` setter, a `useArrayState` `setAt` (including `setAt.unsafe`), or a `useReducer` `dispatch` called inside `run` is applied after the transaction ends. It is not part of the evaluation of `commit`; it is applied in the evaluation after that.
+- Calling an unlocked `useLabelState` setter inside `run` also throws an error.
 
 ## When an error happens during re-evaluation
 
@@ -224,7 +228,7 @@ If the Model body throws, or an Effect or cleanup function throws after the comm
 - Even if one Effect throws, the remaining cleanup functions and Effects that were due to run after that commit all run to the end. The Model is terminated after that.
 - Other Models that were waiting for evaluation are evaluated in the microtask after that.
 
-Where the error is reported is covered in [Errors and termination](./core-concepts.md#errors-and-termination), and what happens at termination is covered in [Lifecycle](./lifecycle.md).
+Where the error is reported is covered in [Errors and termination](./core-concepts.md#errors-and-termination), and what happens at termination is covered in [Lifecycle](./lifecycle.md). To capture and assert scheduled re-evaluation errors in tests, see [`behavon/testing`](./api/testing.md).
 
 ## Reference
 
@@ -233,7 +237,7 @@ Where the error is reported is covered in [Errors and termination](./core-concep
 | Cause | Model that is evaluated again |
 | --- | --- |
 | A [`useState`](./api/useState.md) setter | The Model that holds that state |
-| A [`useArrayState`](./api/useArrayState.md) `setAt` | The Model that holds that array state |
+| A [`useArrayState`](./api/useArrayState.md) `setAt` or `setAt.unsafe` | The Model that holds that array state |
 | A [`useReducer`](./api/useReducer.md) `dispatch` | The Model that holds that state |
 | A change notified by a [`useSyncExternalStore`](./api/useSyncExternalStore.md) store | The subscribing Model, when the value of `getSnapshot` differs by `Object.is` from the last committed value, or when `getSnapshot` throws |
 | The value right after `useSyncExternalStore` subscribes | The subscribing Model, when the value changed while it was subscribing |
@@ -255,7 +259,7 @@ The setter and `dispatch` of a terminated Model do nothing, so they do not cause
 | --- | --- |
 | A [`useMutable`](./api/useMutable.md) `set` | The value changes right away. |
 | Calling a Signal or Slot | The function runs right there. If it changes state, the Model is evaluated again because of that change. |
-| A [`useSnapshot`](./api/useSnapshot.md) `publish` | If the value differs from the previous one by `Object.is`, it changes right away and subscribers are called right away. The publishing Model is not evaluated again. |
+| A [`useSnapshot`](./api/useSnapshot.md) `publish` | If the value differs from the previous one by `Object.is`, it changes right away and subscribers are called right away. During a `transaction.commit`, subscribers are called when that `commit` finishes. The publishing Model is not evaluated again. |
 
 ### When the evaluation happens at a different time
 
@@ -266,7 +270,7 @@ Whatever the cause in the table above, a Model is normally evaluated again in th
 | The Model body changes its own state | The body runs once more as soon as it finishes. It does not wait for a microtask. |
 | `transaction.commit` | Evaluated and committed before `commit` returns. |
 | A change made while Models are being evaluated again | Evaluated right away, as a continuation of the evaluations in progress. An Effect changing state is one such case. |
-| A change made inside a Signal, a Slot, or a function made with [`useCallback`](./api/useCallback.md) | Evaluated in the microtask after the outermost function returns. Microtasks queued earlier inside that function (such as `Promise.then`) run before the Model's evaluation. |
+| A change made inside a Signal, a Slot, or a function made with [`useCallback`](./api/useCallback.md) | Evaluated in the microtask after the outermost function returns. If no evaluation was already scheduled when that function was called, microtasks queued earlier inside it (such as `Promise.then`) run before the Model's evaluation. If any Model was changed earlier in the same synchronous run, an evaluation is already scheduled and runs first. |
 | A Model evaluated earlier is terminated by an error | The remaining waiting Models are evaluated in the microtask after that. |
 
 ## For readers who know React

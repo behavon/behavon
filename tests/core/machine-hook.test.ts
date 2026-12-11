@@ -66,7 +66,6 @@ describe("useMachine", () => {
     machine.step();
     machine.addRule(rl("extra", "x", "y"));
     await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(machine.get().term).toBe("b");
     expect(outputOf<Observed>(root).meta.term).toBe("a");
     machine.publish();
@@ -109,7 +108,7 @@ describe("useMachine", () => {
     expect(initialCalls).toEqual(["a"]);
     expect(machine.get().term).toBe("a");
     machine.step();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await Promise.resolve();
     // notify stays manual: it was read when the instance was created.
     expect(outputOf<Observed>(child).meta.term).toBe("a");
     parent.dispose();
@@ -178,12 +177,17 @@ describe("useMachine", () => {
       // eslint-disable-next-line behavon-hooks/evaluation-purity -- invalid reproduction verifies the development diagnostic
       machine.step();
       // eslint-disable-next-line behavon-hooks/evaluation-purity -- invalid reproduction verifies the development diagnostic
+      machine.step();
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- invalid reproduction verifies the development diagnostic
+      machine.get();
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- invalid reproduction verifies the development diagnostic
       return machine.get().term;
     }
     const root = Behavon.createModel(Impure, undefined);
     const messages = warning.mock.calls.map((call) => String(call[0]));
-    expect(messages.some((message) => /called useMachine command 'step' while evaluating/.test(message))).toBe(true);
-    expect(messages.some((message) => /called useMachine read 'get' while evaluating/.test(message))).toBe(true);
+    expect(messages.filter((message) => /called useMachine command 'step' while evaluating/.test(message))).toHaveLength(1);
+    expect(messages.filter((message) => /called useMachine read 'get' while evaluating/.test(message))).toHaveLength(1);
+    expect(warning).toHaveBeenCalledTimes(2);
     warning.mockRestore();
     root.dispose();
   });
@@ -267,6 +271,42 @@ describe("useMachine", () => {
     expect(outputOf<Output>(root).count).toBe(0);
     expect(outputOf<Output>(root).machine.get().term).toBe("b");
     root.dispose();
+  });
+
+  it("delivers the publication to the owner Model when a trace listener throws, and reports the failure", async () => {
+    const listenerFailure = new Error("trace listener failed");
+    function Traced(input: string): Observed {
+      const [meta, machine] = Behavon.useMachine(Chain, input, { trace: true });
+      return { meta, machine };
+    }
+    const root = Behavon.createModel(Traced, "a");
+    const { machine } = outputOf<Observed>(root);
+    const seenByLater: string[] = [];
+    machine.trace.subscribe((entry) => {
+      if (entry.kind === "publish") throw listenerFailure;
+    });
+    machine.trace.subscribe((entry) => seenByLater.push(entry.kind));
+    const originalEmit = process.emit;
+    const failures: unknown[] = [];
+    process.emit = ((event: string | symbol, ...args: unknown[]) => {
+      if (event !== "uncaughtException") return Reflect.apply(originalEmit, process, [event, ...args]) as boolean;
+      failures.push(args[0]);
+      return true;
+    }) as typeof process.emit;
+    try {
+      expect(machine.rewrite(10)).toEqual({ status: "stuck", term: "d", steps: 3 });
+      await waitFor(() => outputOf<Observed>(root).meta.term === "d");
+      expect(failures).toEqual([listenerFailure]);
+      expect(seenByLater).toContain("publish");
+
+      machine.replaceTerm("a");
+      expect(machine.step()).toMatchObject({ status: "applied", term: "b" });
+      await waitFor(() => outputOf<Observed>(root).meta.term === "b");
+      expect(failures).toHaveLength(3);
+    } finally {
+      process.emit = originalEmit;
+      root.dispose();
+    }
   });
 
   it("matches a bag variable in the order example without losing resources", () => {

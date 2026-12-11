@@ -68,6 +68,7 @@ describe("runtime-known Hook authoring boundaries", () => {
     ["useArrayState", () => Behavon.useArrayState(null as never)],
     ["useReducer", () => Behavon.useReducer((state: number) => state, 0)],
     ["useLabelState", () => Behavon.useLabelState(nestedStateProbe.value, 0)],
+    ["useSelection", () => Behavon.useSelection()],
     ["useMutable", () => Behavon.useMutable(0)],
     ["useMemo", () => Behavon.useMemo(() => 0, [])],
     ["useCallback", () => Behavon.useCallback(() => undefined, [])],
@@ -378,6 +379,9 @@ describe("runtime-known Hook authoring boundaries", () => {
       Behavon.useMemo(() => Behavon.createModel(SetupRoot, undefined), []);
       return undefined;
     }
+    expect(() => Behavon.createModel(SetupRoot, undefined)).toThrow(
+      /Behavon\.useState must be called while evaluating a Model/,
+    );
     expect(() => Behavon.createModel(OuterSetup, undefined)).toThrow(
       /Behavon\.createModel cannot create an ownerless Model while evaluating/,
     );
@@ -416,6 +420,9 @@ describe("runtime-known Hook authoring boundaries", () => {
       Behavon.useMemo(() => Behavon.createModel(SubscribeRoot, undefined), []);
       return undefined;
     }
+    expect(() => Behavon.createModel(SubscribeRoot, undefined)).toThrow(
+      /Behavon\.useState must be called while evaluating a Model/,
+    );
     expect(() => Behavon.createModel(OuterSubscribe, undefined)).toThrow(
       /Behavon\.createModel cannot create an ownerless Model while evaluating/,
     );
@@ -439,6 +446,20 @@ describe("runtime-known Hook authoring boundaries", () => {
       Behavon.useMemo(() => Behavon.createModel(PostReadRoot, undefined), []);
       return undefined;
     }
+    function EvalReadRoot(): undefined {
+      Behavon.useSyncExternalStore(
+        () => () => undefined,
+        () => {
+          // eslint-disable-next-line react-hooks/rules-of-hooks, behavon-hooks/canonical-api -- nested evaluation read probe intentionally discards the state handle
+          Behavon.useState(0);
+          return 0;
+        },
+      );
+      return undefined;
+    }
+    expect(() => Behavon.createModel(EvalReadRoot, undefined)).toThrow(
+      /Behavon\.useState cannot be called inside useSyncExternalStore evaluation getSnapshot/,
+    );
     expect(() => Behavon.createModel(OuterPostRead, undefined)).toThrow(
       /Behavon\.createModel cannot create an ownerless Model while evaluating/,
     );
@@ -513,11 +534,8 @@ describe("runtime-known Hook authoring boundaries", () => {
     function Restored(): undefined {
       // eslint-disable-next-line react-hooks/rules-of-hooks -- runtime probe verifies a managed callback restores the outer Hook context
       const invalid = Behavon.useCallback(() => Behavon.useState(0), []);
-      try {
-        invalid();
-      } catch {
-        // The following direct custom Hook must not inherit the callback frame.
-      }
+      expect(() => invalid()).toThrow(/Behavon\.useState cannot be called inside managed callback body/);
+      // The following direct custom Hook must not inherit the callback frame.
       expect(useCustomState()).toBe(7);
       return undefined;
     }
@@ -531,7 +549,6 @@ describe("runtime-known Hook authoring boundaries", () => {
       return value;
     }
     function Nested(): undefined {
-      expect(useCustomState()).toBe(3);
       return undefined;
     }
     function Outer(): undefined {

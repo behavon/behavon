@@ -19,8 +19,19 @@ function useState<State>(initial: State | (() => State)): readonly [State, State
 ## Behavior
 
 - Calling the setter evaluates the Model again in the next microtask. Several calls apply in call order. If the result is the same as the previous value by `Object.is`, that evaluation is not committed: the result stays the same and no Effect runs.
-- Calling its own setter in the Model body evaluates again right there. Repeating it more than 25 times is an error.
-- Calling the setter of a terminated Model does nothing.
+- Calling its own setter in the Model body evaluates again right there. A Model evaluates at most 25 times including the first run, and calling the setter on the 25th run is an error.
+- Calling the setter of a terminated Model does nothing (except that calling it while another Model is evaluating throws an error).
+
+## Multiple updates in one batch
+
+If the handler reads `count` as 0, each call to `setCount(count + 5)` passes 5. In `setCount(n => n + 1)`, `n` includes earlier queued updates.
+
+| First call | Next call | Committed value |
+|---|---|---|
+| `setCount(count + 5)` | `setCount(n => n + 1)` | 6 |
+| `setCount(n => n + 1)` | `setCount(count + 5)` | 5 |
+| `setCount(count + 5)` | `setCount(count + 5)` | 5 |
+| `setCount(n => n + 1)` | `setCount(n => n + 1)` | 2 |
 
 ## Example
 

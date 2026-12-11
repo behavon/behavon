@@ -1,5 +1,7 @@
 # `useMutable(initial)`
 
+For keyed matching and target reuse within each parent, see [useSelection](./useSelection.md).
+
 Returns a handle that holds a value without causing evaluation. Use it to remember values that do not need to be shown.
 
 ```ts

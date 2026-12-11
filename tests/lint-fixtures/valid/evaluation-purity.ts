@@ -21,6 +21,7 @@ export function DeferredTransactionModel(): number {
     Behavon.transaction.start(id, [deferredTransactionStates.value]);
     transaction.run(id, () => setValue((previous) => previous + 1));
     transaction.commit(id);
+    transaction.atomic([deferredTransactionStates.value], () => true);
   }, [setValue]);
   Behavon.useSignal(deferredTransactionModelPort, "transaction", execute);
   return value;
@@ -271,3 +272,12 @@ type DeferredCallOperationModelPortType = { "deferred.call": PortOnlySignal<any>
 const deferredCallOperationModelPort = Behavon.createPort<DeferredCallOperationModelPortType>({ "deferred.call": Behavon.SignalType() });
 type AlternateOperationControlModelPortType = { "alternate.control": PortOnlySignal<any> };
 const alternateOperationControlModelPort = Behavon.createPort<AlternateOperationControlModelPortType>({ "alternate.control": Behavon.SignalType() });
+
+export const exportedHookNamedMethods = { useThing(): number { return 1; } };
+const localHookNamedMethods = { useThing(): number { return 1; } };
+void localHookNamedMethods;
+export const exportedHookNamedFunctionProperty = { useThing: function (): number { return 1; } };
+const useLocalAnonymousFunction = function (): number { return 1; };
+void useLocalAnonymousFunction;
+const useRenamedAnonymousFunction = function (): number { return 1; };
+export const renamedAnonymousFunction = useRenamedAnonymousFunction;

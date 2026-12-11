@@ -4,6 +4,7 @@ export const behavonPublicHookNames = Object.freeze([
   "useArrayState",
   "useReducer",
   "useMutable",
+  "useSelection",
   "useMemo",
   "useCallback",
   "useEffect",
@@ -17,14 +18,17 @@ export const behavonPublicHookNames = Object.freeze([
   "useModel",
   "usePort",
   "useConnect",
+  "useListen",
+  "useRules",
   "useSnapshot",
 ]);
 
 const publicHooks = new Set(behavonPublicHookNames);
-const valueHooks = new Set(["useState", "useLabelState", "useArrayState", "useReducer", "useMutable", "useMemo", "useCallback", "useModel", "usePort", "useFuture", "useResource", "useMachine"]);
+const valueHooks = new Set(["useState", "useLabelState", "useArrayState", "useReducer", "useMutable", "useSelection", "useMemo", "useCallback", "useModel", "usePort", "useFuture", "useResource", "useMachine", "useRules"]);
 // Definitions that must be created by a direct module-scope call, with the messages each one reports.
 const staticDefinitionApis = new Map([
   ["createResource", { dynamic: "dynamicResourceDefinition", indirect: "indirectResourceDefinition" }],
+  ["createRules", { dynamic: "dynamicRulesDefinition", indirect: "indirectRulesDefinition" }],
   ["createMachine", { dynamic: "dynamicMachineDefinition", indirect: "indirectMachineDefinition" }],
 ]);
 const customHookName = /^use[A-Z0-9]/;
@@ -54,7 +58,7 @@ const collectionMutatingMethods = new Set([
 ]);
 
 function memberName(node) {
-  if (node.type !== "MemberExpression") return undefined;
+  if (node.type !== "MemberExpression" && node.type !== "OptionalMemberExpression") return undefined;
   if (!node.computed && node.property.type === "Identifier") return node.property.name;
   if (node.computed && (node.property.type === "Literal" || node.property.type === "StringLiteral")) {
     return typeof node.property.value === "string" ? node.property.value : undefined;
@@ -208,6 +212,44 @@ function containingFunction(node) {
   return undefined;
 }
 
+// A definition site is dynamic when it sits inside a function or in a module-level
+// part that may run zero or many times: a loop body, a branch, or an instance field.
+function isDynamicDefinitionSite(node) {
+  if (containingFunction(node) !== undefined) return true;
+  let child = node;
+  for (let parent = node.parent; parent !== null && parent !== undefined; child = parent, parent = parent.parent) {
+    switch (parent.type) {
+      case "ForStatement":
+        if (child !== parent.init) return true;
+        break;
+      case "ForInStatement":
+      case "ForOfStatement":
+        if (child !== parent.right) return true;
+        break;
+      case "WhileStatement":
+      case "DoWhileStatement":
+        return true;
+      case "IfStatement":
+      case "ConditionalExpression":
+        if (child !== parent.test) return true;
+        break;
+      case "SwitchCase":
+        if (child !== parent.test) return true;
+        break;
+      case "LogicalExpression":
+        if (child === parent.right) return true;
+        break;
+      case "PropertyDefinition":
+      case "ClassProperty":
+        if (child === parent.value && !parent.static) return true;
+        break;
+      default:
+        break;
+    }
+  }
+  return false;
+}
+
 function isFunction(node) {
   return node !== null && node !== undefined && functionTypes.has(node.type);
 }
@@ -251,6 +293,16 @@ function variableFunction(sourceCode, identifier) {
     }
   }
   return undefined;
+}
+
+// The function a variable holds for its whole life. A variable assigned again after its declaration may hold a
+// different function by the time it is used, so its declared function says nothing about what runs.
+function unreassignedVariableFunction(sourceCode, identifier) {
+  const variable = resolvedVariable(sourceCode, identifier);
+  if (variable === undefined) return undefined;
+  if (variable.defs.length !== 1) return undefined;
+  if (variable.references.some((reference) => reference.isWrite() && reference.init !== true)) return undefined;
+  return variableFunction(sourceCode, identifier);
 }
 
 function directBehavonCallName(sourceCode, call) {
@@ -347,6 +399,22 @@ function outerExpression(node) {
   return current;
 }
 
+function authoredOwnerName(node) {
+  const direct = functionOwnerName(node);
+  if (direct !== undefined) return direct;
+  const current = outerExpression(node);
+  const parent = current.parent;
+  if (parent?.type === "VariableDeclarator" && parent.init === current && parent.id.type === "Identifier") {
+    return parent.id.name;
+  }
+  return undefined;
+}
+
+function isAnonymousDefaultExport(node) {
+  const current = outerExpression(node);
+  return current.parent?.type === "ExportDefaultDeclaration" && current.parent.declaration === current;
+}
+
 function innerExpression(node) {
   let current = node;
   while (transparentExpression(current)) current = current.expression;
@@ -412,11 +480,14 @@ function patternIdentifiers(pattern, identifiers) {
 }
 
 function resolvedVariable(sourceCode, identifier) {
-  let scope = sourceCode.getScope(identifier);
-  while (scope !== null) {
+  const initialScope = sourceCode.getScope(identifier);
+  for (let scope = initialScope; scope !== null; scope = scope.upper) {
+    const reference = scope.references.find((candidate) => candidate.identifier === identifier);
+    if (reference !== undefined) return reference.resolved ?? undefined;
+  }
+  for (let scope = initialScope; scope !== null; scope = scope.upper) {
     const variable = scope.set.get(identifier.name);
     if (variable !== undefined) return variable;
-    scope = scope.upper;
   }
   return undefined;
 }
@@ -439,15 +510,18 @@ function isDiscardedAssignmentValue(sourceCode, call) {
 
 function isHookCall(sourceCode, call) {
   if (publicHookCallName(sourceCode, call) !== undefined) return true;
-  const callee = call.callee;
+  const callee = innerExpression(call.callee);
   if (callee.type === "Identifier") return customHookName.test(callee.name);
-  if (callee.type !== "MemberExpression") return false;
+  if (callee.type !== "MemberExpression" || callee.computed) return false;
+  const object = innerExpression(callee.object);
+  if (object.type !== "Identifier" || !modelName.test(object.name)) return false;
   const name = memberName(callee);
   return name !== undefined && customHookName.test(name);
 }
 
 function isInsideTry(node) {
   for (let parent = node.parent; parent !== null && parent !== undefined; parent = parent.parent) {
+    if (isFunction(parent)) return false;
     if (parent.type === "TryStatement") return true;
   }
   return false;
@@ -647,9 +721,10 @@ const canonicalApiRule = {
         const canonicalName = canonicalPublicHookCallName(sourceCode, node);
         if (canonicalName === undefined) return;
         const owner = containingFunction(node);
-        const ownerName = owner === undefined ? undefined : functionOwnerName(owner);
-        const authoredOwner = ownerName !== undefined &&
-          (modelName.test(ownerName) || customHookName.test(ownerName));
+        const ownerName = owner === undefined ? undefined : authoredOwnerName(owner);
+        const authoredOwner = ownerName !== undefined
+          ? modelName.test(ownerName) || customHookName.test(ownerName)
+          : owner !== undefined && isAnonymousDefaultExport(owner);
         const directReturn = owner !== undefined && authoredOwner && isDirectFunctionReturn(node, owner);
         if (
           directReturn
@@ -695,6 +770,8 @@ const staticModelDefinitionRule = {
       reservedPortMemberName: "Behavon.createPort declarations cannot use an empty top-level member name or the reserved '__proto__' name.",
       indirectPortDefinition: "Use a canonical Behavon.createPort<Port>(...) or named createPort<Port>(...) direct call; do not extract, wrap, re-export, or dynamically load createPort.",
       indirectResourceDefinition: "Use a canonical Behavon.createResource(...) or named createResource(...) direct call; do not extract, wrap, re-export, or dynamically load createResource.",
+      dynamicRulesDefinition: "Declare Behavon.createRules at module scope.",
+      indirectRulesDefinition: "Call Behavon.createRules directly.",
       dynamicMachineDefinition: "Declare Behavon.createMachine(...) at module scope so its definition identity stays static.",
       indirectMachineDefinition: "Use a canonical Behavon.createMachine(...) or named createMachine(...) direct call; do not extract, wrap, re-export, or dynamically load createMachine.",
       nonPreservingModelType: "Use an explicit Model<Input, Output, Port> annotation on the provider variable or contextual container member; satisfies checks assignability but does not carry the Model Port into createModel inference.",
@@ -1748,6 +1825,13 @@ const staticModelDefinitionRule = {
           context.report({ node, messageId: "indirectPortDefinition" });
         }
       },
+      TSImportEqualsDeclaration(node) {
+        // `import X = require("behavon")` is the TypeScript form of `const X = require("behavon")`.
+        if (node.importKind === "type") return;
+        const reference = node.moduleReference;
+        if (reference.type !== "TSExternalModuleReference" || !behavonModuleSource(reference.expression)) return;
+        context.report({ node, messageId: "indirectPortDefinition" });
+      },
       Identifier(node) {
         if (!namedCreatePortReference(node)) return;
         const variable = resolvedVariable(sourceCode, node);
@@ -1795,7 +1879,7 @@ const staticModelDefinitionRule = {
         }
         const portInvocation = createPortInvocation(node);
         if (portInvocation !== undefined) {
-          if (containingFunction(node) !== undefined) {
+          if (isDynamicDefinitionSite(node)) {
             context.report({ node, messageId: "dynamicPortDefinition" });
           }
           const declaration = node.arguments[0];
@@ -1817,7 +1901,7 @@ const staticModelDefinitionRule = {
         }
         const resourceInvocation = createResourceFactory(node.callee);
         if (resourceInvocation !== undefined) {
-          if (containingFunction(node) !== undefined) {
+          if (isDynamicDefinitionSite(node)) {
             context.report({ node, messageId: staticDefinitionApis.get(resourceInvocation.api).dynamic });
           }
           return;
@@ -1834,7 +1918,7 @@ const staticModelDefinitionRule = {
         }
 
         const resolved = resolveModelDefinition(model);
-        if (resolved.kind === "function" && containingFunction(resolved.definition) !== undefined) {
+        if (resolved.kind === "function" && isDynamicDefinitionSite(resolved.definition)) {
           context.report({ node: model, messageId: "dynamicModelDefinition", data: { api } });
           return;
         }
@@ -1849,6 +1933,96 @@ const staticModelDefinitionRule = {
   },
 };
 
+function directTransactionOperation(sourceCode, expression) {
+  const current = innerExpression(expression);
+  if (current.type !== "MemberExpression" || current.computed || current.optional) return undefined;
+  const method = memberName(current);
+  if (!["start", "run", "atomic", "commit", "rollback"].includes(method)) return undefined;
+  const owner = innerExpression(current.object);
+  if (owner.type === "Identifier") {
+    const binding = importedBinding(sourceCode, owner);
+    return binding?.kind === "named" && binding.imported === "transaction" ? method : undefined;
+  }
+  if (
+    owner.type !== "MemberExpression" || owner.computed || owner.optional ||
+    memberName(owner) !== "transaction"
+  ) return undefined;
+  const facade = innerExpression(owner.object);
+  if (facade.type !== "Identifier") return undefined;
+  return isBehavonFacadeBinding(importedBinding(sourceCode, facade)) ? method : undefined;
+}
+
+const atomicBodyReturnRule = {
+  meta: {
+    type: "problem",
+    schema: [],
+    messages: {
+      missing: "transaction.atomic rolls back unless its body returns true. This body has a path without a return value.",
+      bare: "transaction.atomic rolls back on return without a value.",
+      voidValue: "transaction.atomic rolls back when the body returns undefined.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const paths = [];
+
+    function checkValue(expression, node) {
+      const value = innerExpression(expression);
+      if (
+        (value.type === "Identifier" && value.name === "undefined" && !resolvedVariable(sourceCode, value)?.defs.length) ||
+        (value.type === "UnaryExpression" && value.operator === "void")
+      ) {
+        context.report({ node, messageId: "voidValue" });
+      }
+    }
+
+    function checkExit(node) {
+      const segments = paths.at(-1);
+      if (!segments) return;
+      if (node.body.type !== "BlockStatement") {
+        checkValue(node.body, node.body);
+      } else if (segments.size > 0) {
+        context.report({ node, messageId: "missing" });
+      }
+    }
+
+    return {
+      onCodePathStart(_, node) {
+        const argument = isFunction(node) && !node.async ? outerExpression(node) : undefined;
+        const call = argument?.parent;
+        const atomicBody =
+          call?.type === "CallExpression" && call.arguments[1] === argument &&
+          directTransactionOperation(sourceCode, call.callee) === "atomic";
+        paths.push(atomicBody ? new Set() : undefined);
+      },
+      onCodePathEnd() {
+        paths.pop();
+      },
+      onCodePathSegmentStart(segment) {
+        paths.at(-1)?.add(segment);
+      },
+      onCodePathSegmentEnd(segment) {
+        paths.at(-1)?.delete(segment);
+      },
+      ReturnStatement(node) {
+        if (!paths.at(-1)?.size) return;
+        if (node.argument) {
+          checkValue(node.argument, node);
+        } else {
+          context.report({ node, messageId: "bare" });
+        }
+      },
+      "ArrowFunctionExpression:exit": checkExit,
+      "FunctionExpression:exit": checkExit,
+    };
+  },
+};
+
+// Selection methods that src/internal/selection.ts runs without scope.run, so they work during evaluation.
+// Those in selectionViewMethods return another Selection.
+const selectionViewMethods = new Set(["enter", "exit", "merge", "selection"]);
+const selectionReadMethods = new Set([...selectionViewMethods, "node", "nodes", "size", "empty"]);
+
 const evaluationPurityRule = {
   meta: {
     type: "problem",
@@ -1857,8 +2031,8 @@ const evaluationPurityRule = {
       nonLocalMutation: "Do not mutate a non-local value during Model or custom Hook evaluation.",
       immutableValue: "Do not mutate Model input, props, state, or a value returned by a Hook.",
       impureCall: "Do not call {{name}} during Model or custom Hook evaluation.",
-      evaluationOperation: "Invoke Resource/Future/Machine operations, snapshot publication, and Signal/Slot dispatch from an Effect or managed callback after evaluation; invoke transaction lifecycle operations from a managed callback.",
-      asyncTransactionRun: "Behavon.transaction.run requires a synchronous body; do not pass an async function.",
+      evaluationOperation: "Invoke Selection/Rules/Resource/Future/Machine operations, snapshot publication, and Signal/Slot dispatch from an Effect or managed callback after evaluation; invoke transaction lifecycle operations from a managed callback.",
+      asyncTransactionRun: "Behavon.transaction.{{operation}} requires a synchronous body; do not pass an async function.",
     },
   },
   create(context) {
@@ -1957,7 +2131,7 @@ const evaluationPurityRule = {
         if (current.parent?.type === "ExportNamedDeclaration" || current.parent?.type === "ExportDefaultDeclaration") {
           return true;
         }
-        const identifier = fn.type === "FunctionDeclaration" || fn.type === "FunctionExpression"
+        const identifier = (fn.type === "FunctionDeclaration" || fn.type === "FunctionExpression") && fn.id != null
           ? fn.id
           : fn.parent?.type === "VariableDeclarator" && fn.parent.id.type === "Identifier"
             ? fn.parent.id
@@ -2047,19 +2221,70 @@ const evaluationPurityRule = {
         return true;
       }
 
-      function callbackResultShape(argument) {
+      function callbackReturnedExpressions(argument) {
         const fn = referencedFunction(argument);
-        if (fn === undefined) return undefined;
+        if (fn === undefined) return [];
         if (fn.type === "ArrowFunctionExpression" && fn.body.type !== "BlockStatement") {
-          return freshShape(fn.body);
+          return [fn.body];
         }
-        let shape;
+        const results = [];
         walk(sourceCode, fn.body, (node) => {
-          if (node.type !== "ReturnStatement" || node.argument === null) return;
-          const returned = freshShape(node.argument);
-          shape = shape === undefined || shape === returned ? returned : "unknown";
+          if (node.type === "ReturnStatement" && node.argument !== null) {
+            results.push(node.argument);
+          }
         }, false);
+        return results;
+      }
+
+      function callbackResultShape(argument) {
+        const returnedExpressions = callbackReturnedExpressions(argument);
+        if (returnedExpressions.length === 0) return undefined;
+        let shape;
+        for (const expr of returnedExpressions) {
+          const returned = freshShape(expr);
+          shape = shape === undefined || shape === returned ? returned : "unknown";
+        }
         return shape;
+      }
+
+      function hookNestedShapeAtPath(call, fullPath) {
+        const hook = directBehavonCallName(sourceCode, call);
+        if (hook === undefined) return undefined;
+        let candidates = [];
+        let nestedPath = fullPath;
+        if (hook === "useState" || hook === "useLabelState" || hook === "useArrayState") {
+          if (fullPath[0] !== "0") return undefined;
+          nestedPath = fullPath.slice(1);
+          const initial = call.arguments[hook === "useLabelState" ? 1 : 0];
+          if (initial !== undefined && initial.type !== "SpreadElement") {
+            const fnReturns = callbackReturnedExpressions(initial);
+            candidates = fnReturns.length > 0 ? fnReturns : [initial];
+          }
+        } else if (hook === "useReducer") {
+          if (fullPath[0] !== "0") return undefined;
+          nestedPath = fullPath.slice(1);
+          const initializer = call.arguments[2];
+          if (initializer !== undefined && initializer.type !== "SpreadElement") {
+            candidates = callbackReturnedExpressions(initializer);
+          } else {
+            const initial = call.arguments[1];
+            if (initial !== undefined && initial.type !== "SpreadElement") candidates = [initial];
+          }
+        } else if (hook === "useMemo") {
+          const factory = call.arguments[0];
+          if (factory !== undefined && factory.type !== "SpreadElement") {
+            candidates = callbackReturnedExpressions(factory);
+          }
+        }
+        if (nestedPath.length === 0 || candidates.length === 0) return undefined;
+        let combined;
+        for (const candidate of candidates) {
+          const shape = shapeAtExpressionPath(candidate, nestedPath);
+          if (shape === undefined) return undefined;
+          combined = combined === undefined || combined === shape ? shape : undefined;
+          if (combined === undefined) return undefined;
+        }
+        return combined;
       }
 
       function hookCallShape(call) {
@@ -2140,7 +2365,7 @@ const evaluationPurityRule = {
             if (shape !== undefined) hookShapeByVariable.set(variable, shape);
           }
           if (hook === "usePort") for (const variable of variables) dependencyVariables.add(variable);
-          if (hook === "useSignal" || hook === "useSlot") {
+          if (hook === "useSignal" || hook === "useSlot" || hook === "useConnect") {
             for (const variable of variables) operationVariables.add(variable);
           }
           if (hook === "useCallback") {
@@ -2309,6 +2534,14 @@ const evaluationPurityRule = {
 
       function expressionAtPath(expression, segments) {
         let current = innerExpression(expression);
+        if (
+          current.type === "CallExpression" &&
+          memberPath(current.callee)?.join(".") === "Object.freeze" &&
+          current.arguments[0] !== undefined &&
+          current.arguments[0].type !== "SpreadElement"
+        ) {
+          current = innerExpression(current.arguments[0]);
+        }
         for (const segment of segments) {
           if (current.type === "ObjectExpression") {
             const property = current.properties.find((candidate) => {
@@ -2319,15 +2552,21 @@ const evaluationPurityRule = {
             });
             if (property === undefined || property.type !== "Property") return undefined;
             current = innerExpression(property.value);
-            continue;
-          }
-          if (current.type === "ArrayExpression" && /^\d+$/.test(segment)) {
+          } else if (current.type === "ArrayExpression" && /^\d+$/.test(segment)) {
             const element = current.elements[Number(segment)];
             if (element === null || element === undefined || element.type === "SpreadElement") return undefined;
             current = innerExpression(element);
-            continue;
+          } else {
+            return undefined;
           }
-          return undefined;
+          if (
+            current.type === "CallExpression" &&
+            memberPath(current.callee)?.join(".") === "Object.freeze" &&
+            current.arguments[0] !== undefined &&
+            current.arguments[0].type !== "SpreadElement"
+          ) {
+            current = innerExpression(current.arguments[0]);
+          }
         }
         return current;
       }
@@ -2426,13 +2665,26 @@ const evaluationPurityRule = {
           const remaining = reference.segments.slice(memberWrite.segments.length);
           if (isHookResult(memberWrite.value)) {
             const call = innerExpression(memberWrite.value);
-            return { kind: "immutable", shape: remaining.length === 0 ? (hookCallShape(call) ?? "unknown") : "unknown" };
+            const nestedHookShape = remaining.length === 0
+              ? hookCallShape(call)
+              : hookNestedShapeAtPath(call, remaining);
+            return { kind: "immutable", shape: nestedHookShape ?? "unknown" };
           }
           const info = valueInfo(memberWrite.value, at, owner, resolving, remaining);
           const shape = shapeAtExpressionPath(memberWrite.value, remaining);
           return shape === undefined ? info : { ...info, shape };
         }
         if (reference.segments.length > 0 && rootWrite !== undefined) {
+          if (isHookResult(rootWrite.value)) {
+            const call = innerExpression(rootWrite.value);
+            const fullHookPath = [...(rootWrite.path ?? []), ...reference.segments];
+            const typedShape = typeAtPath(reference.variable, reference.segments);
+            const inferredHookShape = hookNestedShapeAtPath(call, fullHookPath);
+            return {
+              ...base,
+              shape: typedShape ?? inferredHookShape ?? "unknown",
+            };
+          }
           const info = valueInfo(
             rootWrite.value,
             at,
@@ -2449,6 +2701,9 @@ const evaluationPurityRule = {
           }
         }
         const typedShape = typeAtPath(reference.variable, reference.segments);
+        if (reference.segments.length > 0) {
+          return { ...base, shape: typedShape ?? "unknown" };
+        }
         return typedShape === undefined ? base : { ...base, shape: typedShape };
       }
 
@@ -2484,32 +2739,84 @@ const evaluationPurityRule = {
 
       function hookOperation(call, path) {
         const hook = directBehavonCallName(sourceCode, call);
-        if ((hook === "useSignal" || hook === "useSlot") && path.length === 0) return true;
+        if ((hook === "useSignal" || hook === "useSlot" || hook === "useConnect") && path.length === 0) return true;
         if (hook === "useSnapshot" && path.length === 1 && path[0] === "1") return true;
         if (hook === "useFuture" && path.length >= 1 && (path[0] === "start" || path[0] === "abort")) return true;
         if (hook === "useResource" && path.length >= 2 && path[0] === "1") return true;
         // Every controller member, get included, reads or changes the live machine state.
+        if (hook === "useSelection" && path[0] === "select") return true;
+        if (hook === "useRules" && (path[0] === "ask" || path[0] === "decide")) return true;
         if (hook === "useMachine" && path.length >= 2 && path[0] === "1") return true;
         return undefined;
       }
 
-      function directTransactionOperation(expression) {
-        const current = innerExpression(expression);
-        if (current.type !== "MemberExpression" || current.computed || current.optional) return undefined;
-        const method = memberName(current);
-        if (!["start", "run", "commit", "rollback"].includes(method)) return undefined;
-        const owner = innerExpression(current.object);
-        if (owner.type === "Identifier") {
-          const binding = importedBinding(sourceCode, owner);
-          return binding?.kind === "named" && binding.imported === "transaction" ? method : undefined;
+      // The write that contains node, so a trace continued from node only sees earlier writes.
+      function enclosingWrite(node) {
+        for (let parent = node.parent; parent != null && !isFunction(parent); parent = parent.parent) {
+          if (parent.type === "VariableDeclarator" || parent.type === "AssignmentExpression") return parent;
         }
-        if (
-          owner.type !== "MemberExpression" || owner.computed || owner.optional ||
-          memberName(owner) !== "transaction"
-        ) return undefined;
-        const facade = innerExpression(owner.object);
-        if (facade.type !== "Identifier") return undefined;
-        return isBehavonFacadeBinding(importedBinding(sourceCode, facade)) ? method : undefined;
+        return node;
+      }
+
+      // Whether expression followed by path is the given member of a useSelection result.
+      function selectionToolMember(expression, at, member, path = []) {
+        return traceWrittenValue(expression, at, (current, rest) =>
+          current.type === "CallExpression" &&
+          directBehavonCallName(sourceCode, current) === "useSelection" &&
+          rest.length === member.length &&
+          rest.every((segment, index) => segment === member[index])
+            ? true
+            : undefined, path) === true;
+      }
+
+      // Whether expression is the selectAll method of a Selection document.
+      function documentSelectAll(expression, at) {
+        if (selectionToolMember(expression, at, ["document", "selectAll"])) return true;
+        return traceWrittenValue(expression, at, (current, path) => {
+          if (current.type === "MemberExpression" && path.length === 0) {
+            return memberName(current) === "selectAll" && createdDocument(current.object, enclosingWrite(current))
+              ? true
+              : undefined;
+          }
+          return path.length === 1 && path[0] === "selectAll" && createdDocument(current, enclosingWrite(current))
+            ? true
+            : undefined;
+        }) === true;
+      }
+
+      function createdDocument(expression, at) {
+        return traceWrittenValue(expression, at, (current, path) =>
+          current.type === "CallExpression" &&
+          path.length === 0 &&
+          selectionToolMember(current.callee, enclosingWrite(current), ["createDocument"])
+            ? true
+            : undefined) === true;
+      }
+
+      // Whether expression is a Selection obtained without an edit. The result of an edit is not followed,
+      // so a chain such as selectAll().data(rows).join(create) is reported once.
+      function selectionValue(expression, at) {
+        return traceWrittenValue(expression, at, (current, path) => {
+          if (current.type !== "CallExpression" || path.length !== 0) return undefined;
+          const callee = innerExpression(current.callee);
+          const write = enclosingWrite(current);
+          if (current.arguments.length === 0 && documentSelectAll(callee, write)) return true;
+          return callee.type === "MemberExpression" &&
+            selectionViewMethods.has(memberName(callee)) &&
+            selectionValue(callee.object, write)
+            ? true
+            : undefined;
+        }) === true;
+      }
+
+      function selectionEdit(call, callee) {
+        if (call.arguments.length > 0 && documentSelectAll(callee, call)) return true;
+        if (callee.type !== "MemberExpression") return false;
+        const method = memberName(callee);
+        if (method === undefined || selectionReadMethods.has(method)) return false;
+        if ((method === "data" || method === "datum") && call.arguments.length === 0) return false;
+        if (method === "property" && call.arguments.length === 1) return false;
+        return selectionValue(callee.object, call);
       }
 
       function dependencyProxyExpression(expression, at) {
@@ -2547,7 +2854,7 @@ const evaluationPurityRule = {
       }
 
       function operationExpression(expression, at) {
-        if (directTransactionOperation(expression) !== undefined) return true;
+        if (directTransactionOperation(sourceCode, expression) !== undefined) return true;
         if (dependencyOperationExpression(expression, at)) return true;
         const traced = traceWrittenValue(expression, at, (current, path) => {
           if (current.type !== "CallExpression") return undefined;
@@ -2917,14 +3224,14 @@ const evaluationPurityRule = {
             ? callee.object
             : callee
         );
-        const transactionOperation = directTransactionOperation(invocationTarget);
-        if (transactionOperation === "run") {
+        const transactionOperation = directTransactionOperation(sourceCode, invocationTarget);
+        if (transactionOperation === "run" || transactionOperation === "atomic") {
           const body = node.arguments[1];
           const directBody = body === undefined || body.type === "SpreadElement"
             ? undefined
             : innerExpression(body);
           if (isFunction(directBody) && directBody.async) {
-            context.report({ node: body, messageId: "asyncTransactionRun" });
+            context.report({ node: body, messageId: "asyncTransactionRun", data: { operation: transactionOperation } });
           }
         }
         if (evaluationOwner(node) !== undefined) {
@@ -2933,7 +3240,8 @@ const evaluationPurityRule = {
           if (
             invocationMethod !== "bind" &&
             (operationExpression(invocationTarget, node) ||
-              (invocationTarget !== callee && operationExpression(callee, node)))
+              (invocationTarget !== callee && operationExpression(callee, node)) ||
+              selectionEdit(node, callee))
           ) {
             context.report({ node, messageId: "evaluationOperation" });
           }
@@ -2985,32 +3293,75 @@ const evaluationPurityRule = {
 
 const dependencyHooks = new Set(["useEffect", "useMemo", "useCallback"]);
 
-function dependencyMemberPath(node) {
+function dependencyMemberSegments(node) {
   const current = innerExpression(node);
-  if (current.type === "Identifier") return [current.name];
+  if (current.type === "Identifier") return [{ name: current.name, optional: false }];
   if (
     (current.type !== "MemberExpression" && current.type !== "OptionalMemberExpression") ||
     current.computed
   ) return undefined;
-  const object = dependencyMemberPath(current.object);
+  const object = dependencyMemberSegments(current.object);
   const property = memberName(current);
-  return object === undefined || property === undefined ? undefined : [...object, property];
+  if (object === undefined || property === undefined) return undefined;
+  const optional = Boolean(current.optional) || current.type === "OptionalMemberExpression";
+  return [...object, { name: property, optional }];
+}
+
+function formatDependencySegments(segments) {
+  if (segments.length === 0) return "";
+  let out = segments[0].name;
+  for (let i = 1; i < segments.length; i += 1) {
+    out += `${segments[i].optional ? "?." : "."}${segments[i].name}`;
+  }
+  return out;
+}
+
+function canonicalDependencyKey(segments) {
+  return segments.map((segment) => segment.name).join(".");
+}
+
+function mergeDependencySegments(left, right) {
+  return left.map((segment, index) => ({
+    name: segment.name,
+    optional: segment.optional || Boolean(right[index]?.optional),
+  }));
+}
+
+function dependencyMemberPath(node) {
+  return dependencyMemberSegments(node)?.map((segment) => segment.name);
+}
+
+function unwrapChainOrParens(node) {
+  let current = node;
+  while (
+    current.parent !== null &&
+    current.parent !== undefined &&
+    (current.parent.type === "ChainExpression" || current.parent.type === "ParenthesizedExpression")
+  ) {
+    current = current.parent;
+  }
+  return current;
 }
 
 function dependencyReferenceExpression(identifier) {
   let current = identifier;
   for (;;) {
-    const parent = current.parent;
+    const outer = unwrapChainOrParens(current);
+    const parent = outer.parent;
     if (
       (parent?.type === "MemberExpression" || parent?.type === "OptionalMemberExpression") &&
-      parent.object === current &&
+      parent.object === outer &&
       !parent.computed &&
-      memberName(parent) !== undefined &&
-      !(
-        (parent.parent?.type === "CallExpression" || parent.parent?.type === "OptionalCallExpression") &&
-        parent.parent.callee === parent
-      )
+      memberName(parent) !== undefined
     ) {
+      const outerParent = unwrapChainOrParens(parent);
+      const grand = outerParent.parent;
+      if (
+        (grand?.type === "CallExpression" || grand?.type === "OptionalCallExpression") &&
+        grand.callee === outerParent
+      ) {
+        return current;
+      }
       current = parent;
       continue;
     }
@@ -3056,7 +3407,7 @@ function directStableBehavonHookValue(sourceCode, variable) {
   if (hook === "useSignal" || hook === "useSlot") {
     return declaration.id.type === "Identifier" && variable.identifiers.includes(declaration.id);
   }
-  if (hook === "useMutable") {
+  if (hook === "useSelection" || hook === "useMutable" || hook === "useRules") {
     return declaration.id.type === "Identifier" && variable.identifiers.includes(declaration.id);
   }
   if (hook === "useExport") {
@@ -3113,11 +3464,11 @@ const exhaustiveDependenciesRule = {
       if (resolving.has(variable)) return true;
       const identifier = variable.identifiers[0];
       if (identifier === undefined) return false;
-      const fn = variableFunction(sourceCode, identifier);
+      const fn = unreassignedVariableFunction(sourceCode, identifier);
       if (fn === undefined) return false;
       resolving.add(variable);
       let stable = true;
-      walk(sourceCode, fn.body, (node) => {
+      walkFunctionCaptures(fn, (node) => {
         if (!stable || node.type !== "Identifier") return;
         const captured = resolvedVariable(sourceCode, node);
         if (captured === undefined) return;
@@ -3141,13 +3492,19 @@ const exhaustiveDependenciesRule = {
       const current = innerExpression(argument);
       if (isFunction(current)) return current;
       if (current.type !== "Identifier") return undefined;
-      return variableFunction(sourceCode, current);
+      return unreassignedVariableFunction(sourceCode, current);
+    }
+
+    // Parameter defaults run on each call too, so what they read is captured like the body.
+    function walkFunctionCaptures(fn, visit) {
+      for (const parameter of fn.params) walk(sourceCode, parameter, visit);
+      walk(sourceCode, fn.body, visit);
     }
 
     function collectCallbackDependencies(callback, owner) {
       const dependencies = new Map();
       const staleAssignments = new Map();
-      walk(sourceCode, callback.body, (node) => {
+      walkFunctionCaptures(callback, (node) => {
         if (node.type !== "Identifier") return;
         const variable = resolvedVariable(sourceCode, node);
         if (variable === undefined) return;
@@ -3160,16 +3517,23 @@ const exhaustiveDependenciesRule = {
         }
         if (!reference.isRead()) return;
         const expression = dependencyReferenceExpression(node);
-        const path = dependencyMemberPath(expression);
-        if (path === undefined) return;
-        const key = path.join(".");
-        if (!dependencies.has(key)) {
+        const segments = dependencyMemberSegments(expression);
+        if (segments === undefined) return;
+        const key = canonicalDependencyKey(segments);
+        const existing = dependencies.get(key);
+        if (existing === undefined) {
           dependencies.set(key, {
             expression,
+            segments,
+            formatted: formatDependencySegments(segments),
             stable: constantPrimitive(variable) ||
               directStableBehavonHookValue(sourceCode, variable) ||
               functionWithoutReactiveCaptures(variable, owner),
           });
+        } else {
+          const merged = mergeDependencySegments(existing.segments, segments);
+          existing.segments = merged;
+          existing.formatted = formatDependencySegments(merged);
         }
       });
       return { dependencies, staleAssignments };
@@ -3245,7 +3609,9 @@ const exhaustiveDependenciesRule = {
         return;
       }
       const declared = [];
+      const declaredKeys = [];
       const duplicate = new Set();
+      const duplicateCanonicalKeys = new Set();
       const outer = new Set();
       let hasComplexDependency = false;
       for (const element of dependencyElements) {
@@ -3254,44 +3620,60 @@ const exhaustiveDependenciesRule = {
           context.report({ node: element ?? dependencyNode, messageId: "complexDependency", data: { hook } });
           continue;
         }
-        const path = dependencyMemberPath(element);
-        if (path === undefined) {
+        const segments = dependencyMemberSegments(element);
+        if (segments === undefined) {
           hasComplexDependency = true;
           context.report({ node: element, messageId: "complexDependency", data: { hook } });
           continue;
         }
-        const key = path.join(".");
-        if (declared.includes(key)) duplicate.add(key);
-        declared.push(key);
+        const canonicalKey = canonicalDependencyKey(segments);
+        const formatted = formatDependencySegments(segments);
+        if (declaredKeys.includes(canonicalKey)) {
+          duplicate.add(formatted);
+          duplicateCanonicalKeys.add(canonicalKey);
+        }
+        declaredKeys.push(canonicalKey);
+        declared.push({ canonicalKey, formatted, segments });
         const variable = dependencyRootVariable(element);
-        if (variable === undefined || variableDefinedOutside(variable, owner)) outer.add(key);
+        if (variable === undefined || variableDefinedOutside(variable, owner)) outer.add(formatted);
       }
 
-      const missingCandidates = [...used].filter(([, value]) =>
+      const missingCandidates = [...used.entries()].filter(([, value]) =>
         !value.stable
-      ).map(([key]) => key).filter((key) =>
-        !declared.some((declaredKey) => dependencySatisfied(key, declaredKey))
+      ).filter(([key]) =>
+        !declared.some((entry) => dependencySatisfied(key, entry.canonicalKey))
       );
-      const missing = new Set(missingCandidates.filter((key) =>
-        !missingCandidates.some((candidate) => candidate !== key && dependencySatisfied(key, candidate))
-      ));
+      const missingEntries = missingCandidates.filter(([key]) =>
+        !missingCandidates.some(([candidateKey]) => candidateKey !== key && dependencySatisfied(key, candidateKey))
+      );
+      const missing = new Set(missingEntries.map(([, value]) => value.formatted));
       const unnecessary = new Set();
       if (hook !== "useEffect") {
-        for (const declaredKey of declared) {
-          if (outer.has(declaredKey)) continue;
-          if (![...used.keys()].some((usedKey) => dependencySatisfied(usedKey, declaredKey))) {
-            unnecessary.add(declaredKey);
+        for (const entry of declared) {
+          if (outer.has(entry.formatted)) continue;
+          if (![...used.keys()].some((usedKey) => dependencySatisfied(usedKey, entry.canonicalKey))) {
+            unnecessary.add(entry.formatted);
           }
         }
       }
 
       const suggested = [];
-      for (const key of declared) {
-        if (duplicate.has(key) || outer.has(key) || unnecessary.has(key) || suggested.includes(key)) continue;
-        suggested.push(key);
+      const suggestedKeys = [];
+      for (const entry of declared) {
+        if (
+          duplicateCanonicalKeys.has(entry.canonicalKey) ||
+          outer.has(entry.formatted) ||
+          unnecessary.has(entry.formatted) ||
+          suggestedKeys.includes(entry.canonicalKey)
+        ) continue;
+        suggested.push(entry.formatted);
+        suggestedKeys.push(entry.canonicalKey);
       }
-      for (const key of missing) {
-        if (!suggested.some((declaredKey) => dependencySatisfied(key, declaredKey))) suggested.push(key);
+      for (const [key, value] of missingEntries) {
+        if (!suggestedKeys.some((declaredKey) => dependencySatisfied(key, declaredKey))) {
+          suggested.push(value.formatted);
+          suggestedKeys.push(key);
+        }
       }
       const suggestion = {
         messageId: "updateDependencies",
@@ -3330,6 +3712,7 @@ const exhaustiveDependenciesRule = {
 export const behavonHooksPlugin = {
   rules: {
     "canonical-api": canonicalApiRule,
+    "atomic-body-return": atomicBodyReturnRule,
     "evaluation-purity": evaluationPurityRule,
     "exhaustive-deps": exhaustiveDependenciesRule,
     "static-model-definition": staticModelDefinitionRule,

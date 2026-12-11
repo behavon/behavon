@@ -41,14 +41,12 @@ What gets stuck is the next step: when child `B` has to be connected to the outs
 In Behavon a Model expresses a concern. If the screen has a parent view `a` and a child view `b`, the correspondence has to be the following.
 
 ```text
-Model 관계:  A ─── B        뷰 관계:  a ─── b
-대응:        A ↔ a   뷰 a는 Model A의 관심사만 안다
-             B ↔ b   뷰 b는 Model B의 관심사만 안다
+Model relation:  A ─── B        View relation:  a ─── b
+Correspondence:  A ↔ a   view a knows Model A's concern and nothing else
+                 B ↔ b   view b knows Model B's concern and nothing else
 ```
 
-(Model relation `A ─── B`, view relation `a ─── b`; `A ↔ a` means view `a` knows Model `A`'s concern and nothing else, and `B ↔ b` means view `b` knows Model `B`'s concern and nothing else.)
-
-`examples/ko/bank-transfer/bank-view.tsx` in the repository shows this correspondence. `BankView` receives one `bank` ref, and `AccountRow`, which draws one account line, receives each `account` ref. `BankView` knows nothing about an account's internals.
+`examples/en/bank-transfer/bank-view.tsx` in the repository shows this correspondence. `BankView` receives one `bank` ref, and `AccountRow`, which draws one account line, receives each `account` ref. `BankView` knows nothing about an account's internals.
 
 ### The three conditions are incompatible
 
@@ -94,8 +92,8 @@ With creation and lifetime outside, `useModel` stopped being an ownership relati
 
 This choice opened two relations that Composition could not express. The two relations are in the repository's examples.
 
-- **A target that outlives the one referring to it.** In `examples/ko/reflective-order`, `Policy` reads a running `Order` with `useModel` and ends with `policy.dispose()`, and `order` keeps working through the refund after `policy` has ended.
-- **One target used by several Models.** In `examples/ko/team-board/board.ts`, one `tasks` created outside is read by `Summary` with `useModel`, and `Members` and `Board` connect to it with `usePort`.
+- **A target that outlives the one referring to it.** In `examples/en/reflective-order`, `Policy` reads a running `Order` with `useModel` and ends with `policy.dispose()`, and `order` keeps working through the refund after `policy` has ended.
+- **One target used by several Models.** In `examples/en/team-board/board.ts`, one `tasks` created outside is read by `Summary` with `useModel`, and `Members` connects to it with `usePort`.
 
 ## 4. The child's termination terminates the parent
 
@@ -117,11 +115,9 @@ This is the final form of `useModel`.
 ```text
 A ─useModel→ B
 
-A 가 끝나면:  B 는 산다        (A 는 B 를 소유하지 않는다)
-B 가 끝나면:  A 도 끝난다      (B 없이 A 는 성립하지 않는다. 오류로 알린다)
+When A ends:  B lives   (A does not own B)
+When B ends:  A ends    (A does not stand without B; reported as an error)
 ```
-
-(When `A` ends, `B` lives: `A` does not own `B`. When `B` ends, `A` ends: `A` does not stand without `B`, and an error says so.)
 
 The direction of the lifetime dependency is the reverse of the first idea: `child → parent` instead of `parent → child`. Borrowing UML terms, it is neither Composition nor Aggregation but a strong one-way Association with a mandatory reference. One rule attaches to it. An instance has one `useModel` observer. A state in which two parents hold one child's input does not stand. When several Models need to communicate with one instance, they use `usePort` and Signals and Slots.
 
@@ -148,7 +144,7 @@ That moves the coupling removed from the Port into an implicit side channel: a m
 That place is taken by custom Hooks. A sub-concern that needs no external Port and no independent view is expressed with Hooks inside the same Model or with a custom Hook, and it shares `A`'s lifetime without a new primitive. The moment requirements grow and that sub-concern gains a view `b` or a sibling connection, an internal-only Model demands a full rewrite into the externally created structure. A structure that forces a rewrite as a small program grows is one to avoid.
 
 **Create outside, but separate the usage ref from the disposal right and hand the disposal right to `A`, so that `A.dispose()` cascades to `B.dispose()` without polluting the Port.**
-The Port survives, but the disposal order breaks. If `A.dispose()` ends `B` while view `b`, which received `B`'s ref from outside, is on screen, the snapshot subscription `b` holds throws. In a structure like `team-board`, where `Summary` observes `tasks` with `useModel` and its siblings `Members` and `Board` use the same `tasks` through `usePort`, giving `Summary` the disposal right means `summary`'s termination fails the siblings that are alive. The one party that knows the safe disposal order for the screen and the whole graph is the outer assembly layer, not `A`.
+The Port survives, but the disposal order breaks. If `A.dispose()` ends `B` while view `b`, which received `B`'s ref from outside, is on screen, the snapshot subscription `b` holds throws. In a structure like `team-board`, where `Summary` observes `tasks` with `useModel` and its sibling `Members` uses the same `tasks` through `usePort`, giving `Summary` the disposal right means `summary`'s termination fails the sibling that is alive. The one party that knows the safe disposal order for the screen and the whole graph is the outer assembly layer, not `A`.
 
 **For children that grow and shrink, put a Coordinator outside and synchronize creation and `dispose()`.**
 The domain lifetime rules of items, their creation, retention, and removal, scatter into imperative code outside the Models. For the problem of handling the identity and lifetime of item instances in one frame as data grows and shrinks, I plan a different solution, and that belongs in a separate essay.

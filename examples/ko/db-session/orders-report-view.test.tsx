@@ -41,7 +41,25 @@ describe("OrdersReportView", () => {
     await run(() => button("취소").click());
     expect(container.querySelector("[role='status']")?.textContent).toBe("조회 취소됨");
     expect(button("다시 연결")).toBeDefined();
+    expect(container.querySelector("[role='alert']")).toBeNull();
 
+    await act(async () => root.unmount());
+    container.remove();
+    report.dispose();
+  });
+
+  it("shows the error of a refused connection as an alert", async () => {
+    const database = createFakeDatabase();
+    const report = Behavon.createModel(OrdersReport, { url: "postgres://shop", driver: database.driver });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    await act(async () => root.render(<OrdersReportView report={report} />));
+    await act(async () => {
+      database.refuse("connection refused");
+      await settle();
+    });
+    expect(container.querySelector("[role='alert']")?.textContent).toBe("connection refused");
     await act(async () => root.unmount());
     container.remove();
     report.dispose();

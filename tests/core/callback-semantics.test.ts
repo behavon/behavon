@@ -3,10 +3,10 @@ import { describe, expect, it } from "vitest";
 import Behavon from "behavon";
 import type { Signal, Slot, StateSetter } from "behavon";
 import { waitFor, signalOf } from "../helpers";
+import { inspectModelInstanceForTests } from "../../src/internal/model-inspection";
 
-async function settle(): Promise<void> {
-  await Promise.resolve();
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+function settle(): Promise<void> {
+  return Promise.resolve();
 }
 
 async function captureScheduledFailure(trigger: () => void): Promise<unknown> {
@@ -213,6 +213,52 @@ describe("useCallback React identity and closure semantics", () => {
     expect(() => Behavon.createModel((Invalid as unknown as Model<any, any, InvalidPortType>), undefined)).toThrow(
       /useSignal requires a managed callback from the same Model/,
     );
+  });
+
+  it.each(["wrapped", "revoked"] as const)("rejects a %s callback without invoking Proxy traps", (kind) => {
+    const signalPort = Behavon.createPort<{ send: Signal }>({ send: Behavon.SignalType() });
+    const slotPort = Behavon.createPort<{ receive: Slot }>({ receive: Behavon.SlotType() });
+    let traps = 0;
+    const trap = (): never => { traps++; throw new Error("unexpected callback inspection"); };
+    function wrap(fn: () => void): () => void {
+      const { proxy, revoke } = Proxy.revocable(fn, { get: trap, has: trap, getOwnPropertyDescriptor: trap });
+      if (kind === "revoked") revoke();
+      return proxy;
+    }
+    function Source(): undefined {
+      const callback = Behavon.useCallback(() => undefined, []);
+      Behavon.useSignal(signalPort, "send", wrap(callback));
+      Behavon.useExport(signalPort, "send");
+      return undefined;
+    }
+    function Destination(): undefined {
+      const callback = Behavon.useCallback(() => undefined, []);
+      Behavon.useSlot(slotPort, "receive", wrap(callback));
+      return undefined;
+    }
+    expect(() => Behavon.createModel(Source, undefined)).toThrow(/useSignal requires a managed callback from the same Model/);
+    expect(() => Behavon.createModel(Destination, undefined)).toThrow(/useSlot requires a managed callback from the same Model/);
+    expect(traps).toBe(0);
+  });
+
+  it("keeps a frozen target's keys intact across separate managed callbacks", () => {
+    const supplied = Object.freeze(() => undefined);
+    const keys = Reflect.ownKeys(supplied);
+    const port = Behavon.createPort<{ send: Signal }>({ send: Behavon.SignalType() });
+    const Source: Model<undefined, undefined, { send: Signal }> = () => {
+      const callback = Behavon.useCallback(supplied, []);
+      expect(Reflect.ownKeys(callback)).toEqual(keys);
+      Behavon.useSignal(port, "send", callback);
+      Behavon.useExport(port, "send");
+      return undefined;
+    };
+    const first = Behavon.createModel(Source, undefined);
+    const second = Behavon.createModel(Source, undefined);
+    first.send();
+    first.dispose();
+    second.send();
+    second.dispose();
+    expect(Reflect.ownKeys(supplied)).toEqual(keys);
   });
 
   it("preserves the JavaScript receiver for method, call, and apply invocation", () => {
@@ -716,5 +762,54 @@ describe("useCallback React identity and closure semantics", () => {
     callbacks[0]();
     expect(trace.at(-1)).toBe(0);
     root.dispose();
+  });
+
+  it("shares CallbackVersion prototype traps as the Proxy handler without leaking handler fields onto the callable", () => {
+    let managedA: ((x: number) => number) | undefined;
+    let managedB: ((x: number) => number) | undefined;
+    function Target(): undefined {
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- test-only probe captures managed callbacks
+      managedA = Behavon.useCallback((x: number) => x + 1, []);
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- test-only probe captures managed callbacks
+      managedB = Behavon.useCallback((x: number) => x + 2, []);
+      return undefined;
+    }
+
+    const root = Behavon.createModel(Target, undefined);
+    try {
+      const hooks = inspectModelInstanceForTests(root).hooks as Array<{
+        readonly kind: string;
+        readonly version?: {
+          readonly provenance: object;
+          readonly owner: object;
+          readonly callback: Function;
+          readonly callable: Function;
+          readonly apply?: Function;
+          readonly construct?: Function;
+        };
+      }>;
+      const versionA = hooks[0]?.version!;
+      const versionB = hooks[1]?.version!;
+      // Prototype methods shared across versions (zero per-version trap closures):
+      expect(typeof versionA.apply).toBe("function");
+      expect(typeof versionA.construct).toBe("function");
+      expect(Object.hasOwn(versionA, "apply")).toBe(false);
+      expect(Object.hasOwn(versionA, "construct")).toBe(false);
+      expect(versionA.apply).toBe(versionB.apply);
+      expect(versionA.construct).toBe(versionB.construct);
+      // Only the 4 expected data fields exist on the version instance, and none leak onto the Proxy target reflection:
+      expect(Reflect.ownKeys(versionA)).toEqual(["provenance", "owner", "callback", "callable"]);
+      const fn = managedA!;
+      for (const internalField of ["provenance", "owner", "callback", "callable", "construct"]) {
+        expect(internalField in fn).toBe(false);
+        expect(Object.getOwnPropertyDescriptor(fn, internalField)).toBeUndefined();
+      }
+      expect("apply" in fn).toBe(true); // Function.prototype.apply
+      expect(Object.hasOwn(fn, "apply")).toBe(false);
+      expect(fn(10)).toBe(11);
+      expect(managedB!(10)).toBe(12);
+    } finally {
+      root.dispose();
+    }
   });
 });

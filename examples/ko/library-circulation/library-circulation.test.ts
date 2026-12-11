@@ -3,7 +3,7 @@ import Behavon from "behavon";
 import { BookModel } from "./book";
 import { createLibrary } from "./library";
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 function openLibrary() {
   const created = createLibrary({

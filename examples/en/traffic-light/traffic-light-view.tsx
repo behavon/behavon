@@ -20,7 +20,7 @@ export function TrafficLightView({ light }: { readonly light: TypedModelRef<Traf
         {color.label}
       </output>
       <p>{view.working ? "Working" : "Out of order"}</p>
-      {/* A button is disabled when no rule would match: the color rules and "fail" need a working light. */}
+      {/* While blinking, Next and Break it are disabled on screen, and Model.next skips step() so "repair" only runs via Repair. */}
       <button type="button" disabled={!view.working} onClick={() => light.next()}>Next</button>
       <button type="button" disabled={!view.working} onClick={() => light.fail()}>Break it</button>
       <button type="button" disabled={view.working} onClick={() => light.repair()}>Repair</button>

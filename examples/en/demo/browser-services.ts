@@ -1,4 +1,5 @@
 import type { Connection, DatabaseDriver, Row } from "../db-session/db-session";
+import { FakeWebSocket } from "../chat/fake-web-socket";
 import type { PriceSource } from "../quote-request/supplier";
 import type { SearchApi } from "../search/search";
 import type { UploadApi } from "../upload-queue/upload-queue";
@@ -61,4 +62,42 @@ export const databaseDriver: DatabaseDriver = {
 /** A supplier that answers after `delay` with `base` per unit, or cannot supply items containing `missing`. */
 export function priceSource(delay: number, base: number, missing: string): PriceSource {
   return (item, quantity) => after(delay, undefined, () => (item.includes(missing) ? undefined : base - Math.min(quantity, 50)));
+}
+
+/** In-memory WebSocket simulator for the browser demo: accepts after 100ms, echoes sent messages, and drops on "/drop". */
+export function createDemoChatSocketFactory(): {
+  readonly createSocket: (url: string) => WebSocket;
+  dropLatest(): void;
+} {
+  let latest: FakeWebSocket | undefined;
+  return {
+    createSocket(url: string): WebSocket {
+      const socket = new FakeWebSocket(url);
+      latest = socket;
+      const origSend = socket.send.bind(socket);
+      socket.send = (data: string) => {
+        origSend(data);
+        queueMicrotask(() => {
+          if (socket.readyState !== socket.OPEN) return;
+          socket.push(data);
+          try {
+            const parsed = JSON.parse(data) as { text?: string };
+            if (parsed.text?.trim() === "/drop") socket.drop(1006);
+          } catch {
+            // ignore
+          }
+        });
+      };
+      setTimeout(() => {
+        if (socket.readyState === socket.CONNECTING) {
+          socket.accept();
+          socket.push(JSON.stringify({ from: "Room", text: "Connected to the room (send '/drop' to simulate a server drop)" }));
+        }
+      }, 100);
+      return socket as unknown as WebSocket;
+    },
+    dropLatest() {
+      latest?.drop(1006);
+    },
+  };
 }

@@ -1,5 +1,7 @@
 # 스케줄링
 
+Signal 본문 뒤에는 [규칙 적재](./api/useRules.md)가 먼저 끝난 다음 Slot과 [Listener](./api/useListen.md)가 등록 순서로 실행됩니다. 적재만으로 Model 평가가 예약되지는 않습니다. [시간 Model](./api/time.md)의 이벤트도 같은 순서로 전달됩니다.
+
 state를 바꾸면 Model 함수는 언제 다시 실행되나요? 여러 번 바꾸면 여러 번 실행되나요? 다른 Model도 함께 실행되나요? 이 문서는 이런 질문에 답합니다.
 
 Behavon에서는 Model 함수를 다시 실행하는 것을 "다시 평가한다"고 합니다. Model과 instance가 무엇인지는 [주요 개념](./core-concepts.md)에 있습니다.
@@ -200,9 +202,11 @@ Effect가 아니라 Model 본문에서 자기 setter나 `dispatch`를 부르면 
 
 ## transaction
 
+아래 `commit`의 평가·알림 규칙은 가장 바깥 `transaction.atomic`의 body가 `true`를 반환할 때도 같습니다. 안쪽의 `true`는 평가를 시작하지 않습니다.
+
 transaction은 여러 state를 한 번에 확정하는 기능입니다. `start`, `run`, `set`, `commit`, `rollback`의 쓰임은 [`useLabelState` / `transaction`](./api/transaction.md)에 있으니, 처음이라면 그 문서를 먼저 읽습니다. 여기서는 스케줄링에서 달라지는 것만 적습니다.
 
-`commit`은 다음 microtask를 기다리지 않고 그 자리에서 평가합니다. `run`에서 `set`으로 바꾼 state를 가진 Model을 모두 평가한 뒤 함께 확정하고, Effect까지 실행한 다음 반환합니다.
+`commit`은 다음 microtask를 기다리지 않고 그 자리에서 평가합니다. `run`에서 `set`으로 바꾼 state를 가진 Model을 모두 평가한 뒤 함께 확정하고, Effect까지 실행한 다음 반환합니다. 이 동안 발행된 Snapshot의 구독자는 Effect가 모두 끝난 뒤에 한꺼번에 불리므로, 구독자는 함께 확정된 Model들의 Snapshot을 전부 바뀐 값으로만 봅니다.
 
 함께 확정되는 범위는 다음과 같습니다.
 
@@ -213,9 +217,9 @@ transaction은 여러 state를 한 번에 확정하는 기능입니다. `start`,
 
 transaction이 진행되는 동안 부른 setter는 다음과 같이 처리됩니다. "잠긴 state"는 `start`에 넘겨 그 transaction이 맡은 state입니다.
 
-- 잠긴 state의 setter를 `run` 밖에서 부르면, 그 변경은 transaction이 끝난 뒤에 적용됩니다. `commit`으로 끝나든 `rollback`으로 끝나든 적용됩니다.
-- `run` 안에서 부른 `useState` setter, `useArrayState`의 `setAt`, `useReducer` `dispatch`도 transaction이 끝난 뒤에 적용됩니다. `commit`의 평가에는 들어가지 않고, 그 뒤의 평가에서 적용됩니다.
-- `run` 안에서 잠긴 state의 setter를 부르면 오류가 납니다. `run` 안에서는 `set`으로 바꿉니다.
+- 잠긴 state의 setter는 호출 위치(`run` 안, 일반 콜백, Model 평가 중)와 상관없이 즉시 오류를 냅니다. 잠긴 state는 `run` 안에서 `set`으로 바꿉니다.
+- `run` 안에서 부른 `useState` setter, `useArrayState`의 `setAt`(`setAt.unsafe` 포함), `useReducer` `dispatch`는 transaction이 끝난 뒤에 적용됩니다. `commit`의 평가에는 들어가지 않고, 그 뒤의 평가에서 적용됩니다.
+- 잠기지 않은 `useLabelState`의 setter를 `run` 안에서 불러도 오류가 납니다.
 
 ## 다시 평가하다가 오류가 나면
 
@@ -224,7 +228,7 @@ Model 본문이 throw하거나, 확정된 뒤에 Effect나 정리 함수가 thro
 - Effect 하나가 throw해도, 그 확정 뒤에 실행될 나머지 정리 함수와 Effect는 끝까지 실행됩니다. 그 뒤에 Model이 종료됩니다.
 - 평가를 기다리던 다른 Model은 그다음 microtask에 평가됩니다.
 
-오류가 어디로 보고되는지는 [오류와 종료](./core-concepts.md#오류와-종료)에, 종료될 때 일어나는 일은 [수명주기](./lifecycle.md)에 있습니다.
+오류가 어디로 보고되는지는 [오류와 종료](./core-concepts.md#오류와-종료)에, 종료될 때 일어나는 일은 [수명주기](./lifecycle.md)에 있습니다. 테스트에서 예약된 재평가 오류를 포착해 검증하려면 [`behavon/testing`](./api/testing.md)을 사용하세요.
 
 ## 찾아보기
 
@@ -233,7 +237,7 @@ Model 본문이 throw하거나, 확정된 뒤에 Effect나 정리 함수가 thro
 | 원인 | 다시 평가되는 Model |
 | --- | --- |
 | [`useState`](./api/useState.md)의 setter | 그 state를 가진 Model |
-| [`useArrayState`](./api/useArrayState.md)의 `setAt` | 그 배열 state를 가진 Model |
+| [`useArrayState`](./api/useArrayState.md)의 `setAt`과 `setAt.unsafe` | 그 배열 state를 가진 Model |
 | [`useReducer`](./api/useReducer.md)의 `dispatch` | 그 state를 가진 Model |
 | [`useSyncExternalStore`](./api/useSyncExternalStore.md)의 store가 알린 변경 | 구독한 Model. `getSnapshot`의 값이 마지막으로 확정된 값과 `Object.is`로 다를 때, 또는 `getSnapshot`이 throw할 때 |
 | `useSyncExternalStore`가 구독한 직후의 값 | 구독한 Model. 구독하는 사이에 값이 달라졌을 때 |
@@ -255,7 +259,7 @@ Model 본문이 throw하거나, 확정된 뒤에 Effect나 정리 함수가 thro
 | --- | --- |
 | [`useMutable`](./api/useMutable.md)의 `set` | 값이 바로 바뀝니다. |
 | Signal·Slot 호출 | 함수가 그 자리에서 실행됩니다. 그 안에서 state를 바꿨다면 그 변경 때문에 Model이 다시 평가됩니다. |
-| [`useSnapshot`](./api/useSnapshot.md)의 `publish` | 값이 이전과 `Object.is`로 다르면 바로 바뀌고 구독자가 바로 불립니다. 발행한 Model은 다시 평가되지 않습니다. |
+| [`useSnapshot`](./api/useSnapshot.md)의 `publish` | 값이 이전과 `Object.is`로 다르면 바로 바뀌고 구독자가 바로 불립니다. `transaction.commit` 도중이면 구독자는 그 `commit`이 끝날 때 불립니다. 발행한 Model은 다시 평가되지 않습니다. |
 
 ### 평가되는 때가 다른 경우
 
@@ -266,7 +270,7 @@ Model 본문이 throw하거나, 확정된 뒤에 Effect나 정리 함수가 thro
 | Model 본문에서 자기 state를 바꿈 | 본문이 끝나면 바로 한 번 더 실행됩니다. microtask를 기다리지 않습니다. |
 | `transaction.commit` | `commit`이 반환하기 전에 평가하고 확정합니다. |
 | Model들이 다시 평가되는 도중에 일어난 변경 | 진행 중인 평가에 이어서 바로 평가됩니다. Effect가 state를 바꾼 경우가 여기에 듭니다. |
-| Signal·Slot이나 [`useCallback`](./api/useCallback.md)으로 만든 함수 안에서 일어난 변경 | 가장 바깥 함수가 반환한 뒤의 microtask에 평가됩니다. 그 함수 안에서 먼저 걸어 둔 microtask(`Promise.then` 등)가 Model의 평가보다 먼저 실행됩니다. |
+| Signal·Slot이나 [`useCallback`](./api/useCallback.md)으로 만든 함수 안에서 일어난 변경 | 가장 바깥 함수가 반환한 뒤의 microtask에 평가됩니다. 그 함수를 부를 때 이미 예약된 평가가 없었다면, 그 함수 안에서 먼저 걸어 둔 microtask(`Promise.then` 등)가 Model의 평가보다 먼저 실행됩니다. 같은 동기 구간에서 어느 Model에든 변경이 먼저 있었다면 평가가 이미 예약되어 있으므로 평가가 먼저 실행됩니다. |
 | 앞서 평가된 Model이 오류로 종료됨 | 기다리던 나머지 Model은 그다음 microtask에 평가됩니다. |
 
 ## React를 아는 독자에게

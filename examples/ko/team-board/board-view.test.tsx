@@ -13,14 +13,14 @@ const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 describe("BoardView", () => {
   it("selects a member, adds a task for them, and shows the progress", async () => {
     const server = createFakeTransport();
-    const { board, dispose } = createTeamBoard({
+    const { members, tasks, summary, dispose } = createTeamBoard({
       members: [{ id: "kim", name: "김" }, { id: "lee", name: "이" }],
       transport: server.transport,
     });
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
-    await act(async () => root.render(<BoardView board={board} />));
+    await act(async () => root.render(<BoardView members={members} tasks={tasks} summary={summary} />));
 
     const run = async (action: () => void) => {
       await act(async () => {

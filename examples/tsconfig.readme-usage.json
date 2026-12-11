@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [".generated/readme-usage/*.ts", ".generated/readme-usage/*.tsx"]
+}

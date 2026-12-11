@@ -30,10 +30,26 @@ describe("chat", () => {
   it("receives messages only while connected", async () => {
     const chat = Behavon.createModel(Chat, input);
     const socket = FakeWebSocket.latest();
+    await settle();
+    // 연결되기 전에 도착한 메시지는 무시됩니다.
+    socket.push(JSON.stringify({ from: "먼저", text: "연결 전" }));
+    await settle();
+    expect(Behavon.getSnapshot(chat.view)()?.messages).toEqual([]);
+
     socket.accept();
     await settle();
     socket.push(JSON.stringify({ from: "이", text: "안녕" }));
     socket.push("plain text");
+    await settle();
+    expect(Behavon.getSnapshot(chat.view)()?.messages).toEqual([
+      { from: "이", text: "안녕" },
+      { from: "?", text: "plain text" },
+    ]);
+
+    // 연결을 끊은 뒤에 도착한 메시지도 무시됩니다.
+    chat.disconnect();
+    await settle();
+    socket.push(JSON.stringify({ from: "나중", text: "연결 후" }));
     await settle();
     expect(Behavon.getSnapshot(chat.view)()?.messages).toEqual([
       { from: "이", text: "안녕" },

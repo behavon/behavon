@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import Behavon from "behavon";
 import { Family } from "./family";
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("forward chaining", () => {
   it("derives every ancestor from the parent facts", async () => {

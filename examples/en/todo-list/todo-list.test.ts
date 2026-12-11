@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import Behavon from "behavon";
 import { createTodoList } from "./todo-app";
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("todo-list", () => {
   it("publishes the starting list, footer, and input", () => {

@@ -118,6 +118,40 @@ describe("orders report", () => {
     report.dispose();
   });
 
+  it("shows the error of a refused connection until it connects again", async () => {
+    const database = createFakeDatabase();
+    const report = Behavon.createModel(OrdersReport, { url, driver: database.driver });
+    const view = Behavon.getSnapshot(report.view);
+    database.refuse("connection refused");
+    await settle();
+    expect(view()).toMatchObject({ connection: "closed", error: "connection refused" });
+
+    report.connect();
+    await settle();
+    expect(view()).toMatchObject({ connection: "opening", error: undefined });
+    database.accept();
+    await settle();
+    expect(view()).toMatchObject({ connection: "open", error: undefined });
+    report.dispose();
+  });
+
+  it("shows no error after closing or cancelling", async () => {
+    const { database, report, view } = await openReport();
+    report.close();
+    await settle();
+    expect(view()).toMatchObject({ connection: "closed", error: undefined });
+
+    report.connect();
+    database.accept();
+    await settle();
+    report.run(1);
+    await settle();
+    report.cancel();
+    await settle();
+    expect(view()).toMatchObject({ connection: "closed", status: "cancelled", error: undefined });
+    report.dispose();
+  });
+
   it("destroys the connection on dispose", async () => {
     const { database, report } = await openReport();
     report.dispose();

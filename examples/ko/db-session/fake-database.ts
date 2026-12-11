@@ -16,12 +16,14 @@ export function createFakeDatabase(options: { readonly ignoresAbort?: boolean } 
   const queries: PendingQuery[] = [];
   const events: string[] = [];
   let accept: (() => void) | undefined;
+  let refuse: ((message: string) => void) | undefined;
 
   const driver: DatabaseDriver = {
     connect(url, signal) {
       events.push(`connect ${url}`);
       return new Promise<Connection>((resolve, reject) => {
         signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        refuse = (message) => reject(new Error(message));
         accept = () => resolve({
           query(sql, params, querySignal) {
             return new Promise((answer, fail) => {
@@ -48,6 +50,10 @@ export function createFakeDatabase(options: { readonly ignoresAbort?: boolean } 
     /** Completes the pending connection. */
     accept() {
       accept?.();
+    },
+    /** Refuses the pending connection with an error of this message. */
+    refuse(message: string) {
+      refuse?.(message);
     },
     latestQuery(): PendingQuery {
       const query = queries.at(-1);

@@ -8,7 +8,7 @@ import { LambdaView } from "./lambda-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 async function mount(term: Parameters<typeof app>[0]) {
   const lambda = Behavon.createModel(Lambda, term);

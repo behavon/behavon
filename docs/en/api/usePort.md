@@ -1,5 +1,7 @@
 # `usePort(ref)`
 
+[useListen](./useListen.md) — Receive a Signal in a private callback owned by this Model.
+
 Lets a Model use the Signals, Slots, and snapshot ids another instance exposes.
 
 ```ts

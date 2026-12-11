@@ -8,7 +8,7 @@ import { TrafficLightView } from "./traffic-light-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("TrafficLightView", () => {
   it("goes around, breaks at any color, and starts from red after a repair", async () => {

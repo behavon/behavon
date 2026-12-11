@@ -1,5 +1,7 @@
 # `useConnect(source, destination)`
 
+[useListen](./useListen.md) — Receive a Signal in a private callback owned by this Model. Only the Slot connection has a manual disconnect handle.
+
 Connects a Signal to a Slot so that the Slot is called whenever the Signal is called.
 
 ```ts
@@ -21,6 +23,7 @@ A function that disconnects. Calling it twice is an error.
 - Connecting the same pair several times delivers once per connection.
 - If a Slot throws, later connections are not delivered and the error is thrown to the caller of the Signal.
 - The connection ends when the Model that called `useConnect`, the sender, or the receiver is terminated.
+- If `source` has no Signal registration, development builds warn the first time for that `source` in each Model that calls `useConnect`.
 
 ## Example
 

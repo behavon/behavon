@@ -1,6 +1,21 @@
-# Grid rollup
+# Grid partial row rollup
 
 The group table `Groups` reads the row sums of the number grid `Cells`. Changing a cell adds only that row again, and renaming a group does not evaluate `Cells` again. Adding a group makes `Groups` grow the row count of `Cells` with it.
+
+## Learning guide
+
+<!-- catalog-meta:start (generated from catalog.ts; npm run docs:demo-guide) -->
+- **ID**: `grid-rollup` · **Tier**: Integrated · Small flow · **Topic**: Model assembly and data flow
+- **When to read**: When recomputing only edited rows in a 2D grid and rolling sums up to a parent Model via useModel
+- **Keywords**: `#Large arrays & high-perf` `#Model assembly & wiring`
+<!-- catalog-meta:end -->
+
+1. **Purpose** — The group table (Groups) reads the row sums of a number grid (Cells). Only the changed rows are added again, and while the sums stay the group table is not evaluated again.
+2. **APIs used** — `useArrayState`, `useModel`, `useMemo`, `useEffect`
+3. **Prerequisites** — [Basic: Array path updates & dirty tracking (useArrayState)](../basic-array-state/), [Basic: Child Model observation (useModel)](../basic-model-hierarchy/)
+4. **Run and observe** — In the cell table, click row 1 column 1. The row 1 sum and the total become 1, and 'Rows added again' shows only row 1. Type Sales as the name, pick row 2, and click Rename. Only the name of row 2 changes; 'Rows added again' stays. Type Costs as the name and click Add group. Both tables get a third row, and 'Rows added again' shows row 3.
+5. **Try changing** — Replace sumRow with a row maximum calculation and verify that editing a smaller cell in the same row skips re-evaluating Groups because the row output stays equal.
+6. **Related examples** — [Grid row-delta event wiring](../grid-events/), [ECS physics & flocking simulation lab](../ecs/), [Behavon vs Zustand vs RTK boundary benchmark](../benchmark/)
 
 ## What it shows
 
@@ -11,6 +26,16 @@ The group table `Groups` reads the row sums of the number grid `Cells`. Changing
 - `Cells` calling its own `setAt` in the evaluation where `seq` of the input changed, to match the row count
 - A screen where the group table reads only the snapshot of `Groups` and the cell table only the snapshot of `Cells`
 - Release order: the observing `Groups` first, the observed `Cells` last
+
+## Try it in the demo
+
+<!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
+Open 'Grid partial row rollup' in the demo app (`npm run demo:en`) and try the following.
+
+1. In the cell table, click row 1 column 1. The row 1 sum and the total become 1, and 'Rows added again' shows only row 1.
+2. Type Sales as the name, pick row 2, and click Rename. Only the name of row 2 changes; 'Rows added again' stays.
+3. Type Costs as the name and click Add group. Both tables get a third row, and 'Rows added again' shows row 3.
+<!-- demo-guide:end -->
 
 ## Files
 

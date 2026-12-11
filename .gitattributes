@@ -1,0 +1,7 @@
+# Text files are LF in the repository and in every checkout, whatever core.autocrlf is.
+# Tests compare READMEs with text generated with "\n", so a CRLF checkout fails them.
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
+*.icns binary

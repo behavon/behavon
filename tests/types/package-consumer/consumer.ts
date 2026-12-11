@@ -420,6 +420,15 @@ export function useTransactionContract(): number {
     // @ts-expect-error Built transaction.run rejects PromiseLike-returning bodies.
     Behavon.transaction.run(id, thenableBody);
     Behavon.transaction.commit(id);
+    const committed: boolean = Behavon.transaction.atomic([packageStateId], ({ get, set }) => {
+      set(packageStateId, get(packageStateId) + 1);
+      return true;
+    });
+    void committed;
+    // @ts-expect-error Built transaction.atomic requires a boolean return.
+    Behavon.transaction.atomic([], () => {}); // eslint-disable-line behavon-hooks/atomic-body-return -- type-only missing return probe
+    // @ts-expect-error Built transaction.atomic rejects async bodies.
+    Behavon.transaction.atomic([], async () => true); // eslint-disable-line behavon-hooks/evaluation-purity -- type-only invalid synchronous-contract probe
   }, []);
   Behavon.useSignal(packageTransactionPort, "packageTransaction", execute);
   Behavon.useExport(packageTransactionPort, "packageTransaction");
@@ -428,6 +437,76 @@ export function useTransactionContract(): number {
 
 export function useNamedEffectContract(): void {
   useEffect(() => undefined, []);
+}
+
+// @ts-expect-error The editable handle is not a named package export.
+type NoPublicDocument = import("behavon").SelectionDocument<number>;
+type Editor = import("behavon").SelectionTool<number>["document"];
+const selectionChannel = Behavon.createId({
+  $: Behavon.SnapshotType<Editor>(),
+  child: Behavon.SnapshotType<Editor | null>(),
+});
+export function useSelectionPublicationContract() {
+  const tool = Behavon.useSelection<number>();
+  const [current, publish] = Behavon.useSnapshot(selectionChannel);
+  const read = Behavon.getSnapshot(selectionChannel.child);
+  const run = Behavon.useCallback(() => {
+    publish(tool.document);
+    publish(previous => {
+      previous?.selectAll();
+      return tool.createDocument<number>();
+    });
+    publish(selectionChannel.child, tool.document);
+    publish(selectionChannel.child, previous => {
+      previous?.selectAll();
+      return previous ?? null;
+    });
+    current?.selectAll();
+    read()?.selectAll();
+    return read()?.selection.length;
+  }, [tool, current, publish, read]);
+  return run;
+}
+
+export function useSelectionContract() {
+  const tool = Behavon.useSelection<{ id: string }, number>();
+  const view: import("behavon").SelectionView<{ id: string }, number> = tool.document;
+  const run = Behavon.useCallback(() => {
+    const custom = tool.createDocument<number, number, { value: number }>();
+    const mixed = custom.selectAll().data([1, 2]).join(e => e.append(d => ({ score: d })));
+    mixed.each(function () {
+      // @ts-expect-error Retained nodes may have only value.
+      this.score.toFixed();
+      if ("score" in this) this.score.toFixed();
+      else this.value.toFixed();
+    });
+    const update: ReturnType<typeof custom.selectAll> = custom.selectAll().data({ 0: 3, length: 1 });
+    const result = update.join(e => e.append(d => ({ value: d })));
+    result.each(function (d, i, group) {
+      this.value = d + group[i]!.__data__;
+      // @ts-expect-error User nodes retain their declared fields.
+      this.value = "invalid";
+    });
+    const rows = tool.document.selectAll().data([{ id: "A" }], row => row.id).join(e => e.append(() => ({})));
+    const joined: ReturnType<typeof tool.document.selectAll> = rows;
+    const pending = joined.selectAll().data(row => new Uint16Array([row.id.length]));
+    pending.exit().filter((d, i) => d > i).remove();
+    const cells = pending.order().join(
+      enter => enter.append(() => ({})).each(d => d.toFixed()),
+      update => update.filter(d => d > 0),
+      exit => exit.remove(),
+    ).sort((a, b) => a - b);
+    const values: number[] = cells.data();
+    cells.call(s => s.size() === values.length);
+    cells.each(() => {}).data((row, i) => [row.id.length + i]).join(e => e.append(() => ({})));
+    // @ts-expect-error Rebinding preserves the child element type.
+    cells.data(["invalid"]);
+    // @ts-expect-error Views expose no structural editing.
+    view.selectAll();
+    // @ts-expect-error Invalid row type.
+    tool.document.selectAll().data([1]);
+  }, [tool, view]);
+  return run;
 }
 
 export function useMutableContract(initial: { readonly value: number }) {
@@ -537,6 +616,15 @@ export function callCommonDependency(dependency: DependencyProxy<{ command: Sign
 
 export function callDetailedDependency(dependency: DependencyProxy<ConsumerEndpoints>) {
   return dependency.changed(1);
+}
+
+export function useListenDetailedDependency(dependency: DependencyProxy<ConsumerEndpoints>) {
+  const receive = Behavon.useCallback((value: number) => value, []);
+  const wrong = Behavon.useCallback((value: string) => value, []);
+  const result: void = Behavon.useListen(dependency.changed, receive);
+  // @ts-expect-error changed delivers a number.
+  Behavon.useListen(dependency.changed, wrong);
+  return result;
 }
 
 export function useConnectDetailedDependency(dependency: DependencyProxy<ConsumerEndpoints>) {
@@ -871,3 +959,324 @@ export function usePackedArrayStateContract(index: number) {
   void [checkedDirty, checkedSetter, checkedHandle];
   return handle;
 }
+
+export function usePackedTypedArrayStateContract(index: number) {
+  const [typed, setAt, dirty] = usePackedArrayState(Uint8Array.of(1, 2));
+  const value: number = typed[index];
+  const typedDirty: packedArrayStateDirty = dirty;
+  setAt([index], (previous) => previous + 1);
+  setAt([], (previous) => previous.slice());
+  // @ts-expect-error Packed typed indices are readonly.
+  // eslint-disable-next-line behavon-hooks/evaluation-purity -- type-only negative probe
+  typed[index] = 9;
+  // @ts-expect-error Packed typed state omits in-place methods.
+  // eslint-disable-next-line behavon-hooks/evaluation-purity -- type-only negative probe
+  typed.fill(0);
+  // @ts-expect-error Packed scalar setter rejects a BigInt leaf.
+  setAt([index], 2n);
+  // @ts-expect-error Packed root setter rejects a different brand.
+  setAt([], new Int16Array(2));
+
+  const [nested, setNestedAt] = usePackedArrayState<readonly [Uint8Array, BigInt64Array]>([
+    Uint8Array.of(1), BigInt64Array.of(2n),
+  ]);
+  const scalar: bigint = nested[1][index];
+  setNestedAt([1, index], scalar + 1n);
+  // @ts-expect-error Packed setter rejects the wrong heterogeneous branch type.
+  setNestedAt([1, index], 1);
+  // @ts-expect-error Packed declarations reject paths below a typed scalar.
+  setNestedAt([0, index, 0], 1);
+  void [value, typedDirty];
+}
+
+import {
+  connectInspectionBridge,
+  createInspectionCollector,
+  createOfflineInspectionCollector,
+  executeInspectionQuery,
+  getCauseTokenForSignal,
+  getCurrentCauseToken,
+  inspectionBridgeProtocol,
+  recordExternalEvent,
+  recordQaMarker,
+  runQaCheckpoint,
+  runtimeInspector,
+  serializeInspectionValue,
+  withCauseToken,
+  withExternalCause,
+  withInspectionReason,
+} from "behavon/inspector";
+import type {
+  CausalityGraph,
+  CauseToken,
+  ExecutionCause,
+  ExportedInspectionSession,
+  ExternalEventInput,
+  ExternalOperationEvent,
+  InspectionBridgeClient,
+  InspectionBridgeSocket,
+  InspectionBuildInfo,
+  InspectionCollector,
+  InspectionEvent,
+  ModelInspection,
+  ModelRelation,
+  ModelSummary,
+  QaCheckpoint,
+  QaPhase,
+  QaStep,
+  RuleMismatchReason,
+  RulesHookInspection,
+  RuntimeInspector,
+  SignalInvocationRecord,
+} from "behavon/inspector";
+
+export function verifyPackedInspectorSubpathContract(): void {
+  const inspector: RuntimeInspector = runtimeInspector;
+  const summaries: readonly ModelSummary[] = inspector.getModels();
+  const single: ModelInspection | undefined = inspector.getModel(1);
+  const relations: readonly ModelRelation[] = inspector.getRelations();
+  const collector: InspectionCollector = createInspectionCollector({ autoConnect: false, maxEvents: 100 });
+  const exported: ExportedInspectionSession = collector.exportSession();
+  const buildInfo: InspectionBuildInfo | undefined = exported.build;
+  const qaStep: QaStep = { scenarioId: "s1", inputVersion: "v1", runId: "r1", stepId: "st1", attempt: 1 };
+  const qaPhase: QaPhase = "begin";
+  const qaToken: CauseToken | undefined = recordQaMarker(qaStep, qaPhase);
+  const qaCheckpoint: QaCheckpoint = { ...qaStep, timeoutMs: 1000 };
+  const qaResultPromise: Promise<Exclude<QaPhase, "begin">> = runQaCheckpoint(qaCheckpoint, () => true);
+  const offlineCollector: InspectionCollector = createOfflineInspectionCollector(exported);
+  const queryResult: unknown = executeInspectionQuery(offlineCollector, "ping");
+  const defaults = executeInspectionQuery(offlineCollector, "getViewDefaults");
+  const watchModel: string | undefined = defaults.viewDefaults?.watch?.[0]?.model;
+  void watchModel;
+  const fakeSocket: InspectionBridgeSocket = {
+    readyState: 1,
+    send: () => undefined,
+    close: () => undefined,
+    addEventListener: () => undefined,
+  };
+  const bridge: InspectionBridgeClient = connectInspectionBridge({
+    collector,
+    viewDefaults: {
+      watch: [{ model: () => 1, path: "output" }],
+      watchSignal: { model: "Cart", signal: "checkout" },
+    },
+    createSocket: () => fakeSocket,
+  });
+  bridge.close();
+  const protocolVersion: "behavon-devtools-bridge/v2" = inspectionBridgeProtocol;
+  const backward: CausalityGraph = collector.traceBackward(1);
+  const forward: CausalityGraph = collector.traceForward(1);
+  const token: CauseToken | undefined = getCurrentCauseToken();
+  const signalToken: CauseToken | undefined = getCauseTokenForSignal({});
+  const withTokenResult: number = withCauseToken(token, () => 7);
+  const externalInput: ExternalEventInput = {
+    source: "behavon-query",
+    externalId: "req-1",
+    eventKind: "http-request",
+    label: "GET /users/1",
+    status: "started",
+    upstreamOperationIds: [1, 2],
+  };
+  const recordedExternalToken: CauseToken | undefined = recordExternalEvent(externalInput);
+  const reasoned: number = withInspectionReason("packed-check", () => 42);
+  const correlated: string = withExternalCause(
+    { source: "behavon-query", externalId: "q1", upstreamOperationIds: [1, 2] },
+    () => "ok",
+  );
+  const serialized: unknown = serializeInspectionValue({ ok: true }, { maxDepth: 3 });
+  const checkEvent = (event: InspectionEvent): readonly ExecutionCause[] =>
+    event.type === "external-operation" ? (event satisfies ExternalOperationEvent).causes : event.causes;
+  const ruleEventText = (event: InspectionEvent): string | undefined => {
+    switch (event.type) {
+      case "rule-facts-loaded":
+        return event.facts.map((fact) => fact.kind === "fold" ? fact.rule : `${fact.fact}:${fact.itemCount}:${fact.evictedCount}`).join();
+      case "rule-asked":
+        return event.matched ? String(event.value) : event.reason satisfies RuleMismatchReason;
+      case "rule-decided":
+        return event.evaluated.map((entry) => entry.matched ? entry.rule : entry.reason).join() + event.consumed[0]?.itemCount;
+      case "rule-bindings-changed":
+        return event.bindings.input?.previous?.signal ?? event.resetFacts[0]?.fact;
+      case "listener-delivered":
+        return event.callbackName + event.args.length;
+      case "listener-returned":
+      case "listener-thrown":
+        return event.callbackName + event.durationMs;
+      default:
+        return undefined;
+    }
+  };
+  const deliveryNames = (record: SignalInvocationRecord): readonly string[] =>
+    record.deliveries.map((delivery) => delivery.kind === "slot" ? delivery.slot : delivery.callbackName);
+  const ruleValues = (single?.hooks ?? []).flatMap((hook) =>
+    hook.kind === "rules"
+      ? Object.values((hook satisfies RulesHookInspection).rules).flatMap((rule) => Object.values(rule.facts))
+        .flatMap((fact): readonly unknown[] => fact.kind === "fold" ? [fact.state] : fact.items.map((item) => item.value))
+      : []);
+  const relationSources = relations.flatMap((relation): readonly [number, string, number][] =>
+    relation.kind === "listener"
+      ? [[relation.sourceModelId, relation.callbackName, relation.listenerModelId]]
+      : relation.kind === "rule-input"
+        ? [[relation.sourceModelId, relation.input, relation.ownerModelId]]
+        : []);
+  // @ts-expect-error runtimeInspector remains excluded from the main Behavon facade.
+  Behavon.runtimeInspector;
+  void [
+    summaries,
+    single,
+    ruleValues,
+    ruleEventText,
+    deliveryNames,
+    relationSources,
+    relations,
+    offlineCollector,
+    queryResult,
+    protocolVersion,
+    backward,
+    forward,
+    token,
+    signalToken,
+    withTokenResult,
+    recordedExternalToken,
+    reasoned,
+    correlated,
+    serialized,
+    checkEvent,
+    buildInfo,
+    qaToken,
+    qaResultPromise,
+  ];
+}
+
+import { behavonHooksPlugin, behavonPublicHookNames } from "behavon/eslint";
+// @ts-expect-error Packed behavon/eslint declarations do not expose unknown symbols.
+import { nonexistentEslintExport } from "behavon/eslint";
+import type { ESLint } from "eslint";
+
+export function verifyEslintSubpathContract(): void {
+  const plugin: ESLint.Plugin = behavonHooksPlugin;
+  const hooks: readonly string[] = behavonPublicHookNames;
+  void [plugin, hooks, nonexistentEslintExport];
+}
+
+import { useArrayState as usePackedUnsafeArrayState } from "behavon";
+import type {
+  ArrayStateDirty as packedUnsafeHookDirty,
+  ArrayStateSetter as packedUnsafeSetter,
+  ArrayStateUnsafeDirty as packedArrayStateUnsafeDirty,
+  ArrayStateUnsafeRefs as packedArrayStateUnsafeRefs,
+  ArrayStateUnsafeUpdate as packedArrayStateUnsafeUpdate,
+  WritableArrays as packedWritableArrays,
+} from "behavon";
+
+export function usePackedArrayStateUnsafeContract(rowIndex: number) {
+  const [grid, setGridAt, gridDirty] = usePackedUnsafeArrayState<readonly (readonly number[])[]>(() => [[1, 2], [3, 4]]);
+  const onGrid = Behavon.useCallback(() => {
+    setGridAt.unsafe(({ array, dirty }) => {
+      array[rowIndex][0] = 5;
+      array[0].push(1);
+      array.length = 1;
+      dirty.mark(rowIndex, 0);
+      dirty.unmark(rowIndex, 0);
+      const marked: boolean = dirty.has(rowIndex);
+      void marked;
+      return { array, dirty };
+    });
+    setGridAt([1, 0], 3);
+    // @ts-expect-error A function that returns nothing is rejected.
+    setGridAt.unsafe(({ array }) => { array[0][0] = 1; });
+    // @ts-expect-error An async function is rejected.
+    setGridAt.unsafe(async ({ array, dirty }) => ({ array, dirty }));
+    // @ts-expect-error The Hook's state is readonly and cannot be returned as the writable array.
+    setGridAt.unsafe(({ dirty }) => ({ array: grid, dirty }));
+    // @ts-expect-error The Hook's dirty has no mark or unmark.
+    setGridAt.unsafe(({ array }) => ({ array, dirty: gridDirty }));
+  }, [grid, gridDirty, rowIndex, setGridAt]);
+  // @ts-expect-error The Hook's dirty cannot be written.
+  const hookMark: unknown = gridDirty.mark;
+
+  const [, setTupleAt] = usePackedUnsafeArrayState<readonly [number[], string[]]>(() => [[1], ["a"]]);
+  const [, setColumnAt] = usePackedUnsafeArrayState(() => new Float32Array(4));
+  const [, setTypedRowsAt] = usePackedUnsafeArrayState<readonly Float32Array[]>(() => [new Float32Array(2)]);
+  const onOthers = Behavon.useCallback(() => {
+    setTupleAt.unsafe(({ array, dirty }) => {
+      array[0][0] = 1;
+      array[1][0] = "a";
+      // @ts-expect-error The element type of each tuple position is kept.
+      array[1][0] = 2;
+      return { array, dirty };
+    });
+    setColumnAt.unsafe(({ array, dirty }) => {
+      array[3] = 1.5;
+      array.fill(0, 1, 2);
+      dirty.mark(3);
+      return { array, dirty };
+    });
+    setTypedRowsAt.unsafe(({ array, dirty }) => {
+      array[0][1] = 7;
+      array[0].set([1, 2], 0);
+      dirty.mark(0, 1);
+      return { array, dirty };
+    });
+  }, [setColumnAt, setTupleAt, setTypedRowsAt]);
+
+  const update: packedArrayStateUnsafeUpdate<number[][]> = (refs: packedArrayStateUnsafeRefs<number[][]>) => refs;
+  const writable: packedWritableArrays<readonly (readonly number[])[]> = [[1]];
+  const unsafeDirty: packedArrayStateUnsafeDirty | undefined = undefined;
+  const hookDirty: packedUnsafeHookDirty = gridDirty;
+  const plainSetter = (() => undefined) as (path: readonly number[], update: unknown) => void;
+  // @ts-expect-error A hand-written function without the unsafe member is not an ArrayStateSetter.
+  const widened: packedUnsafeSetter<number[]> = plainSetter;
+  void [onGrid, onOthers, hookMark, update, writable, unsafeDirty, hookDirty, widened];
+}
+
+import { Heartbeat, Deadline, type Scheduler } from "behavon/time";
+import {
+  createTestDriver,
+  createVirtualClock,
+  drain,
+  type StepResult,
+  type TestDriver,
+  type VirtualClock,
+} from "behavon/testing";
+declare const scheduler: Scheduler;
+function timeConsumer() {
+  const beat = Behavon.createModel(Heartbeat, { scheduler, intervalMs: 1000 });
+  const deadline = Behavon.createModel(Deadline, { scheduler });
+  beat.start();
+  deadline.armAt(1);
+  // @ts-expect-error Absolute times must be numeric.
+  deadline.armAt("tomorrow");
+  beat.dispose();
+  deadline.dispose();
+}
+
+async function testingConsumer() {
+  const clock: VirtualClock = createVirtualClock(0);
+  const asScheduler: Scheduler = clock;
+  const fired: number = await clock.advanceBy(100);
+  const firedTo: number = await clock.advanceTo(200);
+  clock.jumpTo(300);
+  const next: number | undefined = clock.nextDue();
+  const pending: number = clock.pending;
+  const driver: TestDriver<number, string, PackagePort> = createTestDriver(PackagePortModel, 1);
+  const output: string = driver.output;
+  const alive: boolean = driver.alive;
+  driver.setInput(2);
+  driver.setInput((prev) => prev + 1);
+  // @ts-expect-error setInput preserves the Model Input type.
+  driver.setInput("wrong");
+  const result: StepResult<string> = await driver.step(() => {
+    driver.ref.changed(1);
+  });
+  const drained: void = await drain();
+  driver.dispose();
+  return { asScheduler, fired, firedTo, next, pending, output, alive, result, drained };
+}
+void testingConsumer;
+
+// @ts-expect-error An asynchronous transition cannot participate in synchronous staging.
+Behavon.Fact.fold({ initial: () => 0, on: { next: async () => 1 } });
+// @ts-expect-error Verdicts must be synchronous.
+Behavon.createRules({ signals: {}, rules: { invalid: { facts: {}, verdict: async () => 1 } } });
+// @ts-expect-error The candidate must name a declared rule.
+Behavon.createRules({ signals: {}, rules: {}, decisions: { pay: { rules: ["missing"], resolve: () => ({ consume: [], result: 0 }) } } });

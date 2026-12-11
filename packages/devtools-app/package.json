@@ -1,0 +1,43 @@
+{
+  "name": "behavon-devtools-app",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Cross-platform Tauri v2 desktop app bundling Behavon DevTools UI, Node 24 SEA sidecar, and MCP binary",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint --config ../../eslint.config.js \"src/**/*.ts\" \"src/**/*.tsx\" \"tests/**/*.ts\" \"tests/**/*.tsx\"",
+    "dev:frontend": "vite --config vite.config.ts",
+    "build:frontend": "vite build --config vite.config.ts",
+    "build:sidecars": "node scripts/build-sidecars.mjs",
+    "dev:all": "node scripts/dev-all.mjs",
+    "test:frontend": "node ../../scripts/run-vitest.mjs run",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "check:rust:release": "cargo check --manifest-path src-tauri/Cargo.toml --release --features tauri/custom-protocol",
+    "test": "npm run typecheck && npm run build:frontend && npm run test:frontend && npm run test:rust",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "npm run build:sidecars && tauri build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.5.0",
+    "behavon": "file:../..",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "esbuild": "^0.28.0",
+    "jsdom": "29.0.0",
+    "postject": "^1.0.0-alpha.6",
+    "typescript": "7.0.2",
+    "vite": "8.3.0",
+    "vitest": "5.0.0"
+  }
+}

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, useEffect } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { runtimeInspector } from "behavon/inspector";
 import { demoCases as otherCases } from "../../ko/demo/cases";
 import { demoCases, type DemoCase } from "./cases";
 import { createDemoHost } from "./demo-host";
@@ -22,7 +23,18 @@ function Screen({ name, log }: { readonly name: string; readonly log: string[] }
 function recordingCase(id: string, log: string[]): DemoCase {
   return {
     id,
-    label: id,
+    label: `title ${id}`,
+    optionLabel: `${id} · title ${id}`,
+    whenToRead: `when ${id}`,
+    tags: ["state-derivation"],
+    entryFiles: [`en/${id}/${id}.ts`],
+    tier: "basic",
+    topic: "test",
+    apis: ["useState"],
+    prerequisites: [],
+    related: [],
+    tryChanging: `change ${id}`,
+    environment: "browser",
     guide: { summary: `about ${id}`, steps: [`try ${id}`], why: [{ code: `code of ${id}`, text: `reason of ${id}` }] },
     create() {
       log.push(`create ${id}`);
@@ -34,9 +46,15 @@ function recordingCase(id: string, log: string[]): DemoCase {
 /** The lines of every source file of a case, without its tests. */
 function sourceLines(id: string): string[] {
   const directory = join(dirname(fileURLToPath(import.meta.url)), "..", id);
+  // A bilingual case may share its Model and screen at the examples package root.
+  const shared = [`${id}.ts`, `${id}-screen.tsx`]
+    .map(name => join(directory, "..", "..", name))
+    .filter(path => existsSync(path));
   return readdirSync(directory)
     .filter((name) => /\.tsx?$/.test(name) && !name.includes(".test."))
-    .flatMap((name) => readFileSync(join(directory, name), "utf8").split(/\r?\n/));
+    .map(name => join(directory, name))
+    .concat(shared)
+    .flatMap(path => readFileSync(path, "utf8").split(/\r?\n/));
 }
 
 describe("demo host", () => {
@@ -77,14 +95,40 @@ describe("demo host", () => {
     await act(async () => host.show("a"));
     const guide = () => container.querySelector("[data-guide]")?.textContent ?? "";
     expect(guide()).toContain("about a");
+    expect(guide()).toContain("when a");
+    expect(guide()).toContain("examples/en/a/a.ts");
     expect(guide()).toContain("try a");
     expect(guide()).toContain("code of a");
     expect(guide()).toContain("reason of a");
+    expect(container.querySelector("[data-guide] [data-tag-chip='state-derivation']")).not.toBeNull();
     expect(container.querySelector("[data-guide] + [data-case]")?.textContent).toBe("a");
 
     await act(async () => host.show("b"));
     expect(guide()).toContain("about b");
+    expect(guide()).toContain("when b");
     expect(guide()).not.toContain("about a");
+    await act(async () => host.dispose());
+  });
+
+  it("disposes the active case Model when switching back to the overview screen", async () => {
+    const log: string[] = [];
+    const container = document.createElement("div");
+    const cases = [recordingCase("a", log)];
+    const host = createDemoHost(container, cases);
+    await act(async () => {
+      host.show("a");
+    });
+    expect(log).toEqual(["create a"]);
+    await act(async () => {
+      host.showOverview({
+        lang: "en",
+        filteredCases: cases,
+        filter: { tier: "all", query: "", selectedTags: [] },
+      });
+    });
+    expect(log).toEqual(["create a", "unmount a", "dispose a"]);
+    expect(container.querySelector("[data-overview]")).not.toBeNull();
+    expect(container.querySelector("[data-case]")).toBeNull();
     await act(async () => host.dispose());
   });
 
@@ -134,5 +178,45 @@ describe("demo guides", () => {
       code: item.guide.why.map((reason) => reason.code),
     }));
     expect(shape(demoCases)).toEqual(shape(otherCases));
+  });
+});
+
+describe("the reflective and language cases", () => {
+  it("can each be picked, and release every Model they made when switching away", async () => {
+    const ids = [
+      "reflective-workflow",
+      "constraint-story-designer",
+      "lolli-interpreter",
+      "lolli-verification",
+      "rule-compiler",
+      "reflective-interpreter",
+      "strategy-language",
+    ];
+    const container = document.createElement("div");
+    const host = createDemoHost(container, demoCases);
+    const live = () => runtimeInspector.getModels().length;
+    try {
+      await act(async () => {
+        expect(host.show("counter").id).toBe("counter");
+        await settle();
+      });
+      const withCounter = live();
+      for (const id of ids) {
+        await act(async () => {
+          expect(host.show(id).id).toBe(id);
+          await settle();
+        });
+        expect(container.querySelector("[data-case]")?.textContent, id).not.toBe("");
+        // The counter is one Model; the case replaced it with at least one of its own.
+        expect(live(), id).toBeGreaterThanOrEqual(withCounter);
+        await act(async () => {
+          expect(host.show("counter").id).toBe("counter");
+          await settle();
+        });
+        expect(live(), `${id} left Models behind`).toBe(withCounter);
+      }
+    } finally {
+      await act(async () => host.dispose());
+    }
   });
 });

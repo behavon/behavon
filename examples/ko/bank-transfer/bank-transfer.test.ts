@@ -3,7 +3,7 @@ import Behavon from "behavon";
 import { Account } from "./account";
 import { createBank } from "./bank";
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 function openBank() {
   const created = createBank({
@@ -66,14 +66,18 @@ describe("bank-transfer", () => {
     bank.transfer("kim", "bank", 1_000);
     bank.transfer("kim", "lee", 0);
     bank.transfer("kim", "lee", 1.5);
+    bank.transfer("kim", "constructor", 1_000);
+    bank.transfer("toString", "lee", 1_000);
     await settle();
     expect(balances()).toEqual({ kim: 10_000, lee: 0, bank: 0 });
     expect(view()?.failures.map((item) => item.message)).toEqual([
       "없는 계좌",
       "같은 계좌 사이에는 이체할 수 없음",
-      "같은 계좌 사이에는 이체할 수 없음",
+      "수수료 계좌로는 이체할 수 없음",
       "금액은 1원 이상의 정수",
       "금액은 1원 이상의 정수",
+      "없는 계좌",
+      "없는 계좌",
     ]);
     dispose();
   });

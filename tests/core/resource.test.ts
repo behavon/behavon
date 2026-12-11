@@ -443,6 +443,67 @@ describe("useResource", () => {
     root.dispose();
   });
 
+  it("BUG-162: records native loss as lost when close is still waiting for an action", async () => {
+    let terminate!: (reason: string) => void;
+    const close = vi.fn();
+    let signal!: ResourceAbortSignal;
+    const pending = deferred<number>();
+    const Resource = Behavon.createResource({
+      open: ({ terminated }: { terminated(reason: string): void }) => {
+        terminate = terminated;
+        return {};
+      },
+      close,
+      abort: () => undefined,
+      actions: { hang: (context: { resource: object; signal: ResourceAbortSignal }) => { signal = context.signal; return pending.promise; } },
+    });
+    function Model() { const value = Behavon.useResource(Resource, undefined); return value; }
+    const root = Behavon.createModel(Model, undefined);
+    const controller = outputOf<ReturnType<typeof Model>>(root)[1];
+    const lost: unknown[] = [];
+    const closed: unknown[] = [];
+    controller.lost.subscribe(value => lost.push(value));
+    controller.closed.subscribe(value => closed.push(value));
+    controller.open();
+    const action = controller.hang();
+    const closeRequest = controller.close("bye");
+    terminate("gone");
+    expect(signal.aborted).toBe(true);
+    pending.resolve(1);
+    await expect(action).rejects.toBeInstanceOf(ResourceActionSupersededError);
+    expect(close).not.toHaveBeenCalled();
+    await waitFor(() => outputOf<ReturnType<typeof Model>>(root)[0].phase === "closed");
+    expect(outputOf<ReturnType<typeof Model>>(root)[0]).toEqual({ phase: "closed", closedBy: "lost", reason: "gone" });
+    expect(closeRequest.getResult()).toEqual({ status: "succeeded", outcome: "alreadyClosed" });
+    expect(lost).toHaveLength(1);
+    expect(closed).toHaveLength(0);
+    expect(controller.open().getResult()).toEqual({ status: "succeeded", outcome: "opened" });
+    root.dispose();
+  });
+
+  it("BUG-162 control: native loss while the close adapter runs stays closedBy close", async () => {
+    let terminate!: (reason: string) => void;
+    const closing = deferred<void>();
+    const Resource = Behavon.createResource({
+      open: ({ terminated }: { terminated(reason: string): void }) => {
+        terminate = terminated;
+        return {};
+      },
+      close: () => closing.promise,
+      abort: () => undefined,
+    });
+    function Model() { const value = Behavon.useResource(Resource, undefined); return value; }
+    const root = Behavon.createModel(Model, undefined);
+    const controller = outputOf<ReturnType<typeof Model>>(root)[1];
+    controller.open();
+    const closeRequest = controller.close("bye");
+    terminate("gone");
+    await waitFor(() => outputOf<ReturnType<typeof Model>>(root)[0].phase === "closed");
+    expect(outputOf<ReturnType<typeof Model>>(root)[0]).toEqual({ phase: "closed", closedBy: "close", reason: "bye" });
+    expect(closeRequest.getResult()).toEqual({ status: "succeeded", outcome: "closed" });
+    root.dispose();
+  });
+
   it("queues and coalesces close during opening while the first reason owns the operation", async () => {
     const opening = deferred<object>();
     const close = vi.fn();
@@ -642,9 +703,50 @@ describe("useResource", () => {
     opening.resolve(late);
     await waitFor(() => abort.mock.calls.length === 2);
     expect(abort.mock.calls[0]?.[0]).toEqual({ resource: undefined, reason: "cancel" });
-    expect(abort.mock.calls[1]?.[0]).toEqual({ resource: late, reason: undefined });
+    expect(abort.mock.calls[1]?.[0]).toEqual({ resource: late, reason: "cancel" });
     root.dispose();
     expect(abort).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports the abort command and reason when cleaning up a resource that arrives after abort", async () => {
+    const opening = deferred<object>();
+    const late = { id: "late" };
+    const failure = new Error("late cleanup failed");
+    const contexts: unknown[] = [];
+    const Resource = Behavon.createResource({
+      open: () => opening.promise,
+      close: () => undefined,
+      abort: ({ resource }: { resource: object | undefined }) => { if (resource !== undefined) throw failure; },
+      onCleanupError(error: unknown, context: unknown) { contexts.push([error, context]); },
+    });
+    function Model() { const value = Behavon.useResource(Resource, undefined); return value; }
+    const root = Behavon.createModel(Model, undefined);
+    const controller = outputOf<ReturnType<typeof Model>>(root)[1];
+    controller.open();
+    controller.abort("cancel");
+    root.dispose();
+    opening.resolve(late);
+    await waitFor(() => contexts.length === 1);
+    expect(contexts).toEqual([[failure, { command: "abort", reason: "cancel" }]]);
+  });
+
+  it("reports the dispose command when cleaning up a resource that arrives after disposal", async () => {
+    const opening = deferred<object>();
+    const failure = new Error("late cleanup failed");
+    const contexts: unknown[] = [];
+    const Resource = Behavon.createResource({
+      open: () => opening.promise,
+      close: () => undefined,
+      abort: ({ resource }: { resource: object | undefined }) => { if (resource !== undefined) throw failure; },
+      onCleanupError(error: unknown, context: unknown) { contexts.push([error, context]); },
+    });
+    function Model() { const value = Behavon.useResource(Resource, undefined); return value; }
+    const root = Behavon.createModel(Model, undefined);
+    outputOf<ReturnType<typeof Model>>(root)[1].open();
+    root.dispose();
+    opening.resolve({ id: "late" });
+    await waitFor(() => contexts.length === 1);
+    expect(contexts).toEqual([[failure, { command: "dispose", reason: undefined }]]);
   });
 
   it("routes asynchronous abort cleanup failure to the static diagnostic", async () => {
@@ -773,7 +875,8 @@ describe("useResource", () => {
     controller.openStarted.subscribe(() => { throw failure; });
     expect(() => controller.open()).toThrow(failure);
     expect(open).not.toHaveBeenCalled();
-    await waitFor(() => outputOf<ReturnType<typeof Model>>(root)[0].phase === "closed");
+    await Promise.resolve();
+    await Promise.resolve();
     expect(outputOf<ReturnType<typeof Model>>(root)[0]).toEqual({ phase: "closed", closedBy: "initial" });
     root.dispose();
   });
@@ -801,5 +904,212 @@ describe("useResource", () => {
     expect(() => escaped?.open()).toThrow(/stale during useResource open/);
     expect(warning).toHaveBeenCalledTimes(1);
     warning.mockRestore();
+  });
+
+  function alternating() {
+    const opens: Array<ReturnType<typeof deferred<object>>> = [];
+    const closes: Array<ReturnType<typeof deferred<void>>> = [];
+    const Resource = Behavon.createResource({
+      open: () => { const next = deferred<object>(); opens.push(next); return next.promise; },
+      close: () => { const next = deferred<void>(); closes.push(next); return next.promise; },
+      abort: () => undefined,
+    });
+    function Model() { const value = Behavon.useResource(Resource, undefined); return value; }
+    const root = Behavon.createModel(Model, undefined);
+    const controller = outputOf<ReturnType<typeof Model>>(root)[1];
+    const events: string[] = [];
+    for (const name of ["openRequested", "openStarted", "opened", "openFailed", "closeRequested", "closeStarted", "closed"] as const) {
+      controller[name].subscribe(() => { events.push(name); });
+    }
+    const snapshot = () => outputOf<ReturnType<typeof Model>>(root)[0];
+    return { root, controller, opens, closes, events, snapshot };
+  }
+
+  it("runs a third open after the queued close instead of coalescing it", async () => {
+    const { root, controller, opens, closes, snapshot } = alternating();
+    const first = controller.open();
+    const second = controller.close();
+    const third = controller.open();
+    expect([first.execution, second.execution, third.execution]).toEqual(["started", "queued", "queued"]);
+    expect(third.operation).not.toBe(first.operation);
+    opens[0].resolve({});
+    await waitFor(() => closes.length === 1);
+    expect(first.getResult()).toEqual({ status: "succeeded", outcome: "opened" });
+    expect(third.getResult()).toEqual({ status: "pending" });
+    closes[0].resolve();
+    await waitFor(() => opens.length === 2);
+    expect(second.getResult()).toEqual({ status: "succeeded", outcome: "closed" });
+    opens[1].resolve({});
+    await waitFor(() => third.getResult().status !== "pending");
+    expect(third.getResult()).toEqual({ status: "succeeded", outcome: "opened" });
+    await waitFor(() => snapshot().phase === "open");
+    expect(opens).toHaveLength(2);
+    expect(closes).toHaveLength(1);
+    root.dispose();
+  });
+
+  it("runs a third close after the queued open", async () => {
+    const { root, controller, opens, closes, snapshot } = alternating();
+    controller.open();
+    opens[0].resolve({});
+    await waitFor(() => snapshot().phase === "open");
+    const first = controller.close();
+    const second = controller.open();
+    const third = controller.close();
+    expect([first.execution, second.execution, third.execution]).toEqual(["started", "queued", "queued"]);
+    expect(third.operation).not.toBe(first.operation);
+    closes[0].resolve();
+    await waitFor(() => opens.length === 2);
+    opens[1].resolve({});
+    await waitFor(() => closes.length === 2);
+    closes[1].resolve();
+    await waitFor(() => third.getResult().status !== "pending");
+    expect([first.getResult(), second.getResult(), third.getResult()]).toEqual([
+      { status: "succeeded", outcome: "closed" },
+      { status: "succeeded", outcome: "opened" },
+      { status: "succeeded", outcome: "closed" },
+    ]);
+    await waitFor(() => snapshot().phase === "closed");
+    expect(snapshot()).toEqual({ phase: "closed", closedBy: "close" });
+    root.dispose();
+  });
+
+  it("keeps every alternating command in order", () => {
+    const Resource = Behavon.createResource({ open: () => ({}), close: () => undefined, abort: () => undefined });
+    function Model() { const value = Behavon.useResource(Resource, undefined); return value; }
+    const root = Behavon.createModel(Model, undefined);
+    const controller = outputOf<ReturnType<typeof Model>>(root)[1];
+    const events: string[] = [];
+    for (const name of ["openRequested", "openStarted", "opened", "closeRequested", "closeStarted", "closed"] as const) {
+      controller[name].subscribe(() => { events.push(name); });
+    }
+    const requests: Array<ReturnType<typeof controller.open>> = [];
+    // The first openStarted listener issues the rest while the first open is still in flight.
+    let issued = false;
+    controller.openStarted.subscribe(() => {
+      if (issued) return;
+      issued = true;
+      requests.push(controller.close(), controller.open(), controller.close());
+    });
+    const first = controller.open();
+    expect([first.execution, ...requests.map(request => request.execution)]).toEqual(["started", "queued", "queued", "queued"]);
+    expect([first.getResult(), ...requests.map(request => request.getResult())]).toEqual([
+      { status: "succeeded", outcome: "opened" },
+      { status: "succeeded", outcome: "closed" },
+      { status: "succeeded", outcome: "opened" },
+      { status: "succeeded", outcome: "closed" },
+    ]);
+    expect(events).toEqual([
+      "openRequested", "openStarted", "closeRequested", "openRequested", "closeRequested",
+      "opened", "closeStarted", "closed", "openStarted", "opened", "closeStarted", "closed",
+    ]);
+    root.dispose();
+  });
+
+  it("still coalesces a repeated command into the last pending operation", async () => {
+    const { root, controller, opens, closes, snapshot } = alternating();
+    const first = controller.open();
+    controller.close();
+    const third = controller.open();
+    const fourth = controller.open();
+    expect(third.execution).toBe("queued");
+    expect(fourth.execution).toBe("coalesced");
+    expect(fourth.operation).toBe(third.operation);
+    expect(fourth.operation).not.toBe(first.operation);
+    opens[0].resolve({});
+    await waitFor(() => closes.length === 1);
+    closes[0].resolve();
+    await waitFor(() => opens.length === 2);
+    opens[1].resolve({});
+    await waitFor(() => fourth.getResult().status !== "pending");
+    expect(third.getResult()).toEqual({ status: "succeeded", outcome: "opened" });
+    expect(fourth.getResult()).toEqual({ status: "succeeded", outcome: "opened" });
+    await waitFor(() => snapshot().phase === "open");
+    root.dispose();
+  });
+
+  it("supersedes every pending operation on abort", async () => {
+    const { root, controller, opens, closes, snapshot } = alternating();
+    const first = controller.open();
+    const second = controller.close();
+    const third = controller.open();
+    expect(third.execution).toBe("queued");
+    const abort = controller.abort("stop");
+    for (const request of [first, second, third]) {
+      expect(request.getResult()).toEqual({ status: "superseded", by: "abort" });
+    }
+    expect(abort.getResult()).toEqual({ status: "succeeded", outcome: "aborted" });
+    opens[0].resolve({});
+    await waitFor(() => snapshot().phase === "closed");
+    await Promise.resolve();
+    expect(snapshot()).toEqual({ phase: "closed", closedBy: "abort", reason: "stop" });
+    expect(opens).toHaveLength(1);
+    expect(closes).toHaveLength(0);
+    root.dispose();
+  });
+
+  it("starts the later open after the first open fails", async () => {
+    const { root, controller, opens, closes, snapshot } = alternating();
+    const failure = new Error("first open failed");
+    const first = controller.open();
+    const second = controller.close();
+    const third = controller.open();
+    expect(third.execution).toBe("queued");
+    opens[0].reject(failure);
+    await waitFor(() => opens.length === 2);
+    expect(first.getResult()).toEqual({ status: "failed", error: failure });
+    expect(second.getResult()).toEqual({ status: "succeeded", outcome: "alreadyClosed" });
+    expect(third.getResult()).toEqual({ status: "pending" });
+    opens[1].resolve({});
+    await waitFor(() => third.getResult().status !== "pending");
+    expect(third.getResult()).toEqual({ status: "succeeded", outcome: "opened" });
+    await waitFor(() => snapshot().phase === "open");
+    expect(closes).toHaveLength(0);
+    root.dispose();
+  });
+
+  it("queues an open issued from a closeRequested listener behind that close", async () => {
+    const { root, controller, opens, closes, snapshot } = alternating();
+    controller.open();
+    opens[0].resolve({});
+    await waitFor(() => snapshot().phase === "open");
+    let inner: ReturnType<typeof controller.open> | undefined;
+    controller.closeRequested.subscribe(() => { inner ??= controller.open(); });
+    const outer = controller.close();
+    expect(outer.execution).toBe("started");
+    expect(inner?.execution).toBe("queued");
+    closes[0].resolve();
+    await waitFor(() => opens.length === 2);
+    expect(outer.getResult()).toEqual({ status: "succeeded", outcome: "closed" });
+    opens[1].resolve({});
+    await waitFor(() => inner?.getResult().status !== "pending");
+    expect(inner?.getResult()).toEqual({ status: "succeeded", outcome: "opened" });
+    await waitFor(() => snapshot().phase === "open");
+    expect(closes).toHaveLength(1);
+    root.dispose();
+  });
+
+  it("queues a close issued from a closed listener behind the queued open", async () => {
+    const { root, controller, opens, closes, snapshot } = alternating();
+    controller.open();
+    opens[0].resolve({});
+    await waitFor(() => snapshot().phase === "open");
+    let inner: ReturnType<typeof controller.close> | undefined;
+    controller.closed.subscribe(() => { inner ??= controller.close(); });
+    controller.close();
+    const reopen = controller.open();
+    expect(reopen.execution).toBe("queued");
+    closes[0].resolve();
+    await waitFor(() => opens.length === 2);
+    expect(inner?.execution).toBe("queued");
+    opens[1].resolve({});
+    await waitFor(() => closes.length === 2);
+    expect(reopen.getResult()).toEqual({ status: "succeeded", outcome: "opened" });
+    closes[1].resolve();
+    await waitFor(() => inner?.getResult().status !== "pending");
+    expect(inner?.getResult()).toEqual({ status: "succeeded", outcome: "closed" });
+    await waitFor(() => snapshot().phase === "closed");
+    expect(snapshot()).toEqual({ phase: "closed", closedBy: "close" });
+    root.dispose();
   });
 });

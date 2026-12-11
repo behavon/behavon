@@ -8,7 +8,7 @@ import { createSimulation } from "./simulation";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("MarketView", () => {
   it("advances a step and shows the prices, the traders, and the orders of that step", async () => {

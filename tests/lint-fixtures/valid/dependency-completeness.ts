@@ -43,6 +43,21 @@ export function DependencyCompletenessModel(input: Input): undefined {
   Behavon.useEffect(() => void derived, [derived, input.step]);
   return undefined;
 }
+
+export function ParameterDefaultsAndFixedFunctionsModel(input: number): readonly [() => number, number, number] {
+  const [, setValue] = Behavon.useState(0);
+  const withDefault = Behavon.useCallback((value = input) => value, [input]);
+  const constantDefault = Behavon.useCallback((value = 1) => value, []);
+  const setterDefault = Behavon.useCallback((set = setValue) => set(1), [setValue]);
+  setterDefault();
+  constantDefault();
+  const compute = () => input;
+  const computed = Behavon.useMemo(compute, [input]);
+  let reassigned = () => 0;
+  reassigned = () => input;
+  const listed = Behavon.useMemo(reassigned, [reassigned]);
+  return [withDefault, computed, listed];
+}
 import type { Model, Signal as PortOnlySignal, Slot as PortOnlySlot } from "behavon";
 type DependencyCompletenessModelPortType = { "signal": PortOnlySignal<any>; "slot": PortOnlySlot<any>; "update": PortOnlySignal<any> };
 const dependencyCompletenessModelPort = Behavon.createPort<DependencyCompletenessModelPortType>({ "signal": Behavon.SignalType(), "slot": Behavon.SlotType(), "update": Behavon.SignalType() });

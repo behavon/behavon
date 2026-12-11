@@ -74,3 +74,13 @@ export function ReactReassignedStableCapabilityOracle(props: {
   React.useEffect(() => setValue(1), []);
   return null;
 }
+
+export function ReactOptionalChainingOracle(props?: {
+  readonly user?: { readonly id: string; readonly format?: () => string };
+  readonly extra?: string;
+}): null {
+  React.useMemo(() => props?.user?.id, []);
+  React.useMemo(() => [props?.user?.id, props?.extra], [props?.user?.id]);
+  React.useMemo(() => props?.user?.format?.(), []);
+  return null;
+}

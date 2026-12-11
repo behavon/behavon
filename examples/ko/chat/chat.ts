@@ -35,6 +35,7 @@ export interface ChatInput {
   readonly url: string;
   /** The name sent with each message. */
   readonly name: string;
+  readonly createSocket?: (url: string) => WebSocket;
 }
 
 const statusOf = { opening: "connecting", open: "connected", closing: "closing", closed: "disconnected" } as const;
@@ -50,9 +51,9 @@ function parse(data: string): ChatMessage {
 
 /** Connects when created, receives messages while connected, and disconnects when disposed. */
 export const Chat: Model<ChatInput, ChatStatus, ChatPort> = (input) => {
-  const { url, name } = input;
+  const { url, name, createSocket } = input;
   const viewId = Behavon.useExport(chatPort, "view");
-  const socketInput = Behavon.useMemo(() => ({ url }), [url]);
+  const socketInput = Behavon.useMemo(() => ({ url, createSocket }), [createSocket, url]);
   const [connection, socket] = Behavon.useResource(ChatSocket, socketInput);
   const [messages, setMessages] = Behavon.useState<readonly ChatMessage[]>([]);
   const status = statusOf[connection.phase];

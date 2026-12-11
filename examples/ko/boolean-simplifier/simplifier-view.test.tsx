@@ -8,7 +8,7 @@ import { SimplifierView } from "./simplifier-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 async function mount() {
   const simplifier = Behavon.createModel(Simplifier, and(or(false, "p"), not(not(true))));

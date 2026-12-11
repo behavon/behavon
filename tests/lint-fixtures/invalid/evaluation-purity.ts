@@ -462,3 +462,17 @@ type DirectStoredManagedCallbackModelPortType = { "stored.callback.signal": Port
 const directStoredManagedCallbackModelPort = Behavon.createPort<DirectStoredManagedCallbackModelPortType>({ "stored.callback.signal": Behavon.SignalType() });
 type AsyncTransactionRunModelPortType = { "asyncTransaction": PortOnlySignal<any> };
 const asyncTransactionRunModelPort = Behavon.createPort<AsyncTransactionRunModelPortType>({ "asyncTransaction": Behavon.SignalType() });
+
+let anonymousHookEvaluationCount = 0;
+const useAnonymousFunctionExportedBySpecifier = function (): number {
+  anonymousHookEvaluationCount += 1;
+  return 1;
+};
+export { useAnonymousFunctionExportedBySpecifier };
+export const hookNamedMethodCallingPublicHook = {
+  useThing(): number {
+    const [value] = Behavon.useState(0);
+    anonymousHookEvaluationCount += 1;
+    return value;
+  },
+};

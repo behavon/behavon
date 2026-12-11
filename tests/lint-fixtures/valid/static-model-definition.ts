@@ -296,3 +296,11 @@ export function createStaticModels(): void {
   imported.dispose();
   opaqueImportedHook.dispose();
 }
+
+// An import assignment of another module, or a type-only one of behavon, loads no Port factory.
+// @ts-expect-error An import assignment is CommonJS loading, which an ES module cannot use.
+import otherImportAssignment = require("other");
+import type typeOnlyImportAssignment = require("behavon");
+
+void otherImportAssignment;
+export type { typeOnlyImportAssignment };

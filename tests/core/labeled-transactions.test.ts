@@ -3,6 +3,7 @@ import Behavon from "behavon";
 import type { Model, ModelInstance, Signal, Slot, TransactionAccess, TransactionId } from "behavon";
 import { inspectModelInstanceForTests } from "../../src/internal/model-inspection";
 import { inspectMutableStateForTests, type MutableStateSubject } from "../../src/internal/mutable-observer";
+import { runtimeInspector } from "behavon/inspector";
 import { waitFor } from "../helpers";
 
 function outputOf<Value>(instance: object): Value {
@@ -116,7 +117,7 @@ describe("labeled transactions", () => {
     instance.dispose();
   });
 
-  it("queues an external labeled setter until rollback releases its lock", async () => {
+  it("rejects an external labeled setter while locked and allows it after rollback", async () => {
     interface Port {
       open: Signal;
       externalSet: Signal<[value: number]>;
@@ -151,10 +152,123 @@ describe("labeled transactions", () => {
     };
     const instance = Behavon.createModel(Model, undefined);
     instance.open();
-    instance.externalSet(7);
+    expect(() => instance.externalSet(7)).toThrow(/locked state/);
     expect(outputOf(instance as object)).toBe(0);
     instance.cancel();
+    instance.externalSet(7);
     await waitFor(() => outputOf(instance as object) === 7);
+    instance.dispose();
+  });
+
+  it("keeps the lock after a throw outside run following start, until rollback by id or Model termination (REVIEW-117)", async () => {
+    interface Port {
+      open: Signal;
+      tryOpen: Signal;
+      externalSet: Signal<[value: number]>;
+      cancel: Signal;
+    }
+    const port = Behavon.createPort<Port>({
+      open: Behavon.SignalType(),
+      tryOpen: Behavon.SignalType(),
+      externalSet: Behavon.SignalType(),
+      cancel: Behavon.SignalType(),
+    });
+    const states = Behavon.createId({ value: Behavon.StateType<number>() });
+    const failure = new Error("thrown after start");
+    const Model: Model<undefined, number, Port> = () => {
+      const [value, setValue] = Behavon.useLabelState(states.value, 0);
+      const active = Behavon.useMutable<TransactionId | undefined>(undefined);
+      const open = Behavon.useCallback(() => {
+        const id = Behavon.createId();
+        active.set(id);
+        Behavon.transaction.start(id, [states.value]);
+        throw failure;
+      }, []);
+      const tryOpen = Behavon.useCallback(() => {
+        const id = Behavon.createId();
+        Behavon.transaction.start(id, [states.value]);
+        Behavon.transaction.rollback(id);
+      }, []);
+      const externalSet = Behavon.useCallback((next: number) => setValue(next), [setValue]);
+      const cancel = Behavon.useCallback(() => {
+        const id = active.get();
+        if (id !== undefined) Behavon.transaction.rollback(id);
+      }, []);
+      Behavon.useSignal(port, "open", open);
+      Behavon.useExport(port, "open");
+      Behavon.useSignal(port, "tryOpen", tryOpen);
+      Behavon.useExport(port, "tryOpen");
+      Behavon.useSignal(port, "externalSet", externalSet);
+      Behavon.useExport(port, "externalSet");
+      Behavon.useSignal(port, "cancel", cancel);
+      Behavon.useExport(port, "cancel");
+      return value;
+    };
+
+    const first = Behavon.createModel(Model, undefined);
+    expect(() => first.open()).toThrow(failure);
+    expect(() => first.externalSet(7)).toThrow(/locked state/);
+    expect(() => first.tryOpen()).toThrow(/relock/);
+    first.cancel();
+    expect(() => first.tryOpen()).not.toThrow();
+    first.externalSet(7);
+    await waitFor(() => outputOf(first as object) === 7);
+
+    expect(() => first.open()).toThrow(failure);
+    expect(() => first.dispose()).not.toThrow();
+  });
+
+  it("rejects a render-phase labeled setter when its StateId is locked by an open transaction (BUG-044)", async () => {
+    interface Port {
+      open: Signal;
+      bump: Signal;
+      cancel: Signal;
+    }
+    const port = Behavon.createPort<Port>({
+      open: Behavon.SignalType(),
+      bump: Behavon.SignalType(),
+      cancel: Behavon.SignalType(),
+    });
+    const states = Behavon.createId({ x: Behavon.StateType<number>() });
+    let renderError: unknown;
+    const Model: Model<undefined, readonly [number, number], Port> = () => {
+      const [x, setX] = Behavon.useLabelState(states.x, 0);
+      const [p, setP] = Behavon.useState(0);
+      const active = Behavon.useMutable<TransactionId | undefined>(undefined);
+      if (p === 1 && x === 0) {
+        try {
+          setX(99);
+        } catch (err) {
+          // eslint-disable-next-line behavon-hooks/evaluation-purity -- test-only capture
+          renderError = err;
+        }
+      }
+      const open = Behavon.useCallback(() => {
+        const id = Behavon.createId();
+        active.set(id);
+        Behavon.transaction.start(id, [states.x]);
+      }, []);
+      const bump = Behavon.useCallback(() => setP(1), [setP]);
+      const cancel = Behavon.useCallback(() => {
+        const id = active.get();
+        if (id !== undefined) Behavon.transaction.rollback(id);
+      }, []);
+      Behavon.useSignal(port, "open", open);
+      Behavon.useExport(port, "open");
+      Behavon.useSignal(port, "bump", bump);
+      Behavon.useExport(port, "bump");
+      Behavon.useSignal(port, "cancel", cancel);
+      Behavon.useExport(port, "cancel");
+      return [p, x] as const;
+    };
+    const instance = Behavon.createModel(Model, undefined);
+    instance.open();
+    instance.bump();
+    await waitFor(() => renderError !== undefined);
+    expect(renderError).toBeInstanceOf(Error);
+    expect((renderError as Error).message).toMatch(/locked state/);
+    expect(outputOf(instance as object)).toEqual([1, 0]);
+    instance.cancel();
     instance.dispose();
   });
 
@@ -529,6 +643,39 @@ describe("labeled transactions", () => {
     expect(outputOf(second as object)).toBe(2);
     first.dispose();
     second.dispose();
+  });
+
+  it.each(["commit", "rollback"] as const)("rejects a second start with the same TransactionId on the same Model after %s", (ending) => {
+    interface Port {
+      open: Signal;
+      finish: Signal;
+    }
+    const port = Behavon.createPort<Port>({
+      open: Behavon.SignalType(),
+      finish: Behavon.SignalType(),
+    });
+    const stateIds = Behavon.createId({ value: Behavon.StateType<number>() });
+    const sharedId = Behavon.createId();
+    const Model: Model<undefined, number, Port> = () => {
+      const [value] = Behavon.useLabelState(stateIds.value, 0);
+      const open = Behavon.useCallback(() => {
+        Behavon.transaction.start(sharedId, [stateIds.value]);
+      }, []);
+      const finish = Behavon.useCallback(() => {
+        if (ending === "commit") Behavon.transaction.commit(sharedId);
+        else Behavon.transaction.rollback(sharedId);
+      }, []);
+      Behavon.useSignal(port, "open", open);
+      Behavon.useExport(port, "open");
+      Behavon.useSignal(port, "finish", finish);
+      Behavon.useExport(port, "finish");
+      return value;
+    };
+    const model = Behavon.createModel(Model, undefined);
+    model.open();
+    model.finish();
+    expect(() => model.open()).toThrow(/cannot reuse a TransactionId/);
+    model.dispose();
   });
 
   it("rejects cross-owner run and rollback without current-root provenance authority", () => {
@@ -1147,5 +1294,650 @@ describe("transaction run get and set", () => {
     expect(outputOf(bank as object)).toBe(1);
     bank.dispose();
     account.dispose();
+  });
+
+  // BUG-095: a joined commit that fails while evaluating another Model must not strand the work
+  // that was already pending on a surviving participant.
+  describe("pending work of a surviving participant after a failed joined commit", () => {
+    type PendingKind = "none" | "arrayState" | "state" | "reducer";
+    interface SurvivorPort {
+      write: Signal;
+      bump: Signal;
+    }
+    interface FailingPort {
+      go: Signal;
+    }
+    interface SourcePort {
+      set: Signal<[value: number]>;
+    }
+    interface PusherPort {
+      push: Signal<[value: number]>;
+    }
+
+    function createParticipants(kind: PendingKind, fails: boolean) {
+      const failure = new Error("joined commit evaluation failed");
+      const states = Behavon.createId({
+        survivor: Behavon.StateType<number>(),
+        failing: Behavon.StateType<number>(),
+      });
+      const survivorPort = Behavon.createPort<SurvivorPort>({
+        write: Behavon.SignalType(),
+        bump: Behavon.SignalType(),
+      });
+      const failingPort = Behavon.createPort<FailingPort>({ go: Behavon.SignalType() });
+      const sourcePort = Behavon.createPort<SourcePort>({ set: Behavon.SignalType() });
+      const sourceStates = Behavon.createId({ value: Behavon.StateType<number>() });
+      const Source: Model<undefined, number, SourcePort> = () => {
+        const [value] = Behavon.useLabelState(sourceStates.value, 0);
+        const set = Behavon.useCallback((next: number) => {
+          const id = Behavon.createId();
+          Behavon.transaction.start(id, [sourceStates.value]);
+          Behavon.transaction.run(id, (access) => access.set(sourceStates.value, next));
+          Behavon.transaction.commit(id);
+        }, []);
+        Behavon.useSignal(sourcePort, "set", set);
+        Behavon.useExport(sourcePort, "set");
+        return value;
+      };
+      const source = Behavon.createModel(Source, undefined);
+
+      const Survivor: Model<number, readonly [value: number, input: number, observed: number, bumps: number], SurvivorPort> = (input) => {
+        const [bumps] = Behavon.useLabelState(states.survivor, 0);
+        const [column, setAt] = Behavon.useArrayState(() => [0]);
+        const [plain, setPlain] = Behavon.useState(0);
+        const [reduced, dispatch] = Behavon.useReducer((_state: number, next: number) => next, 0);
+        const [observed] = Behavon.useModel(source);
+        const write = Behavon.useCallback(() => {
+          if (kind === "arrayState") setAt([0], 5);
+          else if (kind === "state") setPlain(5);
+          else if (kind === "reducer") dispatch(5);
+        }, [dispatch, setAt, setPlain]);
+        Behavon.useSignal(survivorPort, "write", write);
+        Behavon.useExport(survivorPort, "write");
+        const bump = Behavon.useCallback(() => {
+          const id = Behavon.createId();
+          Behavon.transaction.start(id, [states.survivor]);
+          Behavon.transaction.run(id, ({ set }) => set(states.survivor, (n) => n + 1));
+          Behavon.transaction.commit(id);
+        }, []);
+        Behavon.useSignal(survivorPort, "bump", bump);
+        Behavon.useExport(survivorPort, "bump");
+        const value = kind === "arrayState" ? column[0] : kind === "state" ? plain : reduced;
+        return [value, input, observed, bumps] as const;
+      };
+
+      const Failing: Model<ModelInstance<number, unknown, SurvivorPort>, number, FailingPort> = (survivor) => {
+        const [flag] = Behavon.useLabelState(states.failing, 0);
+        const go = Behavon.useCallback(() => {
+          const id = Behavon.createId();
+          Behavon.transaction.start(id, [states.failing]);
+          Behavon.transaction.run(id, ({ set }) => {
+            set(states.failing, 1);
+            survivor.bump();
+          });
+          Behavon.transaction.commit(id);
+        }, [survivor]);
+        Behavon.useSignal(failingPort, "go", go);
+        Behavon.useExport(failingPort, "go");
+        if (fails && flag === 1) throw failure;
+        return flag;
+      };
+
+      const survivor = Behavon.createModel(Survivor, 0);
+      const failing = Behavon.createModel(Failing, survivor);
+      return {
+        failure,
+        survivor,
+        failing,
+        source,
+        dispose() {
+          survivor.dispose();
+          source.dispose();
+        },
+      };
+    }
+
+    async function settle(): Promise<void> {
+      for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+    }
+
+    it.each(["arrayState", "state", "reducer"] as const)(
+      "applies a %s update queued before the transaction",
+      async (kind) => {
+        const { failure, survivor, failing, dispose } = createParticipants(kind, true);
+        survivor.write();
+        expect(() => failing.go()).toThrow(failure);
+        // The failed Model is disposed and left unscheduled; the survivor keeps its schedule.
+        expect(inspectModelInstanceForTests(failing as object).status).toBe("disposed");
+        expect(inspectModelInstanceForTests(failing as object).scheduled).toBe(false);
+        expect(inspectModelInstanceForTests(survivor as object).scheduled).toBe(true);
+        await settle();
+        // The queued update is applied once, and the rolled-back transaction change is not.
+        expect(outputOf<readonly number[]>(survivor as object)).toEqual([5, 0, 0, 0]);
+        dispose();
+      },
+    );
+
+    it("applies an input update queued before the transaction", async () => {
+      const pusherPort = Behavon.createPort<PusherPort>({ push: Behavon.SignalType() });
+      const { failure, survivor, failing, dispose } = createParticipants("none", true);
+      const Pusher: Model<typeof survivor, number, PusherPort> = (target) => {
+        const [, setInput] = Behavon.useModel(target);
+        const push = Behavon.useCallback((value: number) => setInput(value), [setInput]);
+        Behavon.useSignal(pusherPort, "push", push);
+        Behavon.useExport(pusherPort, "push");
+        return 0;
+      };
+      const pusher = Behavon.createModel(Pusher, survivor);
+      pusher.push(5);
+      expect(() => failing.go()).toThrow(failure);
+      await settle();
+      expect(outputOf<readonly number[]>(survivor as object)[1]).toBe(5);
+      pusher.dispose();
+      dispose();
+    });
+
+    it("re-evaluates for an observed Model that committed before the transaction", async () => {
+      const { failure, survivor, failing, source, dispose } = createParticipants("none", true);
+      source.set(5);
+      expect(inspectModelInstanceForTests(survivor as object).independentActivationRequired).toBe(true);
+      expect(() => failing.go()).toThrow(failure);
+      expect(inspectModelInstanceForTests(survivor as object).independentActivationRequired).toBe(true);
+      await settle();
+      expect(outputOf<readonly number[]>(survivor as object)[2]).toBe(5);
+      dispose();
+    });
+
+    it("applies the queued update while an inspector subscriber is attached", async () => {
+      const events: string[] = [];
+      const unsubscribe = runtimeInspector.subscribe((event) => { events.push(event.type); });
+      try {
+        const { failure, survivor, failing, dispose } = createParticipants("arrayState", true);
+        survivor.write();
+        expect(() => failing.go()).toThrow(failure);
+        await settle();
+        expect(outputOf<readonly number[]>(survivor as object)).toEqual([5, 0, 0, 0]);
+        expect(events).toContain("transaction-rolledback");
+        dispose();
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it("does not schedule a survivor that had nothing pending", async () => {
+      const { failure, survivor, failing, dispose } = createParticipants("state", true);
+      expect(() => failing.go()).toThrow(failure);
+      expect(inspectModelInstanceForTests(survivor as object).scheduled).toBe(false);
+      await settle();
+      expect(outputOf<readonly number[]>(survivor as object)).toEqual([0, 0, 0, 0]);
+      dispose();
+    });
+
+    it("keeps applying a queued update when the joined commit succeeds", async () => {
+      const { survivor, failing, dispose } = createParticipants("arrayState", false);
+      survivor.write();
+      failing.go();
+      await settle();
+      expect(outputOf<readonly number[]>(survivor as object)).toEqual([5, 0, 0, 1]);
+      failing.dispose();
+      dispose();
+    });
+  });
+});
+
+describe("REVIEW-181: TransactionId records", () => {
+  it("creates a TransactionId as a frozen empty plain object that only createId() makes", () => {
+    const id = Behavon.createId();
+    expect(Object.isFrozen(id)).toBe(true);
+    expect(Object.getPrototypeOf(id)).toBe(Object.prototype);
+    expect(Reflect.ownKeys(id)).toEqual([]);
+    expect(Behavon.createId()).not.toBe(id);
+  });
+
+  it.each(["commit", "rollback"] as const)("reports every call on a TransactionId ended by %s as inactive", (ending) => {
+    interface Port {
+      open: Signal;
+      finish: Signal;
+      probe: Signal<[api: "run" | "commit" | "rollback", report: (message: string) => void]>;
+    }
+    const port = Behavon.createPort<Port>({
+      open: Behavon.SignalType(),
+      finish: Behavon.SignalType(),
+      probe: Behavon.SignalType(),
+    });
+    const stateIds = Behavon.createId({ value: Behavon.StateType<number>() });
+    const id = Behavon.createId();
+    const Target: Model<undefined, number, Port> = () => {
+      const [value] = Behavon.useLabelState(stateIds.value, 0);
+      const open = Behavon.useCallback(() => Behavon.transaction.start(id, [stateIds.value]), []);
+      const finish = Behavon.useCallback(() => {
+        if (ending === "commit") Behavon.transaction.commit(id);
+        else Behavon.transaction.rollback(id);
+      }, []);
+      const probe = Behavon.useCallback((api: "run" | "commit" | "rollback", report: (message: string) => void) => {
+        try {
+          if (api === "run") Behavon.transaction.run(id, () => undefined);
+          else if (api === "commit") Behavon.transaction.commit(id);
+          else Behavon.transaction.rollback(id);
+          report("no error");
+        } catch (error: unknown) {
+          report((error as Error).message);
+        }
+      }, []);
+      Behavon.useSignal(port, "open", open);
+      Behavon.useExport(port, "open");
+      Behavon.useSignal(port, "finish", finish);
+      Behavon.useExport(port, "finish");
+      Behavon.useSignal(port, "probe", probe);
+      Behavon.useExport(port, "probe");
+      return value;
+    };
+    const model = Behavon.createModel(Target, undefined);
+    model.open();
+    model.finish();
+    const messages: string[] = [];
+    for (const api of ["run", "commit", "rollback"] as const) model.probe(api, (message) => messages.push(message));
+    expect(messages).toEqual([
+      "Behavon.transaction.run requires an active TransactionId",
+      "Behavon.transaction.commit requires an active TransactionId",
+      "Behavon.transaction.rollback requires an active TransactionId",
+    ]);
+    const other = Behavon.createModel(Target, undefined);
+    const otherMessages: string[] = [];
+    other.probe("run", (message) => otherMessages.push(message));
+    expect(otherMessages).toEqual(["Behavon.transaction.run requires a TransactionId started by the current Model instance"]);
+    model.dispose();
+    other.dispose();
+  });
+});
+
+describe("transaction.atomic", () => {
+  const { atomic } = Behavon.transaction;
+  const ids = Behavon.createId({
+    a: Behavon.StateType<number>(),
+    b: Behavon.StateType<number>(),
+    fn: Behavon.StateType<() => number>(),
+  });
+  type Action = (write: (value: number) => void) => void;
+  type Port = { go: Signal<[Action]> };
+  const port = Behavon.createPort<Port>({ go: Behavon.SignalType() });
+
+  function expectSameError(action: () => void, failure: Error) {
+    let thrown: unknown;
+    try {
+      action();
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBe(failure);
+  }
+
+  function setup(observe?: (a: number) => void, effect?: (a: number) => void) {
+    let callback!: (action: Action) => void;
+    const Probe: Model<undefined, readonly [number, number, () => number], Port> = () => {
+      const [a, write] = Behavon.useLabelState(ids.a, 0);
+      const [b] = Behavon.useLabelState(ids.b, 0);
+      const [fn] = Behavon.useLabelState(ids.fn, () => () => 0);
+      const go = Behavon.useCallback((action: Action) => action(write), [write]);
+      Behavon.useSignal(port, "go", go);
+      Behavon.useExport(port, "go");
+      Behavon.useEffect(() => { callback = go; }, [go]);
+      Behavon.useEffect(() => { effect?.(a); }, [a]);
+      observe?.(a);
+      return [a, b, fn] as const;
+    };
+    const model = Behavon.createModel(Probe, undefined);
+    const read = () => outputOf<readonly [number, number, () => number]>(model as object);
+    const values = () => read().slice(0, 2);
+    const checkUnlocked = () => model.go(() => {
+      expect(atomic([ids.a, ids.b], () => true)).toBe(true);
+    });
+    return { model, read, values, checkUnlocked, callback };
+  }
+
+  it.each([true, false, undefined, 1, "yes", {}, null, Object(true), Symbol(), [], Infinity, -0, NaN])(
+    "commits synchronously only for literal true (%s)", (decision) => {
+      const t = setup();
+      t.model.go(() => {
+        const result = atomic([ids.a, ids.b], ({ set }) => {
+          set(ids.a, 1);
+          set(ids.b, 2);
+          return decision as boolean;
+        });
+        expect(result).toBe(decision === true);
+      });
+      expect(t.values()).toEqual(decision === true ? [1, 2] : [0, 0]);
+      t.checkUnlocked();
+      t.model.dispose();
+    },
+  );
+
+  it("preserves the thrown object and rejects a late write after an async body", async () => {
+    const t = setup();
+    const failure = new Error("body");
+    expectSameError(() => t.model.go(() => atomic([ids.a], ({ set }) => {
+      set(ids.a, 1);
+      throw failure;
+    })), failure);
+    const late = vi.fn();
+    const body = async ({ set }: TransactionAccess) => {
+      set(ids.a, 2);
+      await Promise.resolve();
+      try {
+        set(ids.a, 3);
+      } catch (error) {
+        late(error);
+      }
+      return true;
+    };
+    expect(() => t.model.go(() => atomic([ids.a], body as never))).toThrow(/synchronous body/);
+    await Promise.resolve();
+    expect(late).toHaveBeenCalledWith(expect.objectContaining({
+      message: expect.stringMatching(/only while its run body executes/),
+    }));
+    expect(t.values()).toEqual([0, 0]);
+    t.checkUnlocked();
+    t.model.dispose();
+  });
+
+  it.each([[false, true], [true, false], [true, true]])(
+    "isolates joined writes with inner %s and outer %s", (inner, outer) => {
+      const t = setup();
+      t.model.go((write) => {
+        expect(atomic([ids.a], ({ get, set }) => {
+          set(ids.a, 1);
+          expect(atomic([ids.a, ids.b], (access) => {
+            access.set(ids.a, access.get(ids.a) + 10);
+            access.set(ids.b, 5);
+            return inner;
+          })).toBe(inner);
+          expect(get(ids.a)).toBe(inner ? 11 : 1);
+          expect(() => write(3)).toThrow(/locked state/);
+          expect(t.values()).toEqual([0, 0]);
+          return outer;
+        })).toBe(outer);
+      });
+      expect(t.values()).toEqual(!outer ? [0, 0] : inner ? [11, 5] : [1, 0]);
+      t.checkUnlocked();
+      t.model.dispose();
+    },
+  );
+
+  it("discards only the failed joined scope when the outer body catches the error", () => {
+    const t = setup();
+    const failure = new Error("inner");
+    t.model.go(() => atomic([ids.a], ({ set }) => {
+      set(ids.a, 1);
+      expect(() => atomic([ids.a, ids.b], (access) => {
+        access.set(ids.a, 2);
+        access.set(ids.b, 3);
+        throw failure;
+      })).toThrow(failure);
+      return true;
+    }));
+    expect(t.values()).toEqual([1, 0]);
+    t.checkUnlocked();
+    t.model.dispose();
+  });
+
+  it.each([true, false])("defers joined changes to manual root decision %s", (commit) => {
+    const t = setup();
+    t.model.go(() => {
+      const id = Behavon.createId();
+      Behavon.transaction.start(id, [ids.a]);
+      Behavon.transaction.run(id, ({ set }) => {
+        set(ids.a, 1);
+        expect(atomic([ids.b], (access) => {
+          access.set(ids.b, 2);
+          return true;
+        })).toBe(true);
+      });
+      expect(t.values()).toEqual([0, 0]);
+      if (commit) Behavon.transaction.commit(id);
+      else Behavon.transaction.rollback(id);
+    });
+    expect(t.values()).toEqual(commit ? [1, 2] : [0, 0]);
+    t.checkUnlocked();
+    t.model.dispose();
+  });
+
+  it.each([true, false])("releases an unfinished manual scope on outer decision %s", (commit) => {
+    const t = setup();
+    const run = () => t.model.go(() => {
+      const result = atomic([ids.a], ({ set }) => {
+        set(ids.a, 1);
+        Behavon.transaction.start(Behavon.createId(), [ids.b]);
+        return commit;
+      });
+      expect(result).toBe(false);
+    });
+    if (commit) expect(run).toThrow(/active nested transaction/);
+    else run();
+    expect(t.values()).toEqual([0, 0]);
+    t.checkUnlocked();
+    t.model.dispose();
+  });
+
+  it("leaves a conflicting root usable and allows a disjoint atomic", () => {
+    const t = setup();
+    const id = Behavon.createId();
+    t.model.go(() => Behavon.transaction.start(id, [ids.a]));
+    expect(() => t.model.go(() => atomic([ids.b, ids.a], () => true))).toThrow(/held by another root/);
+    t.model.go(() => {
+      atomic([ids.b], ({ set }) => {
+        set(ids.b, 3);
+        return true;
+      });
+      Behavon.transaction.run(id, ({ set }) => set(ids.a, 2));
+      Behavon.transaction.commit(id);
+    });
+    expect(t.values()).toEqual([2, 3]);
+    t.checkUnlocked();
+    t.model.dispose();
+  });
+
+  it("validates all targets before locking, including sparse and throwing arrays", () => {
+    const t = setup();
+    const failure = new Error("second target");
+    const throwing = [ids.a, ids.b];
+    Object.defineProperty(throwing, 1, { get() { throw failure; } });
+    const body = vi.fn(() => true);
+    for (const states of [null, [ids.a, Behavon.createId()], [ids.a, Behavon.createId({
+      missing: Behavon.StateType<number>(),
+    }).missing], [ids.a, , ids.b], new Proxy(throwing, {})]) {
+      expect(() => t.model.go(() => atomic(states as never, body))).toThrow();
+      t.checkUnlocked();
+    }
+    expectSameError(() => t.model.go(() => atomic(throwing, body)), failure);
+    expect(() => t.model.go(() => atomic([ids.a], null as never))).toThrow(/function body/);
+    expect(body).not.toHaveBeenCalled();
+    t.model.go(() => expect(Reflect.apply(atomic, undefined, [new Proxy([ids.a, ids.a], {}), body])).toBe(true));
+    expect(body).toHaveBeenCalledTimes(1);
+    t.checkUnlocked();
+    t.model.dispose();
+  });
+
+  it("rejects unlocked access, direct setters and retained access", () => {
+    const t = setup();
+    for (const use of [(access: TransactionAccess) => access.get(ids.a),
+      (access: TransactionAccess) => access.set(ids.a, 1)]) {
+      expect(() => t.model.go(() => atomic([], (access) => {
+        use(access);
+        return true;
+      }))).toThrow(/locked by this transaction.start/);
+    }
+    for (const states of [[ids.a], []]) {
+      expect(() => t.model.go((write) => atomic(states, () => {
+        write(1);
+        return true;
+      }))).toThrow(/useLabelState setter/);
+    }
+    let saved!: TransactionAccess;
+    t.model.go(() => atomic([ids.a], (access) => {
+      saved = access;
+      return true;
+    }));
+    expect(() => saved.set(ids.a, 1)).toThrow(/only while its run body executes/);
+    expect(() => saved.get(ids.a)).toThrow(/only while its run body executes/);
+    expect(t.values()).toEqual([0, 0]);
+    t.checkUnlocked();
+    t.model.dispose();
+  });
+
+  it("requires a live managed callback outside Model evaluation", () => {
+    const run = () => atomic([], () => true);
+    const outside = /managed callback of a live Model/;
+    const evaluating = /while evaluating a Model/;
+    expect(run).toThrow(outside);
+    expect(() => Behavon.createModel(run, undefined)).toThrow(evaluating);
+    const t = setup(undefined, () => expect(run).toThrow(outside));
+    expect(() => Behavon.createModel(() => t.model.go(run), undefined)).toThrow(evaluating);
+    t.model.dispose();
+    expect(() => t.model.go(run)).toThrow(/disposed during endpoint lookup/);
+    expect(() => t.callback(run)).toThrow(outside);
+  });
+
+  it.each([true, false])("handles disposal during decision %s", (decision) => {
+    for (const disposeOwner of [true, false]) {
+      const t = setup();
+      const child = setup();
+      const run = () => t.model.go(() => {
+        expect(atomic([ids.a], ({ set }) => {
+          set(ids.a, 1);
+          child.model.go(() => atomic([ids.a], (access) => {
+            access.set(ids.a, 2);
+            return true;
+          }));
+          if (disposeOwner) t.model.dispose();
+          else child.model.dispose();
+          return decision;
+        })).toBe(false);
+      });
+      if (decision) expect(run).toThrow(/rolled back while its body ran/);
+      else run();
+      const survivor = disposeOwner ? child : t;
+      expect(survivor.values()).toEqual([0, 0]);
+      survivor.checkUnlocked();
+      survivor.model.dispose();
+    }
+  });
+
+  it("rolls back evaluation errors but preserves changes after Effect errors", () => {
+    const failure = new Error("failure");
+    const fail = (a: number) => { if (a === 1) throw failure; };
+    const evaluation = setup(fail);
+    const effect = setup(undefined, fail);
+    const cells = [evaluation, effect].map(({ model }) => inspectModelInstanceForTests(model as object).hooks.find(
+      (hook) => (hook as { kind?: string }).kind === "state",
+    ) as MutableStateSubject);
+    for (const t of [evaluation, effect]) {
+      expectSameError(() => t.model.go(() => atomic([ids.a], ({ set }) => {
+        set(ids.a, 1);
+        return true;
+      })), failure);
+    }
+    expect(() => evaluation.model.go(() => {})).toThrow(/disposed/);
+    expect(cells.map((cell) => cell.value)).toEqual([0, 1]);
+    expect(cells.map((cell) => inspectMutableStateForTests(cell).status)).toEqual(["released", "released"]);
+  });
+
+  it("includes a queued update and supports repeated commits", () => {
+    const t = setup();
+    t.model.go((write) => {
+      write(100);
+      for (let i = 0; i < 1000; i++) {
+        expect(atomic([ids.a], ({ get, set }) => {
+          expect(get(ids.a)).toBe(100 + i);
+          set(ids.a, (n) => n + 1);
+          return true;
+        })).toBe(true);
+      }
+    });
+    expect(t.values()).toEqual([1100, 0]);
+    t.model.dispose();
+  });
+
+  it("stores a function value and rolls back a throwing updater", () => {
+    const t = setup();
+    const fn = () => 7;
+    t.model.go(() => atomic([ids.fn], ({ set }) => {
+      set(ids.fn, () => fn);
+      return true;
+    }));
+    expect(t.read()[2]).toBe(fn);
+    const failure = new Error("updater");
+    expectSameError(() => t.model.go(() => atomic([ids.a, ids.b], ({ set }) => {
+      set(ids.b, 2);
+      set(ids.a, () => { throw failure; });
+      return true;
+    })), failure);
+    expect(t.values()).toEqual([0, 0]);
+    t.checkUnlocked();
+    t.model.dispose();
+  });
+
+  it.each([true, false])("defers plain updates until after decision %s", async (commit) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const model = Behavon.createModel<undefined, number[], Port>(() => {
+      const [a] = Behavon.useLabelState(ids.a, 0);
+      const [array, setAt] = Behavon.useArrayState(() => [0, 0]);
+      const [plain, write] = Behavon.useState(0);
+      const [reduced, dispatch] = Behavon.useReducer((_n: number, next: number) => next, 0);
+      const go = Behavon.useCallback(() => atomic([ids.a], ({ set }) => {
+        set(ids.a, 1);
+        setAt([0], 2);
+        setAt.unsafe((refs) => {
+          refs.array[1] = 3;
+          refs.dirty.mark(1);
+          return refs;
+        });
+        write(4);
+        dispatch(5);
+        return commit;
+      }), [setAt, write, dispatch]);
+      Behavon.useSignal(port, "go", go);
+      Behavon.useExport(port, "go");
+      return [a, ...array, plain, reduced];
+    }, undefined);
+    try {
+      model.go(() => {});
+      expect(outputOf(model as object)).toEqual([Number(commit), 0, 0, 0, 0]);
+      expect(warn).toHaveBeenCalledTimes(3);
+      await Promise.resolve();
+      expect(outputOf(model as object)).toEqual([Number(commit), 2, 3, 4, 5]);
+    } finally {
+      warn.mockRestore();
+      model.dispose();
+    }
+  });
+
+  it("evaluates the child before its parent once despite unrelated disposal", () => {
+    const order: string[] = [];
+    const child = setup(() => order.push("child"));
+    const recordParent = vi.fn(() => order.push("parent"));
+    const unrelated = setup();
+    const parent = Behavon.createModel<undefined, number[], Port>(() => {
+      const [values] = Behavon.useModel(child.model);
+      const [a] = Behavon.useLabelState(ids.a, 0);
+      const go = Behavon.useCallback(() => atomic([ids.a], ({ set }) => {
+        set(ids.a, 1);
+        child.model.go(() => atomic([ids.a], (access) => {
+          access.set(ids.a, 2);
+          return true;
+        }));
+        unrelated.model.dispose();
+        return true;
+      }), []);
+      Behavon.useSignal(port, "go", go);
+      Behavon.useExport(port, "go");
+      recordParent();
+      return [a, values[0]];
+    }, undefined);
+    order.length = 0;
+    parent.go(() => {});
+    expect(order).toEqual(["child", "parent"]);
+    expect(outputOf(parent as object)).toEqual([1, 2]);
+    parent.dispose();
+    child.model.dispose();
   });
 });

@@ -1,5 +1,7 @@
 # `useCallback(callback, dependencies)`
 
+[useListen](./useListen.md) — Signal을 같은 Model의 비공개 콜백으로 받습니다.
+
 React의 `useCallback`과 같습니다. dependency가 바뀔 때만 새 함수를 반환합니다.
 
 ```ts

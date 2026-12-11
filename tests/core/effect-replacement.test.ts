@@ -24,6 +24,28 @@ async function captureScheduledFailure(action: () => void): Promise<unknown> {
 }
 
 describe("Effect replacement failure bookkeeping", () => {
+  it("keeps changed activations aligned across a stable middle hook", async () => {
+    const trace: string[] = [];
+    let update: ((next: number) => void) | undefined;
+    function Model(): undefined {
+      const [value, set] = Behavon.useState(0);
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- expose the setter to the test
+      update = set;
+      Behavon.useEffect(() => { trace.push("first" + value); }, [value]);
+      Behavon.useEffect(() => { trace.push("stable"); }, []);
+      Behavon.useEffect(() => { trace.push("last" + value); }, [value]);
+      return undefined;
+    }
+    const root = Behavon.createModel(Model, undefined);
+    try {
+      update?.(1);
+      await Promise.resolve();
+      expect(trace).toEqual(["first0", "stable", "last0", "first1", "last1"]);
+    } finally {
+      root.dispose();
+    }
+  });
+
   it("replaces a successful cleanup resource before installing the new one", async () => {
     const trace: string[] = [];
     let setVersion: ((value: number) => void) | undefined;
@@ -104,7 +126,8 @@ describe("Effect replacement failure bookkeeping", () => {
     expect(trace).toEqual(["setup:0", "cleanup:0", "setup:1"]);
 
     advance?.();
-    await waitFor(() => trace.length === 3);
+    await Promise.resolve();
+    await Promise.resolve();
     expect(trace).toEqual(["setup:0", "cleanup:0", "setup:1"]);
     expect(() => root.dispose()).toThrow(/dispose\(\) called more than once/);
   });
@@ -241,7 +264,7 @@ describe("Effect replacement failure bookkeeping", () => {
     expect(surfaced).toBe(cleanupFailure);
   });
 
-  it("finishes terminal cleanup release after multiple cleanup throws and preserves the first error", () => {
+  it("finishes terminal cleanup release after multiple cleanup throws and aggregates all cleanup errors (REVIEW-041)", () => {
     const firstFailure = new Error("first terminal cleanup failed");
     const secondFailure = new Error("second terminal cleanup failed");
     const trace: string[] = [];
@@ -259,7 +282,14 @@ describe("Effect replacement failure bookkeeping", () => {
     }
 
     const root = Behavon.createModel(Model, undefined);
-    expect(() => root.dispose()).toThrow(firstFailure);
+    let thrown: unknown;
+    try {
+      root.dispose();
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(AggregateError);
+    expect((thrown as AggregateError).errors).toEqual([firstFailure, secondFailure]);
     expect(trace).toEqual(["first", "second"]);
     expect(() => root.dispose()).toThrow(/dispose\(\) called more than once/);
   });

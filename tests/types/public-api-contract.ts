@@ -601,6 +601,21 @@ function TransactionTypeContract(): number {
     // @ts-expect-error transaction.run rejects non-async PromiseLike-returning bodies too.
     Behavon.transaction.run(id, thenableBody);
     Behavon.transaction.commit(id);
+    const committed: boolean = Behavon.transaction.atomic([transactionStateId] as const, ({ get, set }) => {
+      set(transactionStateId, get(transactionStateId) + 1);
+      return true;
+    });
+    Behavon.transaction.atomic([], () => committed);
+    // @ts-expect-error A block must return a boolean.
+    Behavon.transaction.atomic([], () => {}); // eslint-disable-line behavon-hooks/atomic-body-return -- type-only missing return probe
+    // @ts-expect-error set returns void.
+    Behavon.transaction.atomic([transactionStateId], ({ set }) => set(transactionStateId, 1));
+    // @ts-expect-error Falling through returns undefined.
+    Behavon.transaction.atomic([], () => { if (committed) return true; }); // eslint-disable-line behavon-hooks/atomic-body-return -- type-only partial return probe
+    // @ts-expect-error Async bodies return promises.
+    Behavon.transaction.atomic([], async () => true); // eslint-disable-line behavon-hooks/evaluation-purity -- type-only invalid synchronous-contract probe
+    // @ts-expect-error Numbers are not decisions.
+    Behavon.transaction.atomic([], () => 1);
   }, []);
   Behavon.useSignal(transactionContractPort, "executeTransaction", execute);
   Behavon.useExport(transactionContractPort, "executeTransaction");
@@ -611,6 +626,76 @@ void TransactionTypeContract;
 // @ts-expect-error StateId payload types are not interchangeable.
 const invalidTransactionStateId: StateId<string> = transactionStateIds.count;
 void invalidTransactionStateId;
+
+// @ts-expect-error The editable handle is not a named package export.
+type NoPublicDocument = import("behavon").SelectionDocument<number>;
+type Editor = import("behavon").SelectionTool<number>["document"];
+const selectionChannel = Behavon.createId({
+  $: Behavon.SnapshotType<Editor>(),
+  child: Behavon.SnapshotType<Editor | null>(),
+});
+export function useSelectionPublicationContract() {
+  const tool = Behavon.useSelection<number>();
+  const [current, publish] = Behavon.useSnapshot(selectionChannel);
+  const read = Behavon.getSnapshot(selectionChannel.child);
+  const run = Behavon.useCallback(() => {
+    publish(tool.document);
+    publish(previous => {
+      previous?.selectAll();
+      return tool.createDocument<number>();
+    });
+    publish(selectionChannel.child, tool.document);
+    publish(selectionChannel.child, previous => {
+      previous?.selectAll();
+      return previous ?? null;
+    });
+    current?.selectAll();
+    read()?.selectAll();
+    return read()?.selection.length;
+  }, [tool, current, publish, read]);
+  return run;
+}
+
+export function useSelectionContract() {
+  const tool = Behavon.useSelection<{ id: string }, number>();
+  const view: import("behavon").SelectionView<{ id: string }, number> = tool.document;
+  const run = Behavon.useCallback(() => {
+    const custom = tool.createDocument<number, number, { value: number }>();
+    const mixed = custom.selectAll().data([1, 2]).join(e => e.append(d => ({ score: d })));
+    mixed.each(function () {
+      // @ts-expect-error Retained nodes may have only value.
+      this.score.toFixed();
+      if ("score" in this) this.score.toFixed();
+      else this.value.toFixed();
+    });
+    const update: ReturnType<typeof custom.selectAll> = custom.selectAll().data({ 0: 3, length: 1 });
+    const result = update.join(e => e.append(d => ({ value: d })));
+    result.each(function (d, i, group) {
+      this.value = d + group[i]!.__data__;
+      // @ts-expect-error User nodes retain their declared fields.
+      this.value = "invalid";
+    });
+    const rows = tool.document.selectAll().data([{ id: "A" }], row => row.id).join(e => e.append(() => ({})));
+    const joined: ReturnType<typeof tool.document.selectAll> = rows;
+    const pending = joined.selectAll().data(row => new Uint16Array([row.id.length]));
+    pending.exit().filter((d, i) => d > i).remove();
+    const cells = pending.order().join(
+      enter => enter.append(() => ({})).each(d => d.toFixed()),
+      update => update.filter(d => d > 0),
+      exit => exit.remove(),
+    ).sort((a, b) => a - b);
+    const values: number[] = cells.data();
+    cells.call(s => s.size() === values.length);
+    cells.each(() => {}).data((row, i) => [row.id.length + i]).join(e => e.append(() => ({})));
+    // @ts-expect-error Rebinding preserves the child element type.
+    cells.data(["invalid"]);
+    // @ts-expect-error Views expose no structural editing.
+    view.selectAll();
+    // @ts-expect-error Invalid row type.
+    tool.document.selectAll().data([1]);
+  }, [tool, view]);
+  return run;
+}
 
 function MutableContract(initial: { readonly value: number }) {
   const mutable: MutableHandle<{ readonly value: number }> = Behavon.useMutable(initial);
@@ -1175,3 +1260,146 @@ export function useSourceArrayStateContract(rowIndex: number, colIndex: number) 
     undefined as unknown as CheckedReadonly,
   ];
 }
+
+export function useSourceTypedArrayStateContract(index: number) {
+  const [typed, setTypedAt, dirty] = useContractArrayState(() => Uint8Array.of(1, 2));
+  const rootValue: number = typed[index];
+  const rootSetter: contractArrayStateSetter<Uint8Array<ArrayBuffer>> = setTypedAt;
+  const typedDirty: contractArrayStateDirty = dirty;
+  setTypedAt([index], (previous) => previous + 1);
+  setTypedAt([], new Uint8Array(2));
+  setTypedAt([], (previous) => previous.slice());
+  // @ts-expect-error Typed state indices are readonly.
+  // eslint-disable-next-line behavon-hooks/evaluation-purity -- type-only negative probe
+  typed[index] = 3;
+  // @ts-expect-error Typed state omits in-place mutation methods.
+  // eslint-disable-next-line behavon-hooks/evaluation-purity -- type-only negative probe
+  typed.fill(0);
+  // @ts-expect-error Typed arrays accept numeric leaf paths of depth one.
+  setTypedAt([index, 0], 1);
+  // @ts-expect-error Uint8Array leaf setters reject BigInt values.
+  setTypedAt([index], 1n);
+  // @ts-expect-error Typed roots must preserve their typed array brand.
+  setTypedAt([], new Int16Array(2));
+
+  const [nested, setNestedAt] = useContractArrayState<readonly [
+    Uint8Array, BigInt64Array, readonly number[],
+  ]>([Uint8Array.of(1), BigInt64Array.of(2n), [3]]);
+  const big: bigint = nested[1][index];
+  setNestedAt([0, index], 7);
+  setNestedAt([1, index], (previous) => previous + 1n);
+  setNestedAt([2, index], (previous) => previous + 1);
+  // @ts-expect-error BigInt typed leaves reject number values.
+  setNestedAt([1, index], 3);
+  // @ts-expect-error Nested typed state indices are readonly.
+  // eslint-disable-next-line behavon-hooks/evaluation-purity -- type-only negative probe
+  nested[0][index] = 3;
+  // @ts-expect-error Nested typed state cannot expose the native mutating set method.
+  nested[1].set([3n]);
+  // @ts-expect-error DataView is not an indexed typed array.
+  const view = useContractArrayState(new DataView(new ArrayBuffer(8)));
+  void [rootValue, rootSetter, typedDirty, big, view];
+}
+
+import { useArrayState as useContractUnsafeArrayState } from "behavon";
+import type {
+  ArrayStateDirty as contractUnsafeHookDirty,
+  ArrayStateSetter as contractUnsafeSetter,
+  ArrayStateUnsafeDirty as contractArrayStateUnsafeDirty,
+  ArrayStateUnsafeRefs as contractArrayStateUnsafeRefs,
+  ArrayStateUnsafeUpdate as contractArrayStateUnsafeUpdate,
+  WritableArrays as contractWritableArrays,
+} from "behavon";
+
+export function useContractArrayStateUnsafeContract(rowIndex: number) {
+  const [grid, setGridAt, gridDirty] = useContractUnsafeArrayState<readonly (readonly number[])[]>(() => [[1, 2], [3, 4]]);
+  const onGrid = Behavon.useCallback(() => {
+    setGridAt.unsafe(({ array, dirty }) => {
+      array[rowIndex][0] = 5;
+      array[0].push(1);
+      array.length = 1;
+      dirty.mark(rowIndex, 0);
+      dirty.unmark(rowIndex, 0);
+      const marked: boolean = dirty.has(rowIndex);
+      void marked;
+      return { array, dirty };
+    });
+    setGridAt([1, 0], 3);
+    // @ts-expect-error A function that returns nothing is rejected.
+    setGridAt.unsafe(({ array }) => { array[0][0] = 1; });
+    // @ts-expect-error An async function is rejected.
+    setGridAt.unsafe(async ({ array, dirty }) => ({ array, dirty }));
+    // @ts-expect-error The Hook's state is readonly and cannot be returned as the writable array.
+    setGridAt.unsafe(({ dirty }) => ({ array: grid, dirty }));
+    // @ts-expect-error The Hook's dirty has no mark or unmark.
+    setGridAt.unsafe(({ array }) => ({ array, dirty: gridDirty }));
+  }, [grid, gridDirty, rowIndex, setGridAt]);
+  // @ts-expect-error The Hook's dirty cannot be written.
+  const hookMark: unknown = gridDirty.mark;
+
+  const [, setTupleAt] = useContractUnsafeArrayState<readonly [number[], string[]]>(() => [[1], ["a"]]);
+  const [, setColumnAt] = useContractUnsafeArrayState(() => new Float32Array(4));
+  const [, setTypedRowsAt] = useContractUnsafeArrayState<readonly Float32Array[]>(() => [new Float32Array(2)]);
+  const onOthers = Behavon.useCallback(() => {
+    setTupleAt.unsafe(({ array, dirty }) => {
+      array[0][0] = 1;
+      array[1][0] = "a";
+      // @ts-expect-error The element type of each tuple position is kept.
+      array[1][0] = 2;
+      return { array, dirty };
+    });
+    setColumnAt.unsafe(({ array, dirty }) => {
+      array[3] = 1.5;
+      array.fill(0, 1, 2);
+      dirty.mark(3);
+      return { array, dirty };
+    });
+    setTypedRowsAt.unsafe(({ array, dirty }) => {
+      array[0][1] = 7;
+      array[0].set([1, 2], 0);
+      dirty.mark(0, 1);
+      return { array, dirty };
+    });
+  }, [setColumnAt, setTupleAt, setTypedRowsAt]);
+
+  const update: contractArrayStateUnsafeUpdate<number[][]> = (refs: contractArrayStateUnsafeRefs<number[][]>) => refs;
+  const writable: contractWritableArrays<readonly (readonly number[])[]> = [[1]];
+  const unsafeDirty: contractArrayStateUnsafeDirty | undefined = undefined;
+  const hookDirty: contractUnsafeHookDirty = gridDirty;
+  const plainSetter = (() => undefined) as (path: readonly number[], update: unknown) => void;
+  // @ts-expect-error A hand-written function without the unsafe member is not an ArrayStateSetter.
+  const widened: contractUnsafeSetter<number[]> = plainSetter;
+  void [onGrid, onOthers, hookMark, update, writable, unsafeDirty, hookDirty, widened];
+}
+
+import type { Scheduler } from "behavon/time";
+import {
+  createTestDriver,
+  createVirtualClock,
+  drain,
+  type StepResult,
+  type TestDriver,
+  type VirtualClock,
+} from "behavon/testing";
+
+async function TestingContract() {
+  const clock: VirtualClock = createVirtualClock();
+  const scheduler: Scheduler = clock;
+  const count: number = await clock.advanceBy(50);
+  const countTo: number = await clock.advanceTo(100);
+  clock.jumpTo(200);
+  const next: number | undefined = clock.nextDue();
+  const pending: number = clock.pending;
+  const driver: TestDriver<number, string, DeclaredPort> = createTestDriver(DeclaredPortModel, 1);
+  const stepResult: StepResult<string> = await driver.step();
+  const out: string = stepResult.output;
+  const prev: string = stepResult.previous;
+  const changed: boolean = stepResult.changed;
+  driver.setInput((n) => n + 1);
+  // @ts-expect-error setInput preserves the Model Input type.
+  driver.setInput("wrong");
+  await drain();
+  driver.dispose();
+  return { scheduler, count, countTo, next, pending, out, prev, changed };
+}
+void TestingContract;

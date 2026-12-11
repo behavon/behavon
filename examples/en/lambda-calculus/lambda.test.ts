@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import Behavon from "behavon";
 import { Lambda, app, lam, ref } from "./lambda";
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 const identity = lam("x", ref("x"));
 const constant = lam("x", lam("y", ref("x")));

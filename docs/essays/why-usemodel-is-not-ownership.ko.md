@@ -93,7 +93,7 @@ engine.dispose()
 이 선택은 Composition으로는 표현할 수 없던 두 관계도 열어 주었다. 두 관계는 저장소의 예제에 있다.
 
 - **참조하는 쪽보다 대상이 오래 사는 관계.** `examples/ko/reflective-order`에서 `Policy`는 실행 중인 `Order`를 `useModel`로 읽다가 `policy.dispose()`로 끝나고, `order`는 `policy`가 끝난 뒤에도 환불까지 동작한다.
-- **한 대상을 여러 Model이 쓰는 관계.** `examples/ko/team-board/board.ts`에서 바깥이 만든 `tasks` 하나를 `Summary`는 `useModel`로 읽고, `Members`와 `Board`는 `usePort`로 연결한다.
+- **한 대상을 여러 Model이 쓰는 관계.** `examples/ko/team-board/board.ts`에서 바깥이 만든 `tasks` 하나를 `Summary`는 `useModel`로 읽고, `Members`는 `usePort`로 연결한다.
 
 ## 4. 자식이 끝나면 부모도 끝난다
 
@@ -144,7 +144,7 @@ Port에서 뺀 결합을 모듈 전역 바인딩 키라는 암묵적 사이드 �
 그 자리는 커스텀 Hook이 맡고 있다. 외부 Port와 독립 뷰가 필요 없는 하위 관심사는 같은 Model 안의 Hook이나 커스텀 Hook으로 표현하고, 그것은 새 프리미티브 없이 `A`와 수명을 함께한다. 요구가 늘어 그 하위 관심사에 뷰 `b`나 형제 연결이 붙는 순간, 내부 전용 Model은 외부 생성 구조로의 전면 재작성을 요구한다. 작은 프로그램이 커질 때 재작성을 강요하는 구조는 피한다.
 
 **생성은 바깥에서 하되, 사용용 ref와 처분권을 분리해 처분권만 `A`에 넘기면 `A.dispose()`가 `B.dispose()`를 연쇄해도 Port는 오염되지 않지 않는가.**
-Port는 지키지만 해제 순서가 깨진다. 바깥에서 `B`의 ref를 받은 뷰 `b`가 화면에 있는 상태에서 `A.dispose()`가 `B`까지 끝내면 `b`가 쥔 snapshot 구독이 오류를 낸다. `team-board`처럼 `Summary`가 `tasks`를 `useModel`하고 형제 `Members`·`Board`가 같은 `tasks`를 `usePort`로 쓰는 구조에서 `Summary`가 처분권을 가져가면, `summary`의 종료가 살아 있는 형제들까지 실패시킨다. 화면과 전체 그래프의 안전한 해제 순서를 아는 주체는 `A`가 아니라 바깥 조립 계층뿐이다.
+Port는 지키지만 해제 순서가 깨진다. 바깥에서 `B`의 ref를 받은 뷰 `b`가 화면에 있는 상태에서 `A.dispose()`가 `B`까지 끝내면 `b`가 쥔 snapshot 구독이 오류를 낸다. `team-board`처럼 `Summary`가 `tasks`를 `useModel`하고 형제 `Members`가 같은 `tasks`를 `usePort`로 쓰는 구조에서 `Summary`가 처분권을 가져가면, `summary`의 종료가 살아 있는 형제까지 실패시킨다. 화면과 전체 그래프의 안전한 해제 순서를 아는 주체는 `A`가 아니라 바깥 조립 계층뿐이다.
 
 **늘고 줄어드는 자식들은 바깥에 Coordinator를 두어 생성과 `dispose()`를 동기화하면 되지 않는가.**
 항목의 생성·유지·소멸이라는 도메인 수명 규칙이 Model 밖의 명령형 코드로 흩어진다. 데이터가 늘고 줄 때 항목 인스턴스의 정체성과 수명을 한 틀에서 다루는 문제에는 다른 해법을 계획하고 있고, 그것은 별도의 글에서 다룬다.

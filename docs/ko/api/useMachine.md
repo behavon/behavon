@@ -84,7 +84,7 @@ type MachineStrategy = (candidates: readonly MatchCandidate[]) => number
 - `from`이 `bag`이면 적은 것만 꺼내 쓰고 나머지는 그대로 둡니다. `rl("buy", bag("coin", "coin"), "drink")`는 동전이 세 개여도 맞고, 한 개가 남습니다.
 - `term` 안에 들어 있는 `bag`은 묶음 전체와 맞아야 합니다. `term("cart", bag("apple"))`은 사과 하나만 든 장바구니에만 맞습니다. 다른 것이 더 들어 있는 장바구니에 맞게 하려면 `bag("apple", v("Rest"))`처럼 `v`를 적습니다.
 - `bag` 안에 적은 `v`는 값 하나 이상을 받습니다. 여러 개를 받으면 묶음으로 옮겨집니다.
-- 맞는 것이 여럿이면 바깥쪽 자리가 먼저이고, 같은 자리에서는 `rules`에 먼저 적은 규칙이 먼저입니다. `strategy`는 이 순서의 목록을 받아 몇 번째를 적용할지 돌려줍니다.
+- 맞는 것이 여럿이면 위치 우선(루트 먼저, 전위 깊이 우선)으로 고르고, 같은 자리에서는 `rules`에 먼저 적은 규칙이 먼저입니다. `strategy`는 이 순서의 목록을 받아 몇 번째를 적용할지 돌려줍니다.
 
 ## 다른 머신을 바꾸는 연산
 
@@ -100,7 +100,7 @@ type MachineStrategy = (candidates: readonly MatchCandidate[]) => number
 | `metaReplaceTerm(module, term)` | 그 머신의 상태 바꾸기 | `term("ok")` |
 | `metaSeq(...operations)` | 적은 순서대로 실행 | 마지막 연산의 결과 |
 
-- 넘기는 규칙은 `q(rule)`로 감쌉니다. 감싸지 않으면 넘기는 규칙 안의 `v`가 바깥 규칙의 값으로 채워집니다.
+- 넘기는 규칙은 `q(rule)`(또는 실행 시점에 `q(rule)` 값이 바인딩되는 `v(...)`)로 넘깁니다. `q(...)`도 `v(...)`도 아닌 인자를 넘기면 런타임 오류(`Behavon meta operation requires its rule argument as q(rule)`)를 던집니다.
 - `q(...)` 안에 적은 연산은 실행되지 않습니다.
 - 조건 함수에서 다른 머신의 최신 상태를 읽으려면 `modules.name[0]()`을 부릅니다.
 - 한 머신의 규칙이 적용되는 도중에 그 머신 자신을 다시 `step`·`apply`·`rewrite`·`replaceTerm`하면 오류입니다. 규칙을 더하고 빼는 것은 되고, 다음 적용부터 쓰입니다.
@@ -108,7 +108,7 @@ type MachineStrategy = (candidates: readonly MatchCandidate[]) => number
 
 ## 이력
 
-`options.trace`를 주면 `machine.trace.read()`가 기록의 배열을 돌려줍니다. `machine.trace.subscribe(listener)`로 새 기록을 하나씩 받을 수도 있습니다.
+`options.trace`를 주면 `machine.trace.read()`가 기록의 배열을 돌려줍니다. `machine.trace.subscribe(listener)`로 새 기록을 하나씩 받을 수도 있습니다. listener가 오류를 내도 머신의 동작, Model에 알리는 일, 다른 listener는 영향을 받지 않습니다. 그 오류는 받을 쪽이 없으므로 처리되지 않은 오류로 보고됩니다.
 
 | `kind` | 기록되는 때 | 들어 있는 것 |
 | --- | --- | --- |

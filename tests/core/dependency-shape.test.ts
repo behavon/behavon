@@ -169,4 +169,187 @@ describe("hook dependency shape invariants", () => {
     expect(effects).toEqual(["setup:false", "cleanup:false"]);
     expect(() => Behavon.getInterface(root)).toThrow(/disposed/);
   });
+
+  describe("sparse dependency slots (BUG-098)", () => {
+    it("recomputes useMemo when a sparse hole becomes a value and keeps cached values across hole/undefined transitions", async () => {
+      type SparseMemoPort = { step: PortOnlySignal<[mode: "value" | "undef" | "hole"]> };
+      const port = Behavon.createPort<SparseMemoPort>({ step: Behavon.SignalType() });
+      const seenLabels: string[] = [];
+
+      function Model(): string {
+        const [mode, setMode] = Behavon.useState<"hole0" | "value" | "undef" | "hole">("hole0");
+        const [price] = Behavon.useState(100);
+        const deps = new Array<unknown>(1);
+        if (mode === "value") deps[0] = price;
+        else if (mode === "undef") deps[0] = undefined;
+
+        // eslint-disable-next-line behavon-hooks/exhaustive-deps -- runtime sparse dependency test intentionally passes a dynamic sparse array
+        const label = Behavon.useMemo(() => ({ text: `가격 ${String(deps[0])}` }), deps);
+        Behavon.useEffect(() => {
+          seenLabels.push(label.text);
+        }, [label]);
+
+        const step = Behavon.useCallback((next: "value" | "undef" | "hole") => {
+          setMode(next);
+        }, [setMode]);
+        Behavon.useSignal(port, "step", step);
+        Behavon.useExport(port, "step");
+        return label.text;
+      }
+
+      const root = Behavon.createModel(Model as unknown as Model<undefined, string, SparseMemoPort>, undefined);
+      try {
+        expect(seenLabels).toEqual(["가격 undefined"]);
+
+        // hole -> undefined (same by Object.is)
+        root.step("undef");
+        await Promise.resolve();
+        expect(seenLabels).toEqual(["가격 undefined"]);
+
+        // undefined -> hole (same by Object.is)
+        root.step("hole");
+        await Promise.resolve();
+        expect(seenLabels).toEqual(["가격 undefined"]);
+
+        // hole -> hole (same by Object.is)
+        root.step("hole");
+        await Promise.resolve();
+        expect(seenLabels).toEqual(["가격 undefined"]);
+
+        // hole -> 100 (different)
+        root.step("value");
+        await Promise.resolve();
+        expect(seenLabels).toEqual(["가격 undefined", "가격 100"]);
+      } finally {
+        root.dispose();
+      }
+    });
+
+    it("refreshes useCallback identity when a sparse hole becomes a value and preserves it across hole/undefined", async () => {
+      type SparseCallbackPort = { step: PortOnlySignal<[mode: "value" | "undef" | "hole"]> };
+      const port = Behavon.createPort<SparseCallbackPort>({ step: Behavon.SignalType() });
+      const seenCallbacks: Array<() => unknown> = [];
+
+      function Model(): string {
+        const [mode, setMode] = Behavon.useState<"hole0" | "value" | "undef" | "hole">("hole0");
+        const deps = new Array<unknown>(1);
+        if (mode === "value") deps[0] = 42;
+        else if (mode === "undef") deps[0] = undefined;
+
+        // eslint-disable-next-line behavon-hooks/exhaustive-deps -- runtime sparse dependency test intentionally passes a dynamic sparse array
+        const fn = Behavon.useCallback(() => deps[0], deps);
+        Behavon.useEffect(() => {
+          seenCallbacks.push(fn);
+        }, [fn]);
+
+        const step = Behavon.useCallback((next: "value" | "undef" | "hole") => {
+          setMode(next);
+        }, [setMode]);
+        Behavon.useSignal(port, "step", step);
+        Behavon.useExport(port, "step");
+        return String(fn());
+      }
+
+      const root = Behavon.createModel(Model as unknown as Model<undefined, string, SparseCallbackPort>, undefined);
+      try {
+        expect(seenCallbacks).toHaveLength(1);
+
+        root.step("undef");
+        await Promise.resolve();
+        expect(seenCallbacks).toHaveLength(1);
+
+        root.step("hole");
+        await Promise.resolve();
+        expect(seenCallbacks).toHaveLength(1);
+
+        root.step("value");
+        await Promise.resolve();
+        expect(seenCallbacks).toHaveLength(2);
+        expect(seenCallbacks[1]).not.toBe(seenCallbacks[0]);
+        expect(seenCallbacks[1]!()).toBe(42);
+      } finally {
+        root.dispose();
+      }
+    });
+
+    it("reruns useEffect cleanup and setup when a sparse hole becomes a value and skips hole/undefined transitions", async () => {
+      type SparseEffectPort = { step: PortOnlySignal<[mode: "value" | "undef" | "hole"]> };
+      const port = Behavon.createPort<SparseEffectPort>({ step: Behavon.SignalType() });
+      const log: string[] = [];
+
+      function Model(): undefined {
+        const [mode, setMode] = Behavon.useState<"hole0" | "value" | "undef" | "hole">("hole0");
+        const deps = new Array<unknown>(1);
+        if (mode === "value") deps[0] = 42;
+        else if (mode === "undef") deps[0] = undefined;
+
+        Behavon.useEffect(() => {
+          const captured = deps[0];
+          log.push(`setup:${String(captured)}`);
+          return () => log.push(`cleanup:${String(captured)}`);
+        // eslint-disable-next-line behavon-hooks/exhaustive-deps -- runtime sparse dependency test intentionally passes a dynamic sparse array
+        }, deps);
+
+        const step = Behavon.useCallback((next: "value" | "undef" | "hole") => {
+          setMode(next);
+        }, [setMode]);
+        Behavon.useSignal(port, "step", step);
+        Behavon.useExport(port, "step");
+        return undefined;
+      }
+
+      const root = Behavon.createModel(Model as unknown as Model<undefined, undefined, SparseEffectPort>, undefined);
+      try {
+        expect(log).toEqual(["setup:undefined"]);
+
+        root.step("undef");
+        await Promise.resolve();
+        expect(log).toEqual(["setup:undefined"]);
+
+        root.step("hole");
+        await Promise.resolve();
+        expect(log).toEqual(["setup:undefined"]);
+
+        root.step("value");
+        await Promise.resolve();
+        expect(log).toEqual(["setup:undefined", "cleanup:undefined", "setup:42"]);
+      } finally {
+        root.dispose();
+      }
+    });
+
+    it("recomputes useMemo and useCallback during a render-phase retry when a sparse hole becomes a value", () => {
+      let observedMemo = "";
+      let observedCbValue: unknown;
+
+      function Model(): string {
+        const [ready, setReady] = Behavon.useState(false);
+        const deps = new Array<unknown>(1);
+        if (ready) deps[0] = 100;
+
+        // eslint-disable-next-line behavon-hooks/exhaustive-deps -- runtime sparse dependency retry probe
+        const memo = Behavon.useMemo(() => `가격 ${String(deps[0])}`, deps);
+        // eslint-disable-next-line behavon-hooks/exhaustive-deps -- runtime sparse dependency retry probe
+        const cb = Behavon.useCallback(() => deps[0], deps);
+
+        if (!ready) {
+          setReady(true);
+        }
+
+        Behavon.useEffect(() => {
+          observedMemo = memo;
+          observedCbValue = cb();
+        }, [memo, cb]);
+        return memo;
+      }
+
+      const root = Behavon.createModel(Model, undefined);
+      try {
+        expect(observedMemo).toBe("가격 100");
+        expect(observedCbValue).toBe(100);
+      } finally {
+        root.dispose();
+      }
+    });
+  });
 });

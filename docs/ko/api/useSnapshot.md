@@ -22,7 +22,10 @@ function useSnapshot<Value>(id: SnapshotRootId<Value>): readonly [current: Value
 
 ## 동작
 
+[useSelection](./useSelection.md) 문서를 직접 발행하면 비교 전에 새 문서 참조를 만들고 메서드와 자식 참조를 유지합니다.
+
 - 값이 이전과 `Object.is`로 다르면 바꾸고, 그 항목의 구독자를 바로 부릅니다. 같으면 아무 일도 없습니다.
+- [`transaction.commit`](./transaction.md)이 진행되는 동안 발행하면 값은 바로 바뀌고, 구독자는 그 `commit`의 Effect가 모두 끝난 뒤 `commit`이 반환하기 전에 항목마다 한 번 불립니다. 그 사이 여러 번 발행했으면 마지막 값만 보이고, `commit` 전후로 값이 같으면 불리지 않습니다.
 - 하위 항목에 발행해도 맨 위나 다른 하위 항목의 구독자는 불리지 않습니다.
 - 같은 id를 여러 instance가 쓰면 snapshot 하나를 함께 쓰고, 마지막에 발행한 값이 남습니다. instance마다 따로 두려면 id를 `useExport`로 만듭니다.
 - 이 id를 쓰는 Model이 모두 종료되면 snapshot도 사라집니다.

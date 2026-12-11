@@ -8,7 +8,7 @@ import { ArithmeticView } from "./arithmetic-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("ArithmeticView", () => {
   it("shows the term changing one step at a time and the result at the end", async () => {

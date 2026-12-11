@@ -84,7 +84,7 @@ Only the values in this table can be used as a state. Any other object or a func
 - When `from` is a `bag`, it takes out only what it names and leaves the rest. `rl("buy", bag("coin", "coin"), "drink")` matches even with three coins, and one is left.
 - A `bag` inside a `term` must match the whole collection. `term("cart", bag("apple"))` matches only a cart that holds one apple and nothing else. To match a cart that holds more, write a `v` as in `bag("apple", v("Rest"))`.
 - A `v` written in a `bag` receives one or more values. When it receives several, they are carried as a bag.
-- When several things match, the outer place comes first, and at the same place the rule written first in `rules` comes first. `strategy` receives the list in this order and returns the index of the one to apply.
+- When several things match, position comes first (root first, preorder depth-first), and at the same position the rule written first in `rules` comes first. `strategy` receives the list in this order and returns the index of the one to apply.
 
 ## Operations that change another machine
 
@@ -100,7 +100,7 @@ When one of the operations below is written in the `to` of a rule, applying that
 | `metaReplaceTerm(module, term)` | Replaces the state of that machine | `term("ok")` |
 | `metaSeq(...operations)` | Runs them in the order written | The result of the last operation |
 
-- Wrap a rule you pass in `q(rule)`. Without it, each `v` inside the passed rule is filled in with the values of the outer rule.
+- Pass a rule wrapped in `q(rule)` (or a `v(...)` bound to a `q(rule)` value at runtime). Passing an argument that is neither `q(...)` nor `v(...)` throws a runtime error (`Behavon meta operation requires its rule argument as q(rule)`).
 - An operation written inside `q(...)` is not run.
 - To read the latest state of another machine in a condition function, call `modules.name[0]()`.
 - While a rule of a machine is being applied, calling `step`, `apply`, `rewrite`, or `replaceTerm` on that same machine is an error. Adding and removing rules is allowed, and they are used from the next application.
@@ -108,7 +108,7 @@ When one of the operations below is written in the `to` of a rule, applying that
 
 ## Trace
 
-With `options.trace`, `machine.trace.read()` returns an array of records. `machine.trace.subscribe(listener)` delivers new records one at a time.
+With `options.trace`, `machine.trace.read()` returns an array of records. `machine.trace.subscribe(listener)` delivers new records one at a time. A listener that throws does not affect the machine, the notification to the Model, or other listeners. No caller receives that error, so it is reported as an uncaught error.
 
 | `kind` | When it is recorded | What it holds |
 | --- | --- | --- |

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import Behavon from "behavon";
 import { Kitchen } from "./kitchen";
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 const pantry = ["flour", "flour", "egg", "milk", "butter", "oven", "pan"];
 

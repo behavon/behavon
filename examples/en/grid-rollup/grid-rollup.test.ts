@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import Behavon from "behavon";
 import { createGrid } from "./grid";
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("grid rollup", () => {
   it("adds only the changed row again, and leaves Groups alone while the sums stay", async () => {

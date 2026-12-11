@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import Behavon from "behavon";
 import type { ConnectionMeta, Signal, Slot, TypedModelRef } from "behavon";
 import { waitFor, signalOf } from "../helpers";
+import { inspectModelInstanceForTests } from "../../src/internal/model-inspection";
 
 function captureUnhandledRejection(trigger: () => void): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -238,6 +239,72 @@ describe("named dispatchers and connections", () => {
       expect(slotReceivers).toEqual([undefined, undefined]);
     } finally {
       root.dispose();
+    }
+  });
+
+  it("warns once that calling a Slot directly is a misuse, and still runs its callback", () => {
+    type SelfPortType = { "fire": PortOnlySignal<any>; "receive": PortOnlySlot<any> };
+    const selfPort = Behavon.createPort<SelfPortType>({ "fire": Behavon.SignalType(), "receive": Behavon.SlotType() });
+    const received: string[] = [];
+    function SelfCalling(): undefined {
+      const receiveBody = Behavon.useCallback((value: string) => {
+        received.push(value);
+      }, []);
+      const receive = Behavon.useSlot(selfPort, "receive", receiveBody);
+      const fireBody = Behavon.useCallback((value: string) => {
+        receive(value);
+      }, [receive]);
+      Behavon.useSignal(selfPort, "fire", fireBody);
+      Behavon.useExport(selfPort, "fire");
+      return undefined;
+    }
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const root = Behavon.createModel((SelfCalling as unknown as Model<any, any, SelfPortType>), undefined);
+    try {
+      signalOf(root, "fire")("first");
+      signalOf(root, "fire")("second");
+      expect(received).toEqual(["first", "second"]);
+      const directWarnings = warn.mock.calls.filter(([message]) => String(message).includes("was called directly"));
+      expect(directWarnings).toHaveLength(1);
+      expect(String(directWarnings[0]![0])).toMatch(/Slot 'receive' on Model#\d+ was called directly/);
+    } finally {
+      root.dispose();
+      warn.mockRestore();
+    }
+  });
+
+  it("delivers the current Signal to a first connection installed by its only body", () => {
+    const received: number[] = [];
+    const sourcePort = Behavon.createPort<ProducerEndpoints>({ fire: Behavon.SignalType() });
+    const targetPort = Behavon.createPort<ConsumerEndpoints>({ receive: Behavon.SlotType() });
+    let connection: { dispose(): void } | undefined;
+    const Source: Model<undefined, undefined, ProducerEndpoints> = () => {
+      const fire = Behavon.useCallback((_value: number) => {
+        connection ??= Behavon.createModel(Wiring, undefined);
+      }, []);
+      Behavon.useSignal(sourcePort, "fire", fire);
+      Behavon.useExport(sourcePort, "fire");
+      return undefined;
+    };
+    const Target: Model<undefined, undefined, ConsumerEndpoints> = () => {
+      const receive = Behavon.useCallback((value: number) => { received.push(value); }, []);
+      Behavon.useSlot(targetPort, "receive", receive);
+      return undefined;
+    };
+    const source = Behavon.createModel(Source, undefined);
+    const target = Behavon.createModel(Target, undefined);
+    function Wiring(): undefined {
+      const destination = Behavon.usePort(target);
+      Behavon.useConnect(source.fire, destination.receive);
+      return undefined;
+    }
+    try {
+      source.fire(7);
+      expect(received).toEqual([7]);
+    } finally {
+      connection?.dispose();
+      target.dispose();
+      source.dispose();
     }
   });
 
@@ -1128,7 +1195,7 @@ describe("named dispatchers and connections", () => {
     source.dispose();
   });
 
-  it("warns for a connection source with no Signal registration and rejects dispatch", () => {
+  it("warns for a connection source with no Signal registration and rejects dispatch", async () => {
     interface AmbiguousEndpoints {
       readonly event: Signal<readonly [value: number]> & Slot<readonly [value: number]>;
     }
@@ -1155,18 +1222,48 @@ describe("named dispatchers and connections", () => {
     const source = Behavon.createModel((SlotOnly as unknown as Model<any, any, SlotOnlyPortType>), undefined);
     const destination = Behavon.createModel((Destination as unknown as Model<any, any, DestinationPort5Type>), undefined);
     sourceRef = source;
+    type BumpPortType = { "bump": PortOnlySignal<any> };
+    const bumpPort = Behavon.createPort<BumpPortType>({ "bump": Behavon.SignalType() });
+    let evaluations = 0;
     function App(): undefined {
+      const [, setCount] = Behavon.useState(0);
+      const bump = Behavon.useCallback(() => setCount((count) => count + 1), [setCount]);
+      Behavon.useSignal(bumpPort, "bump", bump);
+      Behavon.useExport(bumpPort, "bump");
       const sourceDependency = Behavon.usePort(source);
       const destinationDependency = Behavon.usePort(destination);
       // Invalid authoring probe: a Slot passed where a Signal is expected.
       Behavon.useConnect(sourceDependency.event as never, destinationDependency.event);
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- test-only probe counts evaluations
+      evaluations += 1;
       return undefined;
     }
 
-    const root = Behavon.createModel(App, undefined);
+    const root = Behavon.createModel((App as unknown as Model<any, any, BumpPortType>), undefined);
     expect(() => sourceRef?.event(5)).toThrow(/no Signal registration/);
     expect(received).toEqual([]);
-    expect(warning).toHaveBeenCalled();
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledWith(expect.stringMatching(/connection source 'event' has no Signal registration/));
+
+    // BUG-145: re-evaluating the same Model does not repeat the warning.
+    const evaluationsAfterCreate = evaluations;
+    for (let i = 0; i < 5; i += 1) {
+      root.bump();
+      await waitFor(() => evaluations > evaluationsAfterCreate + i);
+    }
+    expect(evaluations).toBe(evaluationsAfterCreate + 5);
+    expect(warning).toHaveBeenCalledTimes(1);
+
+    // BUG-145: a console.warn that throws does not fail the Model that connects.
+    warning.mockImplementation(() => {
+      throw new Error("warn sink broke");
+    });
+    let second: { dispose(): void } | undefined;
+    expect(() => {
+      second = Behavon.createModel((App as unknown as Model<any, any, BumpPortType>), undefined);
+    }).not.toThrow();
+    expect(warning).toHaveBeenCalledTimes(2);
+    second?.dispose();
     root.dispose();
     destination.dispose();
     source.dispose();
@@ -1515,7 +1612,7 @@ describe("named dispatchers and connections", () => {
     source.dispose();
   });
 
-  it("warns and executes evaluation-time Signal and Slot calls while leaving callbacks and effects warning-free", () => {
+  it("warns and executes evaluation-time Signal and Slot calls while leaving callbacks and effects free of evaluation warnings", () => {
     const trace: string[] = [];
     let invoke: (() => void) | undefined;
     const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -1542,12 +1639,14 @@ describe("named dispatchers and connections", () => {
       return undefined;
     }
 
+    // A direct Slot call is a misuse wherever it happens (one warning per Slot), but not an evaluation-time call.
+    const directSlotWarning = /Slot 'receive' on Model#\d+ was called directly/;
     const root = Behavon.createModel((Allowed as unknown as Model<any, any, AllowedPortType>), undefined);
     expect(trace).toEqual(["signal", "slot", "effect-end"]);
-    expect(warning).not.toHaveBeenCalled();
+    expect(warning.mock.calls).toEqual([[expect.stringMatching(directSlotWarning)]]);
     invoke?.();
     expect(trace).toEqual(["signal", "slot", "effect-end", "signal", "slot", "callback-end"]);
-    expect(warning).not.toHaveBeenCalled();
+    expect(warning.mock.calls).toEqual([[expect.stringMatching(directSlotWarning)]]);
     root.dispose();
 
     type EvaluationSignalPortType = { "fire": PortOnlySignal<any> };
@@ -1796,4 +1895,233 @@ describe("named dispatchers and connections", () => {
     first.dispose();
     source.dispose();
   });
+
+  it("maintains per-source-signal ordered connection buckets across retarget, mid-dispatch disconnect, and disposal", async () => {
+    interface TwoSignalsPort {
+      readonly sigA: Signal<readonly [value: number]>;
+      readonly sigB: Signal<readonly [value: number]>;
+    }
+    const twoSignalsPort = Behavon.createPort<TwoSignalsPort>({
+      sigA: Behavon.SignalType(),
+      sigB: Behavon.SignalType(),
+    });
+    const destPort = Behavon.createPort<ConsumerEndpoints>({ receive: Behavon.SlotType() });
+    const switchPort = Behavon.createPort<{ readonly switchSource: Signal }>({
+      switchSource: Behavon.SignalType(),
+    });
+
+    const Source: Model<undefined, undefined, TwoSignalsPort> = () => {
+      const noop = Behavon.useCallback((_value: number) => undefined, []);
+      Behavon.useSignal(twoSignalsPort, "sigA", noop);
+      Behavon.useExport(twoSignalsPort, "sigA");
+      Behavon.useSignal(twoSignalsPort, "sigB", noop);
+      Behavon.useExport(twoSignalsPort, "sigB");
+      return undefined;
+    };
+
+    const deliveries: string[] = [];
+    let disconnectSecond: (() => void) | undefined;
+    const makeDest = (label: string, onReceive?: () => void): Model<undefined, undefined, ConsumerEndpoints> => () => {
+      const body = Behavon.useCallback((value: number) => {
+        deliveries.push(`${label}:${value}`);
+        onReceive?.();
+      }, []);
+      Behavon.useSlot(destPort, "receive", body);
+      return undefined;
+    };
+
+    const source = Behavon.createModel(Source, undefined);
+    // Unconnected source starts with no outboundConnections Map allocated.
+    expect(inspectModelInstanceForTests(source).outboundConnections).toBeUndefined();
+
+    const d1 = Behavon.createModel(makeDest("D1", () => {
+      // Mid-dispatch disconnect of the immediately following connection in the same bucket
+      // must not shift bucket iteration and skip D3.
+      if (disconnectSecond !== undefined) {
+        const fn = disconnectSecond;
+        disconnectSecond = undefined;
+        fn();
+      }
+    }), undefined);
+    const d2 = Behavon.createModel(makeDest("D2"), undefined);
+    const d3 = Behavon.createModel(makeDest("D3"), undefined);
+
+    const Wiring: Model<undefined, boolean, { readonly switchSource: Signal }> = () => {
+      const [retargeted, setRetargeted] = Behavon.useState(false);
+      const src = Behavon.usePort(source);
+      const p1 = Behavon.usePort(d1);
+      const p2 = Behavon.usePort(d2);
+      const p3 = Behavon.usePort(d3);
+      // C1 gets order 1 (starts on sigA, later retargets to sigB — must sit BEFORE C2 & C3 on sigB!)
+      Behavon.useConnect(retargeted ? src.sigB : src.sigA, p1.receive);
+      const disc2 = Behavon.useConnect(src.sigB, p2.receive);
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- test-only probe captures disconnect handle
+      if (!retargeted) disconnectSecond = disc2;
+      Behavon.useConnect(src.sigB, p3.receive);
+
+      const switchBody = Behavon.useCallback(() => setRetargeted(true), [setRetargeted]);
+      Behavon.useSignal(switchPort, "switchSource", switchBody);
+      Behavon.useExport(switchPort, "switchSource");
+      return retargeted;
+    };
+
+    const wiring = Behavon.createModel(Wiring, undefined);
+    try {
+      const bucketsBefore = inspectModelInstanceForTests(source).outboundConnections;
+      expect(bucketsBefore).toBeInstanceOf(Map);
+      expect(bucketsBefore?.get("sigA")).toHaveLength(1);
+      expect(bucketsBefore?.get("sigB")).toHaveLength(2);
+
+      // Retarget C1 from sigA -> sigB: sigA bucket must be deleted when empty,
+      // and sigB bucket must contain [C1, C2, C3] sorted by original creation order.
+      wiring.switchSource();
+      await waitFor(() => (bucketsBefore?.get("sigB")?.length ?? 0) === 3);
+      expect(bucketsBefore?.has("sigA")).toBe(false);
+
+      source.sigA(10);
+      expect(deliveries).toEqual([]);
+
+      // Dispatching sigB runs D1 (which disconnects C2 mid-dispatch), skips D2, and still runs D3.
+      source.sigB(20);
+      expect(deliveries).toEqual(["D1:20", "D3:20"]);
+      expect(bucketsBefore?.get("sigB")).toHaveLength(2);
+
+      // Disposing d3 invalidates C3 and shrinks sigB bucket to 1.
+      d3.dispose();
+      expect(bucketsBefore?.get("sigB")).toHaveLength(1);
+
+      // Disposing wiring invalidates C1 and removes the empty sigB bucket entry.
+      wiring.dispose();
+      expect(bucketsBefore?.size).toBe(0);
+    } finally {
+      d2.dispose();
+      d1.dispose();
+      source.dispose();
+      expect(inspectModelInstanceForTests(source).outboundConnections?.size ?? 0).toBe(0);
+    }
+  });
+});
+
+describe("connection meta identity per delivery (REVIEW-180)", () => {
+  interface MetaSourcePort { readonly sigA: Signal<[value: unknown]>; readonly sigB: Signal<[value: unknown]> }
+  interface MetaSinkPort { readonly receive: Slot<[value: unknown]> }
+  interface MetaWiringPort { readonly toSecond: Signal; readonly toSigB: Signal }
+
+  it("gives each delivery a new frozen meta and reflects retargeted destination and signal", async () => {
+    const sourcePort = Behavon.createPort<MetaSourcePort>({ sigA: Behavon.SignalType(), sigB: Behavon.SignalType() });
+    const sinkPort = Behavon.createPort<MetaSinkPort>({ receive: Behavon.SlotType() });
+    const wiringPort = Behavon.createPort<MetaWiringPort>({ toSecond: Behavon.SignalType(), toSigB: Behavon.SignalType() });
+
+    const Source: Model<undefined, undefined, MetaSourcePort> = () => {
+      const noop = Behavon.useCallback((_value: unknown) => undefined, []);
+      Behavon.useSignal(sourcePort, "sigA", noop);
+      Behavon.useExport(sourcePort, "sigA");
+      Behavon.useSignal(sourcePort, "sigB", noop);
+      Behavon.useExport(sourcePort, "sigB");
+      return undefined;
+    };
+    const received: Array<{ sink: string; args: unknown[] }> = [];
+    const makeSink = (label: string): Model<undefined, undefined, MetaSinkPort> => () => {
+      const body = Behavon.useCallback((...args: unknown[]) => {
+        received.push({ sink: label, args });
+      }, []);
+      Behavon.useSlot(sinkPort, "receive", body);
+      return undefined;
+    };
+    const source = Behavon.createModel(Source, undefined);
+    const first = Behavon.createModel(makeSink("first"), undefined);
+    const second = Behavon.createModel(makeSink("second"), undefined);
+
+    const Wiring: Model<undefined, undefined, MetaWiringPort> = () => {
+      const [destination, setDestination] = Behavon.useState<"first" | "second">("first");
+      const [signal, setSignal] = Behavon.useState<"sigA" | "sigB">("sigA");
+      const src = Behavon.usePort(source);
+      const dst = Behavon.usePort(destination === "first" ? first : second);
+      Behavon.useConnect(signal === "sigA" ? src.sigA : src.sigB, dst.receive);
+      const toSecond = Behavon.useCallback(() => setDestination("second"), [setDestination]);
+      Behavon.useSignal(wiringPort, "toSecond", toSecond);
+      Behavon.useExport(wiringPort, "toSecond");
+      const toSigB = Behavon.useCallback(() => setSignal("sigB"), [setSignal]);
+      Behavon.useSignal(wiringPort, "toSigB", toSigB);
+      Behavon.useExport(wiringPort, "toSigB");
+      return undefined;
+    };
+    const wiring = Behavon.createModel(Wiring, undefined);
+    const metaOf = (index: number) => received[index]?.args.at(-1) as ConnectionMeta;
+    const settle = (): Promise<void> => Promise.resolve();
+
+    try {
+      source.sigA("one");
+      source.sigA("two");
+      const m1 = metaOf(0);
+      const m2 = metaOf(1);
+      expect(m1).not.toBe(m2);
+      expect(Object.isFrozen(m1)).toBe(true);
+      expect(Object.isFrozen(m2)).toBe(true);
+      expect(m1.connection).toBe(m2.connection);
+
+      (source.sigA as unknown as (...args: unknown[]) => void)("three", m1);
+      const relayedArgs = received[2]!.args;
+      expect(relayedArgs).toHaveLength(2);
+      expect(relayedArgs[0]).toBe("three");
+      expect(relayedArgs.at(-1)).not.toBe(m1);
+      expect(Object.isFrozen(relayedArgs.at(-1))).toBe(true);
+
+      wiring.toSecond();
+      await settle();
+      source.sigA("four");
+      expect(received[3]!.sink).toBe("second");
+      const m4 = metaOf(3);
+      expect(m4.destination).toBe(second);
+      expect(m4.connection).toBe(m1.connection);
+      expect(Object.isFrozen(m4)).toBe(true);
+
+      wiring.toSigB();
+      await settle();
+      source.sigB("five");
+      expect(received[4]!.sink).toBe("second");
+      const m5 = metaOf(4);
+      expect(m5.signal).toBe("sigB");
+      expect(m5.connection).toBe(m1.connection);
+      expect(Object.isFrozen(m5)).toBe(true);
+      expect(received).toHaveLength(5);
+    } finally {
+      wiring.dispose();
+      second.dispose();
+      first.dispose();
+      source.dispose();
+    }
+  });
+});
+
+describe("connected Slot plain object result (REVIEW-180)", () => {
+  for (const mode of ["direct", "connected"] as const) {
+    it(`${mode} Slot returning a plain object reads then once and surfaces no rejection`, async () => {
+      const harness = createSlotObservationHarness(mode);
+      let thenReads = 0;
+      const plain = Object.defineProperty({}, "then", {
+        get(): unknown {
+          thenReads += 1;
+          return 42;
+        },
+      });
+      const rejections: unknown[] = [];
+      const onUnhandledRejection = (reason: unknown): void => {
+        rejections.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandledRejection);
+      try {
+        harness.setResult(plain);
+        expect(harness.invoke()).toBeUndefined();
+        expect(thenReads).toBe(1);
+        await new Promise<void>((resolve) => setTimeout(resolve, 20));
+        expect(thenReads).toBe(1);
+        expect(rejections).toEqual([]);
+        expect(harness.siblingSlotCalls()).toBe(1);
+      } finally {
+        process.off("unhandledRejection", onUnhandledRejection);
+        harness.root.dispose();
+      }
+    });
+  }
 });

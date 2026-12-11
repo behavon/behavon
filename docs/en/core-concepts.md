@@ -74,6 +74,8 @@ Calling a Signal runs that Signal's function and passes the same arguments to th
 
 A snapshot is a value a Model shows to the outside, such as React. The Model publishes it with [`useSnapshot`](./api/useSnapshot.md), and the outside reads it with [`subscribe` / `getSnapshot`](./api/subscribe.md).
 
+Changes to a Model's internal state and updates on screen sit on separate execution boundaries. See [Why the Model Architecture Should Be Independent of the View Hierarchy](../essays/why-model-architecture-should-be-independent-of-view-hierarchy.md) for the principles behind keeping Model structure independent of the View hierarchy.
+
 ## Errors and termination
 
 | Where the error happens | Result |
@@ -82,14 +84,14 @@ A snapshot is a value a Model shows to the outside, such as React. The Model pub
 | A Signal or Slot function returns a Promise that rejects | It becomes an async error with no receiver (`unhandledRejection`). |
 | The first evaluation or the first Effect | `createModel` throws the error and no instance is created. |
 | Evaluating again after a state change, or an Effect after that | The Model is terminated, and the error is reported the way React reports a render error it could not handle (`reportError`, otherwise an `error` event, and in Node the `uncaughtException` event of `process`). The Signal that changed the state returns normally. |
-| The evaluation of [`transaction.commit`](./api/transaction.md) | The Model is terminated and `commit` throws the error. |
+| The evaluation of [`transaction.commit` or `transaction.atomic`](./api/transaction.md) | The Model is terminated and the call throws the error. |
 
 When a Model is terminated (by an error or by `dispose()`):
 
 - Effect cleanup functions run, external store subscriptions are released, Resources are `abort`ed, and running Futures are cancelled.
 - The connections that Model sent or received are disconnected.
 - Models that read it with `useModel` are terminated too, unless they switch to another live instance when they are evaluated again: with the same error if the target was terminated by an error, or with a `disposed during model observation` error if it was `dispose()`d. Each is reported in the way above.
-- Calling a Signal of a terminated instance, or passing it to `useModel`, `usePort`, or `getInterface`, is an error. A `useState` setter or a `useArrayState` `setAt` of a terminated Model does nothing.
+- Calling a Signal of a terminated instance, or passing it to `useModel`, `usePort`, or `getInterface`, is an error. A `useState` setter or a `useArrayState` `setAt` or `setAt.unsafe` of a terminated Model does nothing.
 
 ## Supported environment
 

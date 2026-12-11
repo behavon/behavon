@@ -8,7 +8,7 @@ import { VendingMachineView } from "./vending-machine-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("VendingMachineView", () => {
   it("shows the coins, the stock, what came out, and why a drink cannot be bought", async () => {

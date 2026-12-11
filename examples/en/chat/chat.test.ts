@@ -30,10 +30,26 @@ describe("chat", () => {
   it("receives messages only while connected", async () => {
     const chat = Behavon.createModel(Chat, input);
     const socket = FakeWebSocket.latest();
+    await settle();
+    // Messages arriving before the connection opens are ignored.
+    socket.push(JSON.stringify({ from: "Early", text: "Too soon" }));
+    await settle();
+    expect(Behavon.getSnapshot(chat.view)()?.messages).toEqual([]);
+
     socket.accept();
     await settle();
     socket.push(JSON.stringify({ from: "Lee", text: "Hello" }));
     socket.push("plain text");
+    await settle();
+    expect(Behavon.getSnapshot(chat.view)()?.messages).toEqual([
+      { from: "Lee", text: "Hello" },
+      { from: "?", text: "plain text" },
+    ]);
+
+    // Messages arriving after disconnecting are also ignored.
+    chat.disconnect();
+    await settle();
+    socket.push(JSON.stringify({ from: "Late", text: "After close" }));
     await settle();
     expect(Behavon.getSnapshot(chat.view)()?.messages).toEqual([
       { from: "Lee", text: "Hello" },

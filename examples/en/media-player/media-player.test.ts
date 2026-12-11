@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import Behavon from "behavon";
 import { MediaPlayer } from "./media-player";
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("media player", () => {
   it("plays, pauses, resumes, and stops while the power is on", async () => {

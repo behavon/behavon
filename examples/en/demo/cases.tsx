@@ -1,5 +1,10 @@
+import { SelectionLab } from "../../selection-lab";
+import { LabScreen } from "../../selection-lab-screen";
+import { Lines, SelectionDemo } from "../basic-selection/demo";
+import { HeartbeatDemo } from "../basic-heartbeat/demo";
+import { DeadlineDemo } from "../basic-deadline/demo";
 import type { ReactElement } from "react";
-import Behavon from "behavon";
+import Behavon, { term } from "behavon";
 import { BankView } from "../bank-transfer/bank-view";
 import { createBank } from "../bank-transfer/bank";
 import { createLibrary } from "../library-circulation/library";
@@ -18,6 +23,10 @@ import { SearchView } from "../search/search-view";
 import { createTeamBoard } from "../team-board/board";
 import { BoardView } from "../team-board/board-view";
 import { createFakeTransport } from "../team-board/fake-transport";
+import { createMvPatterns } from "../mv-patterns/mv-patterns";
+import { MvPatternsView } from "../mv-patterns/mv-patterns-view";
+import { EcsExample } from "../ecs";
+import { EcsVerificationPanel } from "../ecs-verification/compare-view";
 import { createTodoList } from "../todo-list/todo-app";
 import { TodoView } from "../todo-list/todo-view";
 import { UploadQueue } from "../upload-queue/upload-queue";
@@ -49,7 +58,80 @@ import { Turnstile } from "../turnstile/turnstile";
 import { TurnstileView } from "../turnstile/turnstile-view";
 import { VendingMachine } from "../vending-machine/vending-machine";
 import { VendingMachineView } from "../vending-machine/vending-machine-view";
-import { databaseDriver, priceSource, searchApi, uploadApi } from "./browser-services";
+import { RuleCompilerModel } from "../rule-compiler/compiler";
+import { RuleCompilerPanel } from "../rule-compiler/compiler-view";
+import { InterpreterDemo } from "../reflective-interpreter/interpreter";
+import { InterpreterPanel } from "../reflective-interpreter/interpreter-view";
+import { StrategyDemo } from "../strategy-language/strategy";
+import { StrategyPanel } from "../strategy-language/strategy-view";
+import { ReflectiveWorkflow } from "../reflective-workflow/workflow";
+import { WorkflowPanel } from "../reflective-workflow/workflow-view";
+import { StoryDesigner } from "../constraint-story-designer/story";
+import { StoryDesignerPanel } from "../constraint-story-designer/story-view";
+import { LolliRecipeDemo } from "../lolli-interpreter/lolli";
+import { LolliRecipePanel } from "../lolli-interpreter/lolli-view";
+import { LolliVerificationDemo, PROPERTY_CASES } from "../lolli-verification/verification";
+import { LOLLI_PROPERTIES } from "../../ko/lolli-interpreter/properties";
+import { LolliVerificationPanel } from "../lolli-verification/verification-view";
+import { createApplication } from "../api-server/application";
+import { ApiServerView } from "../api-server/api-server-view";
+import { Chat } from "../chat/chat";
+import { ChatView } from "../chat/chat-view";
+import { Account as RoleAccount, BankContext } from "../role-oriented-bank/bank";
+import { RoleBankView } from "../role-oriented-bank/bank-view";
+import { createFullDocument } from "../subject-oriented-editor/document";
+import { DocumentEditorPanel } from "../subject-oriented-editor/document-view";
+import { BasicState } from "../basic-state/basic-state";
+import { BasicStateScreen } from "../basic-state/basic-state-view";
+import { BasicReducer } from "../basic-reducer/basic-reducer";
+import { BasicReducerScreen } from "../basic-reducer/basic-reducer-view";
+import { BasicMemo } from "../basic-memo/basic-memo";
+import { BasicMemoScreen } from "../basic-memo/basic-memo-view";
+import { BasicMutable } from "../basic-mutable/basic-mutable";
+import { BasicMutableScreen } from "../basic-mutable/basic-mutable-view";
+import { BasicPortSnapshot } from "../basic-port-snapshot/basic-port-snapshot";
+import { BasicPortSnapshotScreen } from "../basic-port-snapshot/basic-port-snapshot-view";
+import { BasicExternalStore, createPreferenceStore } from "../basic-external-store/basic-external-store";
+import { BasicExternalStoreScreen } from "../basic-external-store/basic-external-store-view";
+import { createPriceCalculator } from "../basic-model-hierarchy/basic-model-hierarchy";
+import { BasicModelHierarchyView } from "../basic-model-hierarchy/basic-model-hierarchy-view";
+import { BasicArrayGrid } from "../basic-array-state/basic-array-state";
+import { BasicArrayStateView } from "../basic-array-state/basic-array-state-view";
+import { UnsafeFloatBuffer } from "../basic-array-unsafe/basic-array-unsafe";
+import { BasicArrayUnsafeView } from "../basic-array-unsafe/basic-array-unsafe-view";
+import { createConnectedPair } from "../basic-connect/basic-connect";
+import { BasicConnectView } from "../basic-connect/basic-connect-view";
+import { ChannelEffect } from "../basic-effect/basic-effect";
+import { BasicEffectView } from "../basic-effect/basic-effect-view";
+import { BasicResourceDemo, createManualResourceHarness } from "../basic-resource/basic-resource";
+import { BasicResourceView } from "../basic-resource/basic-resource-view";
+import { BasicFutureLatest, createManualFutureDriver } from "../basic-future-latest/basic-future-latest";
+import { BasicFutureLatestView } from "../basic-future-latest/basic-future-latest-view";
+import { BasicFutureSerial, createManualSerialDriver } from "../basic-future-serial/basic-future-serial";
+import { BasicFutureSerialView } from "../basic-future-serial/basic-future-serial-view";
+import { BasicTransaction } from "../basic-transaction/basic-transaction";
+import { BasicTransactionView } from "../basic-transaction/basic-transaction-view";
+import { createTransfer } from "../basic-transaction-atomic/basic-transaction-atomic";
+import { AtomicTransferView } from "../basic-transaction-atomic/basic-transaction-atomic-view";
+import { BasicMachine } from "../basic-machine/basic-machine";
+import { BasicMachineView } from "../basic-machine/basic-machine-view";
+import { GreetingTarget, MetaSupervisor } from "../basic-machine-meta/basic-machine-meta";
+import { BasicMachineMetaView } from "../basic-machine-meta/basic-machine-meta-view";
+import { BasicInspector, createInspectorDriver } from "../basic-inspector/basic-inspector";
+import { BasicInspectorView } from "../basic-inspector/basic-inspector-view";
+import {
+  CASE_CATALOG_BY_ID,
+  type ExampleEnvironment,
+  type ExampleTagId,
+  type ExampleTier,
+} from "../../catalog";
+import {
+  createDemoChatSocketFactory,
+  databaseDriver,
+  priceSource,
+  searchApi,
+  uploadApi,
+} from "./browser-services";
 
 /** A running case: the screen to render and how to release its Models. */
 export interface DemoInstance {
@@ -70,14 +152,515 @@ export interface DemoGuide {
 export interface DemoCase {
   readonly id: string;
   readonly label: string;
+  readonly optionLabel: string;
+  readonly whenToRead: string;
+  readonly tags: readonly ExampleTagId[];
+  readonly entryFiles: readonly string[];
+  readonly tier: ExampleTier;
+  readonly topic: string;
+  readonly apis: readonly string[];
+  readonly prerequisites: readonly string[];
+  readonly related: readonly string[];
+  readonly tryChanging: string;
+  readonly environment: ExampleEnvironment;
   readonly guide: DemoGuide;
   create(): DemoInstance;
 }
 
-export const demoCases: readonly DemoCase[] = [
+interface RawDemoCase {
+  readonly id: string;
+  readonly guide: DemoGuide;
+  create(): DemoInstance;
+}
+
+function enrichCase(raw: RawDemoCase): DemoCase {
+  const meta = CASE_CATALOG_BY_ID.get(raw.id);
+  if (meta === undefined) {
+    throw new Error(`Missing CASE_CATALOG entry for demo case '${raw.id}'`);
+  }
+  const title = meta.title.en;
+  return {
+    id: raw.id,
+    guide: raw.guide,
+    create: raw.create,
+    label: title,
+    optionLabel: `${raw.id} · ${title}`,
+    whenToRead: meta.whenToRead.en,
+    tags: meta.tags,
+    entryFiles: meta.entryFiles.en,
+    tier: meta.tier,
+    topic: meta.topic.en,
+    apis: meta.apis,
+    prerequisites: meta.prerequisites,
+    related: meta.related,
+    tryChanging: meta.tryChanging.en,
+    environment: meta.environment,
+  };
+}
+
+const rawDemoCases: readonly RawDemoCase[] = [
+  {
+    id: "basic-state",
+    guide: {
+      summary: "Observe initial state reading, functional increments, changing the step size and restarting, and direct-value vs functional batching.",
+      steps: [
+        "Click 'Increment once' to advance from the initial 0 to 1.",
+        "Click 'Set step to 2 and restart', then click 'Increment once' to get 2.",
+        "Click 'Reset', then compare 'Direct value twice' against 'Functional twice' to see batch accumulation.",
+      ],
+      why: [
+        {
+          code: "setCount((n) => n + step);",
+          text: "A functional update receives the pending value after earlier updates in the batch, whereas a direct value replaces it with the snapshot read at call time.",
+        },
+      ],
+    },
+    create() {
+      const model = Behavon.createModel(BasicState, 0);
+      return { element: <BasicStateScreen model={model} />, dispose: () => model.dispose() };
+    },
+  },
+  {
+    id: "basic-reducer",
+    guide: {
+      summary: "Handles deposits, withdrawals, and overdraft refusals through explicit actions and a lazy initializer function.",
+      steps: [
+        "Click 'Deposit 10' to bring the balance to 20.",
+        "Click 'Withdraw 5' to bring the balance to 15.",
+        "Click 'Withdraw 20' to trigger an overdraft refusal and verify the balance stays at 15.",
+      ],
+      why: [
+        {
+          code: "const [state, dispatch] = Behavon.useReducer(ledgerReducer, startingBalance, initLedgerState);",
+          text: "The third initializer argument builds the initial state once, and every transition goes through an action passed to dispatch.",
+        },
+      ],
+    },
+    create() {
+      const model = Behavon.createModel(BasicReducer, 10);
+      return { element: <BasicReducerScreen model={model} />, dispose: () => model.dispose() };
+    },
+  },
+  {
+    id: "basic-memo",
+    guide: {
+      summary: "Recomputes the filtered list only when the query dependency changes, preserving array reference identity across unrelated state updates.",
+      steps: [
+        "Click \"Filter 'ap'\" to update the derived list and increment the list revision count.",
+        "Click 'Change unrelated state' several times and verify the list revision count does not increase.",
+        "Click \"Filter 'be'\" to confirm recomputation happens only when a declared dependency changes.",
+      ],
+      why: [
+        {
+          code: "return catalog.filter((item) => item.toLowerCase().includes(normalized));",
+          text: "useMemo runs the filter factory only when catalog or query changes, returning the exact previous array reference otherwise.",
+        },
+      ],
+    },
+    create() {
+      const model = Behavon.createModel(BasicMemo, ["apple", "apricot", "berry", "melon"]);
+      return { element: <BasicMemoScreen model={model} />, dispose: () => model.dispose() };
+    },
+  },
+  {
+    id: "basic-selection",
+    guide: {
+      summary: "Match SVG circles by key and matrix cells by position within each row.",
+      steps: [
+        "Click A, B → Publish → B, C → Publish. A disappears and B moves.",
+        "Click C, B and publish. B moves to second place with value 25.",
+        "Change cells empties row two and appends 7 to the last row. Restore matrix returns to the 4×4 table.",
+      ],
+      why: [{ code: "tool.document.selectAll().data(rows, row => row.id)\n.join(enter => enter.append(() => new Circle()))", text: "B keeps its identity." }],
+    },
+    create() {
+      const model = Behavon.createModel(Lines, undefined);
+      return { element: <SelectionDemo model={model} />, dispose: () => model.dispose() };
+    },
+  },
+  {
+    id: "basic-mutable",
+    guide: {
+      summary: "Accumulates entries inside a mutable handle without scheduling re-evaluations, then flushes them to the screen on demand.",
+      steps: [
+        "Click 'Record to buffer (no re-eval)' twice. The visible list does not re-render yet.",
+        "Click 'Flush to screen (re-eval)' to publish both buffered entries at once.",
+        "Click 'Reset' to clear both the buffer and the screen.",
+      ],
+      why: [
+        {
+          code: "const draftLog = Behavon.useMutable<readonly string[]>([]);",
+          text: "Calling set on useMutable updates the stored value immediately without scheduling a Model re-evaluation.",
+        },
+      ],
+    },
+    create() {
+      const model = Behavon.createModel(BasicMutable, undefined);
+      return { element: <BasicMutableScreen model={model} />, dispose: () => model.dispose() };
+    },
+  },
+  {
+    id: "basic-port-snapshot",
+    guide: {
+      summary: "Declares a public Port, publishes individual child Snapshot paths selectively, and inspects endpoints via getInterface.",
+      steps: [
+        "Click 'Update header only' and verify only the header subscriber updates while the body subscriber stays untouched.",
+        "Click 'Update body only' and verify only the body subscriber updates.",
+        "Check the getInterface output showing the registered Signal endpoints on the Model.",
+      ],
+      why: [
+        {
+          code: "publishView(viewId.header, header);",
+          text: "Publishing to a child Snapshot identity notifies only subscribers of that child path (and the root), leaving sibling subscribers idle.",
+        },
+      ],
+    },
+    create() {
+      const model = Behavon.createModel(BasicPortSnapshot, { header: "Notice", body: "Initial body" });
+      return { element: <BasicPortSnapshotScreen model={model} />, dispose: () => model.dispose() };
+    },
+  },
+  {
+    id: "basic-external-store",
+    guide: {
+      summary: "Subscribes a Model to a plain JavaScript store outside Behavon, re-evaluating automatically on external changes and cleaning up on dispose.",
+      steps: [
+        "Click 'External store: Fahrenheit (F)' to switch units outside the Model and watch 20°C become 68°F.",
+        "Click '+5°C' to combine internal Model state with the external unit for 77°F.",
+        "Click 'External store: Celsius (C)' and 'Reset temperature' to return to 20°C.",
+      ],
+      why: [
+        {
+          code: "const unit = Behavon.useSyncExternalStore(store.subscribe, store.getSnapshot);",
+          text: "External store notifications schedule a Model re-evaluation with the latest snapshot, and dispose() unsubscribes automatically.",
+        },
+      ],
+    },
+    create() {
+      const store = createPreferenceStore("C");
+      const model = Behavon.createModel(BasicExternalStore, store);
+      return {
+        element: <BasicExternalStoreScreen model={model} store={store} />,
+        dispose: () => model.dispose(),
+      };
+    },
+  },
+  {
+    id: "basic-model-hierarchy",
+    guide: {
+      summary: "A parent Model observes a child tax-rate Model's output and updates the child's input via useModel.",
+      steps: [
+        "Click 'Base price +50' to recompute the total from parent state.",
+        "Click 'Base rate 20%' so the parent updates the child's input via setChildRate.",
+        "Click 'Surcharge +1%' on the child to watch its output change propagate upward to the parent.",
+      ],
+      why: [
+        {
+          code: "const [effectiveRate, setChildRate] = Behavon.useModel(taxRateModel);",
+          text: "Whenever the observed child Model commits a new output value, the observing parent Model automatically re-evaluates.",
+        },
+      ],
+    },
+    create() {
+      const pair = createPriceCalculator(10);
+      return {
+        element: <BasicModelHierarchyView calculator={pair.calculator} taxRate={pair.taxRate} />,
+        dispose: pair.dispose,
+      };
+    },
+  },
+  {
+    id: "basic-array-state",
+    guide: {
+      summary: "Updates individual 2D array cells or appends rows while inspecting dirty.indices() and dirty.lengthChanged().",
+      steps: [
+        "Click '(0, 1) +1' to see only row 0 reported in dirty.indices() with lengthChanged: false.",
+        "Click 'Append row' to see the new row index and lengthChanged: true.",
+        "Click 'Touch note' to confirm an unrelated state re-evaluation leaves dirty empty.",
+      ],
+      why: [
+        {
+          code: "const [grid, setAt, dirty] = Behavon.useArrayState<GridRows>(INITIAL_GRID);",
+          text: "Only paths modified via setAt appear in dirty, while untouched sibling row arrays keep their previous references.",
+        },
+      ],
+    },
+    create() {
+      const gridModel = Behavon.createModel(BasicArrayGrid, undefined);
+      return { element: <BasicArrayStateView gridModel={gridModel} />, dispose: () => gridModel.dispose() };
+    },
+  },
+  {
+    id: "basic-array-unsafe",
+    guide: {
+      summary: "Mutates a Float32Array buffer in place without copying and controls change notifications explicitly with dirty.mark and dirty.unmark.",
+      steps: [
+        "Click 'Slot 1 +5 (mark)' to mutate index 1 in place and publish index 1 via dirty.",
+        "Click 'Slot 3 +10 (mark)' to mutate and publish index 3.",
+        "Click 'Restore slot 1 & unmark' to see unmark cancel a marked path in the same batch.",
+      ],
+      why: [
+        {
+          code: "setAt.unsafe(({ array, dirty }) => {",
+          text: "Because in-place mutation preserves the array reference, downstream hooks depend on [dirty, values] and explicit dirty.mark calls.",
+        },
+      ],
+    },
+    create() {
+      const buffer = Behavon.createModel(UnsafeFloatBuffer, undefined);
+      return { element: <BasicArrayUnsafeView buffer={buffer} />, dispose: () => buffer.dispose() };
+    },
+  },
+  {
+    id: "basic-connect",
+    guide: {
+      summary: "Receive each ping through a Slot and a private callback. Disconnecting stops only the Slot.",
+      steps: [
+        "Click 'Send ping' to deliver a Signal from the sender into the receiver's Slot list.",
+        "Sever the connection and send another ping. The Slot list stays at ping-1 while the useListen count rises from 1 to 2.",
+        "Click 'Start over' to re-create a fresh connected pair.",
+      ],
+      why: [
+        {
+          code: "Behavon.useListen(src.ping, countPing);",
+          text: "Receive each ping through a Slot and a private callback. Disconnecting stops only the Slot.",
+        },
+        {
+          code: "const disconnect = Behavon.useConnect(src.ping, dst.onPing);",
+          text: "useConnect cleans up automatically on owner disposal and also returns an imperative disconnect handle for manual severing.",
+        },
+      ],
+    },
+    create() {
+      const pair = createConnectedPair();
+      return {
+        element: <BasicConnectView sender={pair.sender} receiver={pair.receiver} wiring={pair.wiring} />,
+        dispose: pair.dispose,
+      };
+    },
+  },
+  {
+    id: "basic-heartbeat",
+    guide: { summary: "Start to see both observers receive the same sequence. Stop to freeze both counters.", steps: ["Start to see both observers receive the same sequence. Stop to freeze both counters.", "Restart and check the sequence."],
+      why: [{ code: "Behavon.useListen(source.tick, receive)", text: "Start to see both observers receive the same sequence. Stop to freeze both counters." }] },
+    create() { return { element: <HeartbeatDemo />, dispose() {} }; },
+  },
+  {
+    id: "basic-deadline",
+    guide: { summary: "Approve within three seconds of requesting payment to cancel expiration.", steps: ["Approve within three seconds of requesting payment to cancel expiration.", "Request again to replace the deadline, then wait for expiration."],
+      why: [{ code: "Behavon.useListen(source.expired, receive)", text: "Approve within three seconds of requesting payment to cancel expiration." }] },
+    create() { return { element: <DeadlineDemo />, dispose() {} }; },
+  },
+  {
+    id: "basic-effect",
+    guide: {
+      summary: "Shows post-commit setup and dependency-driven cleanup order, skipping re-runs when unrelated state changes.",
+      steps: [
+        "On load, the lifecycle log starts with 'connect:general'.",
+        "Click 'Channel: alerts' to see 'disconnect:general' followed immediately by 'connect:alerts'.",
+        "Click 'Local count +1' to verify changing state outside the Effect's dependencies does not re-run the Effect.",
+      ],
+      why: [
+        {
+          code: "log.push(`disconnect:${channelName}`);",
+          text: "The cleanup function returned by useEffect runs right before the next setup on dependency change, and once more on dispose().",
+        },
+      ],
+    },
+    create() {
+      const channel = Behavon.createModel(ChannelEffect, { initialChannel: "general", log: [] });
+      return { element: <BasicEffectView channel={channel} />, dispose: () => channel.dispose() };
+    },
+  },
+  {
+    id: "basic-resource",
+    guide: {
+      summary: "Steps deterministically through resource open, action execution, graceful close (waiting for actions), and force abort.",
+      steps: [
+        "Click 'Start open' then 'Finish open' to transition into the open phase.",
+        "Click 'Start action', then 'Graceful close', then 'Finish action' and 'Finish close' to watch close wait for the running action.",
+        "Open again, click 'Start action', then click 'Force abort' to drop immediately and reject the action with ResourceActionSupersededError.",
+      ],
+      why: [
+        {
+          code: "const [snapshot, session] = Behavon.useResource(SteppedSession, harness);",
+          text: "Graceful close waits for active resource actions to settle, whereas abort closes immediately and supersedes in-flight actions.",
+        },
+      ],
+    },
+    create() {
+      const harness = createManualResourceHarness();
+      const resourceDemo = Behavon.createModel(BasicResourceDemo, harness);
+      return { element: <BasicResourceView resourceDemo={resourceDemo} />, dispose: () => resourceDemo.dispose() };
+    },
+  },
+  {
+    id: "basic-future-latest",
+    guide: {
+      summary: "Control completion order manually: request A then B, finish B then A, and verify the displayed result stays B.",
+      steps: [
+        "Click 'Request A' then 'Request B' to supersede and abort A.",
+        "Click 'Resolve B' followed by 'Resolve A' and verify the final result remains B#2.",
+        "Click 'Reject cancelled run late' to confirm late errors from cancelled runs are routed to futureDiagnostics without altering state.",
+      ],
+      why: [
+        {
+          code: `{ concurrency: "latest" },`,
+          text: "Starting a newer run immediately aborts the previous AbortSignal and prevents stale completions or errors from overwriting state.",
+        },
+      ],
+    },
+    create() {
+      const driver = createManualFutureDriver();
+      const model = Behavon.createModel(BasicFutureLatest, driver);
+      return { element: <BasicFutureLatestView model={model} />, dispose: () => model.dispose() };
+    },
+  },
+  {
+    id: "basic-future-serial",
+    guide: {
+      summary: "Enqueue B while A is running and verify B's factory function does not start until A completes.",
+      steps: [
+        "Click 'Enqueue A' then 'Enqueue B' and confirm started lists only A#1 while B#2 waits in queued.",
+        "Click 'Resolve A' to watch A#1 finish and B#2 start immediately.",
+        "Click 'Resolve B' to complete both runs in strict FIFO order.",
+      ],
+      why: [
+        {
+          code: `{ concurrency: "serial" },`,
+          text: "Queued runs wait for the active run to settle, guaranteeing their factories never overlap.",
+        },
+      ],
+    },
+    create() {
+      const driver = createManualSerialDriver();
+      const model = Behavon.createModel(BasicFutureSerial, driver);
+      return { element: <BasicFutureSerialView model={model} />, dispose: () => model.dispose() };
+    },
+  },
+  {
+    id: "basic-transaction",
+    guide: {
+      summary: "Locks two labeled states in one synchronous transaction to commit atomically, roll back on failure, and Undo/Redo committed steps.",
+      steps: [
+        "Click 'Move 30 (commit)' to update left to 70 and right to 30 together and record one history entry.",
+        "Click 'Try move 200 (rollback — insufficient)' to trigger rollback and confirm both balances stay 70 and 30.",
+        "Click 'Undo' and 'Redo' to revert and reapply the committed transaction atomically.",
+      ],
+      why: [
+        {
+          code: "Behavon.transaction.rollback(txId);",
+          text: "Rolling back discards every staged set inside the transaction and leaves history untouched.",
+        },
+      ],
+    },
+    create() {
+      const model = Behavon.createModel(BasicTransaction, 100);
+      return { element: <BasicTransactionView model={model} />, dispose: () => model.dispose() };
+    },
+  },
+  {
+    id: "basic-transaction-atomic",
+    guide: {
+      summary: "A coordinator uses both accounts’ replies to commit or roll back a transfer without locking any states of its own.",
+      steps: [
+        "Click 'Transfer 30' to change the balances from 100 and 0 to 70 and 30.",
+        "Click 'Transfer 200'. The deposit returns true, but the withdrawal returns false, so both balances stay at 70 and 30.",
+      ],
+      why: [
+        {
+          code: "let ok = false;",
+          text: "Without a reply, ok stays false. A joined deposit returns true when its body succeeds. An outer false still discards that deposit.",
+        },
+      ],
+    },
+    create() {
+      const model = createTransfer();
+      return { element: <AtomicTransferView model={model} />, dispose: model.dispose };
+    },
+  },
+  {
+    id: "basic-machine",
+    guide: {
+      summary: "Drives a credit gate using unconditional (rl) and conditional (crl) rules while recording transitions in machine.trace.",
+      steps: [
+        "Click 'Add credit (apply)' once, then 'Try open gate (apply open-gate)' — 1 credit is not enough so the gate stays closed.",
+        "Click 'Add credit (apply)' a second time, then 'Try open gate (apply open-gate)' to satisfy credits >= 2 and open the gate.",
+        "Click 'Pass gate (apply pass)' and inspect the applied rule names in the transition trace.",
+        "Click 'Start over', then 'Rewrite up to 10 (rewrite)': four rules (add-credit-0, add-credit-1, open-gate, pass) apply in one command and it stops with stuck.",
+      ],
+      why: [
+        {
+          code: "const [state, machine] = Behavon.useMachine(TicketGateMachine, initialCredits, { trace: true });",
+          text: "Enabling trace records each applied rule label and before/after terms for reading via machine.trace.read().",
+        },
+      ],
+    },
+    create() {
+      const model = Behavon.createModel(BasicMachine, 0);
+      return { element: <BasicMachineView model={model} />, dispose: () => model.dispose() };
+    },
+  },
+  {
+    id: "basic-machine-meta",
+    guide: {
+      summary: "A supervisor machine replaces, adds, and deletes rules on a live target module while verifying q/unquote and up/down roundtrips.",
+      steps: [
+        "Click 'Apply approve (metaApply)' to transition the target from draft to ready.",
+        "Click 'Upgrade approve to VIP (metaReplaceRule)', then 'Reset to draft & step (metaSeq)' to reach vip-ready.",
+        "Click 'Add archive rule (metaAddRule)', 'Delete archive rule (metaDelRule)', and 'Restore standard draft (controller)' to observe live rule list edits.",
+      ],
+      why: [
+        {
+          code: `rl("upgrade-vip", "idle", metaReplaceRule("target", "approve", q(vipApproveRule))),`,
+          text: "Passing a quoted rule q(...) to metaReplaceRule swaps the named transition rule in place on the connected target machine.",
+        },
+      ],
+    },
+    create() {
+      const target = Behavon.createModel(GreetingTarget, undefined);
+      const supervisor = Behavon.createModel(MetaSupervisor, target);
+      return {
+        element: <BasicMachineMetaView supervisor={supervisor} />,
+        dispose: () => {
+          supervisor.dispose();
+          target.dispose();
+        },
+      };
+    },
+  },
+  {
+    id: "basic-inspector",
+    guide: {
+      summary: "Inspects evaluation reasons, external causes, state diffs, and offline session replay with behavon/inspector plus behavon/eslint metadata.",
+      steps: [
+        "Click 'Bump with reason (withInspectionReason)' then 'Re-query session (exportSession)' to inspect the user-click reason and output diff.",
+        "Click 'Record external cause (+5, recordExternalEvent)' then 'Re-query session (exportSession)' to see external event correlation.",
+        "Verify the 22 public Hook names and 5 ESLint rules from behavon/eslint listed below.",
+        "In development mode, click 'Collect and merge long-term stats'. A (1, 1 ms) and B (10 ms) combine into three samples with a mean of 4 ms and bin counts of two and one.",
+      ],
+      why: [
+        {
+          code: `withInspectionReason("user-click", () => {`,
+          text: "Wrapping state updates in withInspectionReason attaches a readable reason label to evaluation history and causality nodes.",
+        },
+      ],
+    },
+    create() {
+      const driver = createInspectorDriver();
+      const model = Behavon.createModel(BasicInspector, driver);
+      return {
+        element: <BasicInspectorView model={model} />,
+        dispose: () => {
+          model.dispose();
+          driver.dispose();
+        },
+      };
+    },
+  },
+
   {
     id: "counter",
-    label: "Counter",
     guide: {
       summary: "The smallest Model: one number that goes up and down.",
       steps: [
@@ -98,8 +681,19 @@ export const demoCases: readonly DemoCase[] = [
     },
   },
   {
+    id: "selection-lab",
+    guide: {
+      summary: "Compare letter joins, age rankings, a tree, a network and streaming series with the original data.",
+      steps: ["Change the age bracket in Object Constancy and expand analytics in Collapsible Tree.", "Drag a character in Force-Directed Graph and change the band count in Realtime Horizon Chart."],
+      why: [{ code: "branches.selectAll().data(region => region.sites, d => d.id).join(enter => enter.append(() => ({})));", text: "Rejoin the ranked sites under each region." }],
+    },
+    create() {
+      const model = Behavon.createModel(SelectionLab, undefined);
+      return { element: <LabScreen model={model} lang="en" />, dispose: () => model.dispose() };
+    },
+  },
+  {
     id: "todo-list",
-    label: "Todo list",
     guide: {
       summary: "A list where you add tasks, complete them, and filter them.",
       steps: [
@@ -123,7 +717,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "team-board",
-    label: "Team board",
     guide: {
       summary: "A board where you pick a member and give them tasks. The members, the tasks, and the progress are separate Models.",
       steps: [
@@ -144,12 +737,14 @@ export const demoCases: readonly DemoCase[] = [
         members: [{ id: "kim", name: "Kim" }, { id: "lee", name: "Lee" }],
         transport: createFakeTransport().transport,
       });
-      return { element: <BoardView board={team.board} />, dispose: team.dispose };
+      return {
+        element: <BoardView members={team.members} tasks={team.tasks} summary={team.summary} />,
+        dispose: team.dispose,
+      };
     },
   },
   {
     id: "search",
-    label: "Search",
     guide: {
       summary: "Searches on every keystroke, and a new search cancels the one before it.",
       steps: [
@@ -172,7 +767,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "upload-queue",
-    label: "Upload queue",
     guide: {
       summary: "Queues files and uploads them one at a time.",
       steps: [
@@ -195,7 +789,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "db-session",
-    label: "DB session",
     guide: {
       summary: "Opens a database connection, runs a query, and cancels it or closes the connection while it runs.",
       steps: [
@@ -223,7 +816,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "quote-request",
-    label: "Quote request",
     guide: {
       summary: "Asks three suppliers for the same quote, collects the answers as they arrive, and picks the lowest price.",
       steps: [
@@ -249,7 +841,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "bank-transfer",
-    label: "Bank transfer",
     guide: {
       summary: "Moves money between accounts. The withdrawal, the deposit, the fee, and the record are committed together or undone together.",
       steps: [
@@ -276,7 +867,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "library-circulation",
-    label: "Library circulation",
     guide: {
       summary: "Handles borrowing, reserving, returning, cancelling reservations, and borrowing reserved books across multiple Models in transactions, with Undo/Redo per committed operation.",
       steps: [
@@ -313,7 +903,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "market-simulation",
-    label: "Market simulation",
     guide: {
       summary: "An exchange where three stocks (ACME, BOLT, CORE) and four traders place orders step by step. The same starting conditions always give the same result.",
       steps: [
@@ -336,13 +925,12 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "traffic-light",
-    label: "Traffic light",
     guide: {
       summary: "A traffic light that cycles red, green, yellow. It can break at any color.",
       steps: [
         "Click Next three times to go around once.",
         "Click Break it. Whatever the color was, it becomes Blinking.",
-        "While blinking, Next and Break it are disabled, because no rule matches.",
+        "While blinking, Next and Break it are disabled: the screen disables both while out of order, and the Model's `next` also skips `step()` while blinking.",
         "Click Repair and it starts again from red.",
       ],
       why: [
@@ -359,7 +947,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "turnstile",
-    label: "Turnstile",
     guide: {
       summary: "A turnstile that unlocks with a coin and locks again after one person passes.",
       steps: [
@@ -382,7 +969,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "vending-machine",
-    label: "Vending machine",
     guide: {
       summary: "A vending machine where the coins, the stock, and the drinks that came out are all tokens in one bag. A cola costs two coins and a water one.",
       steps: [
@@ -405,7 +991,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "elevator",
-    label: "Elevator",
     guide: {
       summary: "The elevator of a four-floor building. It moves one floor at a time toward the floors that were called.",
       steps: [
@@ -429,7 +1014,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "media-player",
-    label: "Media player",
     guide: {
       summary: "A player that has play, pause, and stop only while the power is on.",
       steps: [
@@ -452,7 +1036,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "reflective-order",
-    label: "Reflective order",
     guide: {
       summary: "The steps of an order (pay, ship, refund) are rules, and a policy adds or removes the rules of the running order. In 'Machine state', {...} is a bag and item(book, 1) is one book.",
       steps: [
@@ -483,7 +1066,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "boolean-simplifier",
-    label: "Boolean simplifier",
     guide: {
       summary: "Simplifies a true/false expression with the laws of logic. ! is 'not', & is 'and', | is 'or', and p and q are propositions whose value is not known.",
       steps: [
@@ -505,7 +1087,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "peano-arithmetic",
-    label: "Peano arithmetic",
     guide: {
       summary: "Writes a number as zero wrapped in s that many times (2 is s(s(zero))) and computes addition and multiplication with four rules. The numbers of the language are not used.",
       steps: [
@@ -527,7 +1108,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "lambda-calculus",
-    label: "Lambda calculus",
     guide: {
       summary: "Reduces an untyped lambda term. \\x.body is a function of x, (f a) applies f to a, and body[x:=a] is the body with x being replaced by a. The first term applies a function that returns its first argument to \\x.x and then to z.",
       steps: [
@@ -551,7 +1131,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "forward-chaining",
-    label: "Forward chaining",
     guide: {
       summary: "Derives every ancestor relation from facts of the form 'someone is the parent of someone'.",
       steps: [
@@ -574,7 +1153,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "linear-logic-kitchen",
-    label: "Linear logic kitchen",
     guide: {
       summary: "A kitchen where an ingredient is gone once it is used. One egg cannot go into both the dough and the batter.",
       steps: [
@@ -597,7 +1175,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "grid-rollup",
-    label: "Grid rollup",
     guide: {
       summary: "The group table (Groups) reads the row sums of a number grid (Cells). Only the changed rows are added again, and while the sums stay the group table is not evaluated again.",
       steps: [
@@ -627,7 +1204,6 @@ export const demoCases: readonly DemoCase[] = [
   },
   {
     id: "grid-events",
-    label: "Grid events",
     guide: {
       summary: "The number grid (Cells) and the group table (Groups) do not know each other. An outside wiring Model connects Signals to Slots: only the rows whose sum changed are told in one batch, and the receiver fixes its own array.",
       steps: [
@@ -651,4 +1227,357 @@ export const demoCases: readonly DemoCase[] = [
       return { element: <EventsGridView cells={grid.cells} groups={grid.groups} />, dispose: () => grid.dispose() };
     },
   },
+  {
+    id: "reflective-workflow",
+    guide: {
+      summary: "The stages of an order workflow are transition rules of a machine, and policy commands compile and install new transition rules while it runs.",
+      steps: [
+        "Press 'Advance to pay'. The current stage becomes pay.",
+        "Press 'Insert inspect before ship'. The process becomes order -> pay -> inspect -> ship.",
+        "Press 'Insert inspect before ship' again. The rejection shows duplicate-stage.",
+        "Press 'Advance to ship'. It has not passed inspect, so the current stage stays pay.",
+        "Press 'Advance to inspect' and then 'Advance to ship' to reach ship.",
+      ],
+      why: [
+        {
+          code: `<button type="button" onClick={() => workflow.insertBefore("ship", "inspect")}>`,
+          text: "One policy command goes through the compiler machine and changes the transition rules of the running workflow machine.",
+        },
+      ],
+    },
+    create() {
+      const workflow = Behavon.createModel(ReflectiveWorkflow, "ORD-1");
+      return { element: <WorkflowPanel workflow={workflow} />, dispose: () => workflow.dispose() };
+    },
+  },
+  {
+    id: "constraint-story-designer",
+    guide: {
+      summary: "Constraints between goal, method, and ending are propagated: values that cannot be picked are turned off, and a value left alone is forced. Changing the design mode changes the genre constraints.",
+      steps: [
+        "Under Goal, press 'Escape'. 'Confront' under Method turns off.",
+        "Under Ending, press 'Revealed'. Method becomes 'Bargain [forced]' and 'Stealth' turns off.",
+        "Press 'Revealed [selected]' to clear it. 'Stealth' turns on again.",
+        "Press 'Tragic'. Ending becomes 'Revealed [forced]'.",
+      ],
+      why: [
+        {
+          code: `onClick={() => designer.setMode(mode)}`,
+          text: "The mode buttons change the genre rules of the running constraint machine and propagate again with the new rules.",
+        },
+      ],
+    },
+    create() {
+      const designer = Behavon.createModel(StoryDesigner, undefined);
+      return { element: <StoryDesignerPanel designer={designer} />, dispose: () => designer.dispose() };
+    },
+  },
+  {
+    id: "lolli-interpreter",
+    guide: {
+      summary: "Pure rl rules search whether the goal can be proven from recipes (persistent context Γ) and ingredients (linear context Δ). An ingredient is gone once used.",
+      steps: [
+        "Press 'Run query'. The result is 'Provable'. The search history says the first answer is at entry 415.",
+        "Press 'Switch search policy' and then 'Run query'. The policy is bfs; the answer is the same, but the first answer is now at entry 478.",
+        "Press 'Require inspect for bread' and then 'Run query'. Making bread now needs inspect, so the result is 'Not provable'.",
+        "Press 'Reset' and then 'Run query'. It is 'Provable' again.",
+      ],
+      why: [
+        {
+          code: `<button type="button" onClick={() => demo.requireInspect()}>`,
+          text: "Another machine rewrites the running program (the recipe rules). From the next query on, proofs use the changed recipes.",
+        },
+      ],
+    },
+    create() {
+      const demo = Behavon.createModel(LolliRecipeDemo, undefined);
+      return { element: <LolliRecipePanel demo={demo} />, dispose: () => demo.dispose() };
+    },
+  },
+  {
+    id: "lolli-verification",
+    guide: {
+      summary: `Compares the interpreter of the linear logic recipe proof with a separately written oracle, and checks ${LOLLI_PROPERTIES.length} linear logic properties on queries generated from a seed. The same seed gives the same queries.`,
+      steps: [
+        "Press 'Draw and compare a query'. Γ#2 Δ#0 goal#39 is drawn; the interpreter and the oracle both have 'No answers', so the verdict is 'Agree'.",
+        "Press 'Draw and compare a query' again. Γ#3 Δ#1 goal#43 is drawn; both sides give 'X = a, Y = _0'.",
+        "Press 'Compare the whole family'. All 1020 queries are compared: provable 207, disagreements 0, with 'Run 1' and the time taken. Pressing it again gives the same result as 'Run 2'.",
+        `Press 'Check all properties'. All ${LOLLI_PROPERTIES.length} properties show 'Passed (${PROPERTY_CASES} cases, …)' with 'run 1' and the time taken, and the whole check shows its run number and time.`,
+        "Enter 7 as the seed and press 'Apply seed'. The results go back to 'Not checked'; pressing 'Check' on the multiplicity property passes with seed 9.",
+      ],
+      why: [
+        {
+          code: `<button type="button" onClick={() => demo.compareAll()}>`,
+          text: "The interpreter searches for proofs with rl rules; the oracle implements the same semantics separately as TypeScript recursion. The comparison checks on all 1020 queries that both give the same answer substitutions.",
+        },
+      ],
+    },
+    create() {
+      const demo = Behavon.createModel(LolliVerificationDemo, undefined);
+      return { element: <LolliVerificationPanel demo={demo} />, dispose: () => demo.dispose() };
+    },
+  },
+  {
+    id: "rule-compiler",
+    guide: {
+      summary: "Rewriting rules also check and reverse rules. A generated rule is installed into the target machine, whose initial term is g(42).",
+      steps: [
+        "Press 'Reverse f(X) → g(X)'. An undo rule is generated and installed, and undo appears in the target machine's rules.",
+        "Press 'Step the target'. The target machine's term becomes f(42).",
+        "Press 'Reverse f(X, Y) → g(X)'. Reversed, nothing says where Y comes from, so it is rejected.",
+      ],
+      why: [
+        {
+          code: `const lossy = rl("lossy", term("f", v("X"), v("Y")), term("g", v("X")));`,
+          text: "Rules of the compiler machine check that every variable on the right of the reversed rule appears on its left. Reversing this rule leaves Y off the left, so it is rejected.",
+        },
+      ],
+    },
+    create() {
+      const compiler = Behavon.createModel(RuleCompilerModel, term("g", 42));
+      return { element: <RuleCompilerPanel compiler={compiler} />, dispose: () => compiler.dispose() };
+    },
+  },
+  {
+    id: "reflective-interpreter",
+    guide: {
+      summary: "An interpreter of rewriting rules, written with pure rl rules only. The two rules and the initial term on the screen are encoded and run on the interpreter machine.",
+      steps: [
+        "Press 'Run with fuel 10'. The status is stuck and the result term is wrap(same(k), diff(x, y)).",
+        "The order of application lists dup @ [0], then other @ [1].",
+        "Press 'Run with fuel 1'. It applies once and the status is limit.",
+      ],
+      why: [
+        {
+          code: `rl("dup", term("pair", v("X"), v("X")), term("same", v("X"))),`,
+          text: "A rule with the variable X twice. The interpreter rules compare both places structurally and apply it only when they are equal, so pair(k, k) becomes same and pair(x, y) becomes diff.",
+        },
+      ],
+    },
+    create() {
+      const demo = Behavon.createModel(InterpreterDemo, undefined);
+      return { element: <InterpreterPanel demo={demo} />, dispose: () => demo.dispose() };
+    },
+  },
+  {
+    id: "strategy-language",
+    guide: {
+      summary: "A strategy Term says which rule to apply when, and rules interpret it. Optimizing is a separate machine that rewrites the strategy Term. The target machine is a → b → c.",
+      steps: [
+        "Press 'repeat(step)'. It applies until nothing is left: success: c, applied 2 times.",
+        "Press 'seq(skip, seq(apply(ab), skip))'. The optimized strategy is apply(ab), and both runs give success: b.",
+        "Press 'limit(1, seq(skip, apply(ab)))'. The optimized strategy is the same as written, and both runs run out of budget before apply: exhausted: a.",
+      ],
+      why: [
+        {
+          code: `{ name: "limit(1, seq(skip, apply(ab)))", strategy: sLimit(1, sSeq(sSkip(), sApply("ab"))) },`,
+          text: "Inside a limit, every constructor entered spends budget. Removing a skip would change the result, so the optimizer does not rewrite a limit body.",
+        },
+      ],
+    },
+    create() {
+      const demo = Behavon.createModel(StrategyDemo, undefined);
+      return { element: <StrategyPanel demo={demo} />, dispose: () => demo.dispose() };
+    },
+  },
+  {
+    id: "mv-patterns",
+    guide: {
+      summary: "Attaches MVP (Passive View), MVVM (ViewModel), and MVA (Adapter) simultaneously to one shared Thermostat domain Model.",
+      steps: [
+        "Click 'Eco (19°C)' in the MVP panel. All three panels switch together to 19°C cooling.",
+        "Click '+1°C' in the MVVM panel. All three panels switch together to 20°C holding (idle).",
+        "Click '+1°C' in the MVA panel. The Adapter mediates the intent and all three panels switch to 21°C heating.",
+      ],
+      why: [
+        {
+          code: "const viewModel = Behavon.createModel(ThermostatViewModel, thermostat);",
+          text: "Without changing the domain Model, you can attach MVP (imperative Passive View), MVVM (useModel + Snapshot), and MVA (two-way Adapter) to the same instance.",
+        },
+      ],
+    },
+    create() {
+      const mv = createMvPatterns({ initialTarget: 22, initialAmbient: 20 });
+      return {
+        element: (
+          <MvPatternsView
+            presenter={mv.presenter}
+            passiveViewHost={mv.passiveViewHost}
+            viewModel={mv.viewModel}
+            mvaView={mv.mvaView}
+          />
+        ),
+        dispose: mv.dispose,
+      };
+    },
+  },
+  {
+    id: "ecs",
+    guide: {
+      summary: "Explore eight simulations using the same world interface and four update strategies (plain, array, batch, ecs).",
+      steps: [
+        "In StateChange, set the center and radius, then click Toggle region. Click it again to restore the previous activity.",
+        "Use Step to advance once, or Play and Pause to advance automatically.",
+        "Save a checkpoint, change the update strategy, and restore the checkpoint. Step to continue from the saved tick.",
+        "Try another scene, such as Kickball or Boids ecosystem, and use its scene controls.",
+      ],
+      why: [
+        {
+          code: "export function EcsExample() {",
+          text: "Both languages use the same playground. Each scene runs through the selected world strategy and displays the frame from a completed tick.",
+        },
+      ],
+    },
+    create() {
+      return { element: <EcsExample />, dispose() {} };
+    },
+  },
+  {
+    id: "ecs-verification",
+    guide: {
+      summary: "On a verification workload shaped like the model computation of a grand-strategy game, run the baseline R0 and the Behavon implementation R1 together on a small world and compare the published state on every Tick. Measurements by scale run separately with the Node runner (run.mjs).",
+      steps: [
+        "Leave the store layout at array and the days at 3, then click 'Run comparison'. Ticks compared is 72, the verdict is 'Match', and frames published is 72.",
+        "Switch the store layout to label, then to row, and run again. The verdict is 'Match' and the digest of the last state equals the one from array.",
+      ],
+      why: [
+        {
+          code: "compareR0R1(strategy, days).then(",
+          text: "The button runs the same comparison as r1.test.ts. R0 and R1 advance the same number of Ticks, the digest of the state R1 publishes is compared with R0 on every Tick, and the correctness conditions are checked once a day. One Frame is published per Tick, so frames published equals the Tick count.",
+        },
+      ],
+    },
+    create() {
+      return { element: <EcsVerificationPanel />, dispose() {} };
+    },
+  },
+  {
+    id: "benchmark",
+    guide: {
+      summary: "Compare Behavon, Zustand and Redux Toolkit across 21 core and 39 extended production workloads.",
+      steps: [
+        "Pick a load and repetition count, then choose Run all 21.",
+        "Compare final publication in scenario 1 and the one, zero and two observers in scenario 2.",
+        "Inspect setup and listener checks in 3 and 4. Compare implementations within each aggregate in 5.",
+        "Check raw exposure separately from settlement in 6A, then inspect unrelated renders in 7.",
+        "Choose Extended 8–20 and run the 39 cases. Scenario 15 defaults to one second. Keep the tab visible for 20.",
+      ],
+      why: [
+        {
+          code: "model.finish();",
+          text: "Pure computation publishes the checksum once after the last update.",
+        },
+      ],
+    },
+    create() {
+      return {
+        element: <>
+          <a href="./benchmark.html" target="_blank" rel="noopener">Open production benchmark in a new tab</a>
+          <iframe title="Production benchmark" src="./benchmark.html" style={{ width: "100%", height: "80vh", border: 0 }} />
+        </>,
+        dispose() {},
+      };
+    },
+  },
+  {
+    id: "chat",
+    guide: {
+      summary: "Opens and closes a WebSocket connection with useResource, exchanges messages, reports drop reasons, and reconnects.",
+      steps: [
+        "Wait 0.1 seconds after opening until the status says 'Connected' and the welcome message arrives.",
+        "Type a message and click Send to append it under your name.",
+        "Send '/drop' to simulate an unexpected server disconnect (1006), then click 'Reconnect' to join again.",
+      ],
+      why: [
+        {
+          code: "const [connection, socket] = Behavon.useResource(ChatSocket, socketInput);",
+          text: "One Resource owns opening, listening, graceful closing, and aborting on Model disposal.",
+        },
+      ],
+    },
+    create() {
+      const factory = createDemoChatSocketFactory();
+      const chat = Behavon.createModel(Chat, {
+        url: "wss://demo.behavon.local/room",
+        name: "Kim",
+        createSocket: factory.createSocket,
+      });
+      return { element: <ChatView chat={chat} />, dispose: () => chat.dispose() };
+    },
+  },
+  {
+    id: "api-server",
+    guide: {
+      summary: "Turns HTTP requests into request objects (input, reply, reject) routed from Gateway Signals to UserService Slots.",
+      steps: [
+        "Click 'My profile (GET /me)' before signing in to see a 401 UNAUTHORIZED response.",
+        "Click 'Sign up (POST /users)' and then 'Sign in (POST /sessions)' to receive a session token.",
+        "Click 'My profile (GET /me)' again to receive 200 with the registered member profile.",
+      ],
+      why: [
+        {
+          code: "Behavon.useConnect(gateway.register, service.register);",
+          text: "The Routes Model wires each public Gateway Signal to one UserService Slot, decoupling HTTP transport from domain logic.",
+        },
+      ],
+    },
+    create() {
+      const app = createApplication();
+      return { element: <ApiServerView gateway={app.gateway} />, dispose: app.dispose };
+    },
+  },
+  {
+    id: "subject-oriented-editor",
+    guide: {
+      summary: "Composes three independent Subjects (Editing, Versioning, ReadOnly) via a parent Weaving Model using Correspondence, Merge, and Override.",
+      steps: [
+        "Click 'Append text' and then 'Save' so the saved Signal merges with the versioning Slot to record v2.",
+        "Click 'Lock read-only' and then 'Append text' to see Override block the edit and record 'edit' under blocked attempts.",
+        "Click 'Unlock' and then 'Restore v1' to revert the content and record a new version.",
+      ],
+      why: [
+        {
+          code: "const view = useSyncExternalStore(Behavon.subscribe(doc.view), Behavon.getSnapshot(doc.view));",
+          text: "Without modifying any Subject, the Weaving Model exposes one unified DocumentPort composing editing, versioning, and lock overrides.",
+        },
+      ],
+    },
+    create() {
+      const created = createFullDocument("doc-1", "Hello");
+      return { element: <DocumentEditorPanel doc={created.doc} />, dispose: created.dispose };
+    },
+  },
+  {
+    id: "role-oriented-bank",
+    guide: {
+      summary: "Pure Account Players know no roles; BankContext and TransactionContext dynamically bind, switch, and compose Savings, Source, and Target Roles.",
+      steps: [
+        "Click 'Bind savings (10%)' then 'Apply interest' to raise account A-1 from 1000 to 1100.",
+        "Click 'Run role transfer' to move 300 from A-1 to B-1 so both accounts settle at 800.",
+        "Lower Limit to 100 and click 'Run role transfer' to see atomic rollback on limit breach, then click 'Unbind savings' while preserving balance.",
+      ],
+      why: [
+        {
+          code: "onClick={() => bank.bindSavings(targetAccount, 0.1)}",
+          text: "Without altering Account, the Context creates and disposes Role Models dynamically while syncing via multi-subscriber Snapshots.",
+        },
+      ],
+    },
+    create() {
+      const alice = Behavon.createModel(RoleAccount, { id: "A-1", owner: "Kim", initialBalance: 1_000 });
+      const bob = Behavon.createModel(RoleAccount, { id: "B-1", owner: "Lee", initialBalance: 500 });
+      const accounts = { "A-1": alice, "B-1": bob };
+      const bank = Behavon.createModel(BankContext, { accounts });
+      return {
+        element: <RoleBankView bank={bank} accounts={accounts} />,
+        dispose: () => {
+          bank.dispose();
+          bob.dispose();
+          alice.dispose();
+        },
+      };
+    },
+  },
 ];
+
+export const demoCases: readonly DemoCase[] = rawDemoCases.map(enrichCase);

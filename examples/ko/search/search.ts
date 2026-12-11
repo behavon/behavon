@@ -81,11 +81,13 @@ export const Search: Model<SearchApi, SearchStatus, SearchPort> = (api) => {
     setQuery(text);
     if (text.trim() === "") {
       request.abort();
+      // The cleared results must not come back while a later search runs or after it fails.
+      setResults(noResults);
       return;
     }
     // A superseded or cancelled run rejects its Promise; the log already records it.
     request.start(text.trim()).catch(() => undefined);
-  }, [request, setQuery]);
+  }, [request, setQuery, setResults]);
   Behavon.useSignal(searchPort, "search", search);
   Behavon.useExport(searchPort, "search");
 

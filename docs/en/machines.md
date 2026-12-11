@@ -255,7 +255,7 @@ child.check()
 // result: "rejected"
 ```
 
-Both rules match `term("visitor", ...)`. When several rules match, `step()` applies the one written first in `rules`. For age 20 the condition of `admit` is `true`, so `admit` is applied. For age 15 the condition of `admit` is `false`, so the next rule, `reject`, is applied.
+Both rules match `term("visitor", ...)`. When several candidates match, `step()` orders them by position first (root first, preorder depth-first) and, at the same position, applies the one written first in `rules`. For age 20 the condition of `admit` is `true`, so `admit` is applied. For age 15 the condition of `admit` is `false`, so the next rule, `reject`, is applied.
 
 To choose something other than the first, pass a choosing function to `step`. It receives the list of candidates that match and returns the index of the one to apply. For example, `machine.step((candidates) => candidates.length - 1)` applies the last candidate.
 
@@ -529,6 +529,151 @@ The `state` returned by `useMachine` is the last state the machine told the Mode
 
 The latest state, before the Model is told, is read with `machine.get()`. Use it when a callback needs the result right after it calls a command.
 
+## Keeping a timer or async work on only while in a state
+
+To keep a timer or a request on only while the machine is in a state, such as "while loading, turn into a failure after 3 seconds", start it in [`useEffect`](./api/useEffect.md) and stop it in the cleanup function. Do not make the Effect's dependency only "am I in that state now" (a boolean such as `state.term === "loading"`). If the state is left and entered again inside one synchronous block, the dependency is the same when the Model runs again, so the Effect does not run again. The timer or response of the earlier stay then applies to the new stay.
+
+Put a value that differs for each stay (a stay number) into the state term, and use that value as the dependency. A due time also works, but `Date.now()` can return the same value inside one synchronous block, so two stays can get the same due time. When the timer ends or the response arrives, compare it with the value in the current term and apply the rule only when it belongs to its own stay. A rule's `to` cannot compute a value, so write the value with `replaceTerm` in a callback.
+
+### A timer: failing after 3 seconds
+
+```ts
+import Behavon, { rl, term, v, type Model, type Signal, type Term } from "behavon"
+
+const Loading = Behavon.createMachine({
+  initial: "idle",
+  rules: [
+    rl("cancel", term("loading", v("Stay")), "idle"),
+    rl("timeout", term("loading", v("Stay")), "failed"),
+  ],
+})
+
+// The number of term("loading", number), or undefined.
+const stayOf = (state: Term) =>
+  typeof state === "object" && state !== null && "args" in state && state.op === "loading" ? (state.args[0] as number) : undefined
+
+interface LoaderPort {
+  start: Signal
+  cancel: Signal
+}
+
+const loaderPort = Behavon.createPort<LoaderPort>({ start: Behavon.SignalType(), cancel: Behavon.SignalType() })
+
+const Loader: Model<undefined, Term, LoaderPort> = () => {
+  const [state, machine] = Behavon.useMachine(Loading, undefined)
+  const counter = Behavon.useMutable(0)
+  const stay = stayOf(state.term)
+
+  const start = Behavon.useCallback(() => {
+    if (machine.get().term !== "idle") return
+    counter.set(counter.get() + 1)
+    machine.replaceTerm(term("loading", counter.get()))
+  }, [machine, counter])
+  const cancel = Behavon.useCallback(() => {
+    machine.apply("cancel")
+  }, [machine])
+  Behavon.useSignal(loaderPort, "start", start)
+  Behavon.useSignal(loaderPort, "cancel", cancel)
+  Behavon.useExport(loaderPort, "start")
+  Behavon.useExport(loaderPort, "cancel")
+
+  Behavon.useEffect(() => {
+    if (stay === undefined) return
+    const timer = setTimeout(() => {
+      if (stayOf(machine.get().term) === stay) machine.apply("timeout")
+    }, 3000)
+    return () => clearTimeout(timer)
+  }, [stay, machine])
+
+  return state.term
+}
+
+const loader = Behavon.createModel(Loader, undefined)
+loader.start()
+// result: term("loading", 1). "failed" after 3 seconds
+```
+
+- Entering again changes the number, so the Effect runs again. The cleanup function clears the first timer.
+- The comparison in the timer function covers a timer that ends after the state is left but before the Model runs again.
+
+### A request: `useFuture`
+
+When the request is made with [`useFuture`](./api/useFuture.md), put a request number into the term in the same way.
+
+```ts
+import Behavon, { FutureCancellationError, rl, term, v, type Model, type Signal, type Term } from "behavon"
+
+const Fetching = Behavon.createMachine({
+  initial: "idle",
+  rules: [
+    rl("cancel", term("loading", v("Run")), "idle"),
+    rl("done", term("loading", v("Run")), "ready"),
+    rl("fail", term("loading", v("Run")), "failed"),
+  ],
+})
+
+const runOf = (state: Term) =>
+  typeof state === "object" && state !== null && "args" in state && state.op === "loading" ? (state.args[0] as number) : undefined
+
+interface FetcherPort {
+  start: Signal
+  cancel: Signal
+}
+
+const fetcherPort = Behavon.createPort<FetcherPort>({ start: Behavon.SignalType(), cancel: Behavon.SignalType() })
+
+const Fetcher: Model<undefined, Term, FetcherPort> = () => {
+  const [state, machine] = Behavon.useMachine(Fetching, undefined)
+  const counter = Behavon.useMutable(0)
+  const load = Behavon.useFuture(async (run: number, { signal }) => {
+    const response = await fetch(`/data?run=${run}`, { signal })
+    return (await response.json()) as unknown
+  }, { concurrency: "latest" })
+  const run = runOf(state.term)
+
+  const start = Behavon.useCallback(() => {
+    if (machine.get().term !== "idle") return
+    counter.set(counter.get() + 1)
+    machine.replaceTerm(term("loading", counter.get()))
+  }, [machine, counter])
+  const cancel = Behavon.useCallback(() => {
+    machine.apply("cancel")
+  }, [machine])
+  Behavon.useSignal(fetcherPort, "start", start)
+  Behavon.useSignal(fetcherPort, "cancel", cancel)
+  Behavon.useExport(fetcherPort, "start")
+  Behavon.useExport(fetcherPort, "cancel")
+
+  Behavon.useEffect(() => {
+    if (run === undefined) return
+    let active = true
+    load.start(run).then(
+      () => {
+        if (active && runOf(machine.get().term) === run) machine.apply("done")
+      },
+      (error: unknown) => {
+        if (!active || error instanceof FutureCancellationError) return
+        if (runOf(machine.get().term) === run) machine.apply("fail")
+      },
+    )
+    return () => {
+      active = false
+      load.abort()
+    }
+  }, [run, load, machine])
+
+  return state.term
+}
+
+const fetcher = Behavon.createModel(Fetcher, undefined)
+fetcher.start()
+// result: term("loading", 1). "ready" when the response arrives, "failed" when the request fails
+```
+
+- Keep the counter in [`useMutable`](./api/useMutable.md). Changing a field of an object made with [`useMemo`](./api/useMemo.md) in a callback is a [lint](./lint.md) error.
+- Leaving the state makes the cleanup function call `abort()`, and the Promise returned by `start` rejects with a `FutureCancellationError`. Catch this rejection, or it becomes an unhandled rejection.
+- A Promise handler can be called after the Model is terminated. For example, if the Model is terminated inside a `fulfilled` subscriber, `machine.get()` throws in the handler called after it. Turn `active` off in the cleanup function and check it first in the handler.
+
 ## Things to keep
 
 - Call `createMachine` at module top level.
@@ -536,3 +681,7 @@ The latest state, before the Model is told, is read with `machine.get()`. Use it
 - `machine` is the same object every time the Model runs again. Listing it in the dependencies of `useCallback` and `useEffect` does not recreate them.
 - When a command throws partway, what it changed before that stays. A machine cannot be rolled back with a [`transaction`](./api/transaction.md).
 - When the Model is disposed, the machine is disposed too. Using `machine` after that is an error.
+
+## Inspecting with DevTools and MCP
+
+In development builds, `MachineHookInspection` exposes registered `rules` (`label`, `lhs`, `rhs`, `conditional`) and pure side-effect-free `candidates` (capped at 50 with `candidatesTruncated`) without ever executing `crl` condition functions. In `behavon-devtools-ui` open **Rules & Diagram** on any `useMachine` hook (enable `trace: true` to view the transition diagram), or call the `inspect_machine` tool in `behavon-devtools-mcp`.

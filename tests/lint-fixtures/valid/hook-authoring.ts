@@ -45,6 +45,29 @@ export function ArrayStateAuthoringModel(): number {
   return changedCount + namedGrid.length + (dirty.isInitial ? 1 : 0);
 }
 
+export function ArrayStateUnsafeAuthoringModel(flag: boolean): number {
+  const [grid, setAt, dirty] = Behavon.useArrayState<number[][]>(() => [[0, 0], [0, 0]]);
+  const write = Behavon.useCallback(() => {
+    setAt.unsafe(({ array, dirty: marks }) => {
+      array[1][0] = 5;
+      array[0].fill(1);
+      marks.mark(1, 0);
+      return { array, dirty: marks };
+    });
+  }, [setAt]);
+  if (flag && grid[0][1] !== 9) {
+    setAt.unsafe(({ array, dirty: marks }) => {
+      array[0][1] = 9;
+      marks.mark(0, 1);
+      return { array, dirty: marks };
+    });
+  }
+  Behavon.useEffect(() => {
+    write();
+  }, [write]);
+  return grid.length + (dirty.isEmpty ? 0 : 1);
+}
+
 export function StableExportDependencyModel(): number {
   const exported = Behavon.useExport(stableExportDependencyPort, "value");
   Behavon.useEffect(() => {
@@ -75,6 +98,9 @@ export function callBindinglessComputedMember(): number {
   const Behavon = { useState: (value: number) => value };
   return Behavon[key](0);
 }
+
+declare function expectThrow(probe: () => unknown): void;
+expectThrow(() => Behavon.useState(0));
 const namedHookPort = Behavon.createPort<{ identity: SnapshotRootId<string> }>({ identity: Behavon.SnapshotType() });
 const stableExportDependencyPort = Behavon.createPort<{ value: SnapshotRootId<number> }>({ value: Behavon.SnapshotType() });
 const registrationOnlyExportPort = Behavon.createPort<{ identity: SnapshotRootId<string> }>({ identity: Behavon.SnapshotType() });

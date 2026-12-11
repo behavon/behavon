@@ -7,7 +7,7 @@ import { TodoView } from "./todo-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("TodoView", () => {
   it("adds, completes, filters, and clears items from the screen", async () => {

@@ -482,4 +482,44 @@ describe("the things to try of a demo guide", () => {
     expect(texts("ol li")).toHaveLength(laws);
     expect(button("끝까지").disabled).toBe(true);
   });
+
+  it("rule-compiler", async () => {
+    await open("rule-compiler");
+    expect(text("[data-target]")).toBe("g(42)");
+    await click("f(X) → g(X) 반전");
+    expect(text("[data-outcome]")).toContain("설치됨");
+    expect(text("[data-rules]")).toContain("undo");
+    await click("대상 한 단계");
+    expect(text("[data-target]")).toBe("f(42)");
+    await click("f(X, Y) → g(X) 반전");
+    expect(text("[data-outcome]")).toMatch(/^rejected: /);
+  });
+
+  it("reflective-interpreter", async () => {
+    await open("reflective-interpreter");
+    await click("연료 10으로 실행");
+    expect(text("output")).toBe("stuck");
+    expect(text("[data-term]")).toBe("wrap(same(k), diff(x, y))");
+    expect(texts("[data-trace] li")).toEqual(["dup @ [0]", "other @ [1]"]);
+    await click("연료 1로 실행");
+    expect(text("output")).toBe("limit");
+    expect(texts("[data-trace] li")).toEqual(["dup @ [0]"]);
+  });
+
+  it("strategy-language", async () => {
+    await open("strategy-language");
+    await click("repeat(step)");
+    expect(text("[data-original]")).toBe("success: c, 2번 적용");
+    await click("seq(skip, seq(apply(ab), skip))");
+    expect(text("[data-optimized]")).toBe("apply(ab)");
+    expect(text("[data-original]")).toBe("success: b, 1번 적용");
+    expect(text("[data-after]")).toBe("success: b, 1번 적용");
+    await click("limit(1, seq(skip, apply(ab)))");
+    expect(text("[data-optimized]")).toBe(text("[data-strategy]"));
+    expect(text("[data-original]")).toBe("exhausted: a, 0번 적용");
+    expect(text("[data-after]")).toBe("exhausted: a, 0번 적용");
+  });
+
+  // reflective-workflow and lolli-interpreter guide steps are already covered by their own screen tests:
+  // examples/ko/reflective-workflow/workflow-view.test.tsx and examples/ko/lolli-interpreter/lolli-view.test.tsx.
 });

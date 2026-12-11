@@ -1,11 +1,14 @@
 import type { CompoundTerm, MachineModules, QuoteTerm, RuleTerm, StepResult, Term } from "../../index.js";
 import {
+  BAG_OP,
   META_OPS,
+  QUOTE_OP,
   assertTerm,
   isBag,
   isCompound,
   isNative,
   isQuote,
+  isReservedOp,
   isVar,
   makeBag,
   makeReserved,
@@ -40,7 +43,7 @@ export function down(meta: Term): Term {
         if (args.length !== 1 || (typeof args[0] === "object" && args[0] !== null)) return fail();
         return args[0];
       case "Var":
-        return args.length === 1 && typeof args[0] === "string" ? v(args[0]) : fail();
+        return args.length === 1 && typeof args[0] === "string" && args[0].length > 0 ? v(args[0]) : fail();
       case "Native":
         return args.length === 1 && isNative(args[0]) ? args[0] : fail();
       case "Bag":
@@ -50,7 +53,24 @@ export function down(meta: Term): Term {
       case "Compound": {
         const [op, list] = args;
         if (args.length !== 2 || typeof op !== "string" || !isCompound(list) || list.op !== "Args") return fail();
-        return makeReserved(op, list.args.map(decode));
+        if (op === BAG_OP || op === QUOTE_OP) return fail();
+        const decodedArgs = list.args.map(decode);
+        if (isReservedOp(op)) {
+          const validMeta =
+            (op === META_OPS.step && decodedArgs.length === 1) ||
+            (op === META_OPS.apply && decodedArgs.length === 2) ||
+            (op === META_OPS.addRule &&
+              decodedArgs.length === 2 &&
+              (isVar(decodedArgs[1]!) || isQuote(decodedArgs[1]!))) ||
+            (op === META_OPS.delRule && decodedArgs.length === 2) ||
+            (op === META_OPS.replaceRule &&
+              decodedArgs.length === 3 &&
+              (isVar(decodedArgs[2]!) || isQuote(decodedArgs[2]!))) ||
+            (op === META_OPS.replaceTerm && decodedArgs.length === 2) ||
+            (op === META_OPS.seq && decodedArgs.length >= 1);
+          if (!validMeta) return fail();
+        }
+        return makeReserved(op, decodedArgs);
       }
       default:
         return fail();

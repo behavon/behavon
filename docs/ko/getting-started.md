@@ -93,4 +93,6 @@ function CounterButton() {
 
 `CounterButton`은 `counter`를 만들지 않았으므로 끝내지도 않습니다. 컴포넌트가 사라져도 `counter`는 살아 있고, 끝낼 때는 화면을 먼저 내린 뒤 `counter`를 만든 코드가 `counter.dispose()`를 부릅니다. 자세한 것은 [수명주기](./lifecycle.md#런타임이-해-주지-않는-것)에 있습니다.
 
+관심사가 여럿인 애플리케이션에서는 모든 상태를 하나의 전역 Model에 모으거나 React 컴포넌트 트리를 따라 Model을 나누지 않고, 문제 영역의 관심사마다 Model을 구성한 뒤 각 컴포넌트가 표현에 필요한 Snapshot과 Signal만 씁니다. 설계 원칙은 [Model의 구조를 View의 구조에 종속시키지 마라](../essays/why-model-architecture-should-be-independent-of-view-hierarchy.ko.md)에 적었습니다.
+
 다음으로 [주요 개념](./core-concepts.md)을 읽어 보세요.

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const eslint = new ESLint({ cwd: root, ignore: false });
 const canonicalRule = "behavon-hooks/canonical-api";
+const atomicBodyReturnRule = "behavon-hooks/atomic-body-return";
 const evaluationPurityRule = "behavon-hooks/evaluation-purity";
 const exhaustiveDependenciesRule = "behavon-hooks/exhaustive-deps";
 const staticModelDefinitionRule = "behavon-hooks/static-model-definition";
@@ -22,6 +23,44 @@ function diagnostic(file, ruleId, messageId, line, column) {
 }
 
 const expectedInvalidDiagnostics = [
+  ...[6, 8, 15, 18, 20, 25, 29, 31].map((line) =>
+    diagnostic("transaction-atomic.ts", atomicBodyReturnRule, "missing", line, 33)),
+  diagnostic("transaction-atomic.ts", atomicBodyReturnRule, "bare", 11, 51),
+  diagnostic("transaction-atomic.ts", atomicBodyReturnRule, "voidValue", 23, 41),
+  diagnostic("transaction-atomic.ts", atomicBodyReturnRule, "missing", 27, 16),
+  diagnostic("transaction-atomic.ts", atomicBodyReturnRule, "missing", 33, 34),
+  diagnostic("transaction-atomic.ts", atomicBodyReturnRule, "voidValue", 43, 22),
+  diagnostic("transaction-atomic.ts", atomicBodyReturnRule, "voidValue", 45, 22),
+  diagnostic("transaction-atomic.ts", evaluationPurityRule, "asyncTransactionRun", 39, 33),
+  diagnostic("transaction-atomic.ts", evaluationPurityRule, "evaluationOperation", 53, 3),
+  diagnostic("selection.ts", evaluationPurityRule, "evaluationOperation", 5, 3),
+  diagnostic("selection.ts", canonicalRule, "discardedValueHook", 6, 16),
+  diagnostic("selection.ts", reactHooksRule, null, 6, 16),
+  diagnostic("evaluation-selection.ts", evaluationPurityRule, "evaluationOperation", 8, 3),
+  diagnostic("evaluation-selection.ts", evaluationPurityRule, "evaluationOperation", 9, 3),
+  diagnostic("evaluation-selection.ts", evaluationPurityRule, "evaluationOperation", 10, 3),
+  diagnostic("evaluation-selection.ts", evaluationPurityRule, "evaluationOperation", 11, 3),
+  diagnostic("evaluation-selection.ts", evaluationPurityRule, "evaluationOperation", 12, 3),
+  diagnostic("evaluation-selection.ts", evaluationPurityRule, "evaluationOperation", 13, 3),
+  diagnostic("evaluation-selection.ts", evaluationPurityRule, "evaluationOperation", 14, 3),
+  diagnostic("evaluation-selection.ts", evaluationPurityRule, "evaluationOperation", 15, 3),
+  diagnostic("evaluation-selection.ts", evaluationPurityRule, "evaluationOperation", 16, 3),
+  diagnostic("evaluation-selection.ts", evaluationPurityRule, "evaluationOperation", 17, 3),
+  diagnostic("evaluation-selection.ts", evaluationPurityRule, "evaluationOperation", 18, 3),
+  diagnostic("evaluation-selection.ts", evaluationPurityRule, "evaluationOperation", 19, 3),
+  diagnostic("evaluation-selection.ts", evaluationPurityRule, "evaluationOperation", 22, 3),
+  diagnostic("evaluation-selection.ts", evaluationPurityRule, "evaluationOperation", 23, 40),
+  diagnostic("evaluation-selection.ts", evaluationPurityRule, "evaluationOperation", 25, 5),
+  diagnostic("evaluation-selection.ts", evaluationPurityRule, "evaluationOperation", 28, 3),
+  diagnostic("evaluation-rules.ts", evaluationPurityRule, "evaluationOperation", 6, 3),
+  diagnostic("evaluation-rules.ts", evaluationPurityRule, "evaluationOperation", 7, 3),
+  diagnostic("evaluation-rules.ts", staticModelDefinitionRule, "dynamicRulesDefinition", 12, 10),
+  diagnostic("indirect-rules-definition.ts", staticModelDefinitionRule, "indirectRulesDefinition", 3, 19),
+  diagnostic("indirect-rules-definition.ts", staticModelDefinitionRule, "indirectRulesDefinition", 4, 9),
+  diagnostic("indirect-rules-definition.ts", staticModelDefinitionRule, "indirectRulesDefinition", 5, 15),
+  diagnostic("direct-named-hook.ts", canonicalRule, "directNamedHook", 4, 19),
+  diagnostic("direct-named-hook.ts", canonicalRule, "directNamedHook", 5, 5),
+  diagnostic("direct-named-hook.ts", canonicalRule, "directNamedHook", 8, 17),
   diagnostic("evaluation-future-command.ts", evaluationPurityRule, "evaluationOperation", 4, 8),
   diagnostic("evaluation-future-command.ts", evaluationPurityRule, "evaluationOperation", 9, 3),
   diagnostic("evaluation-future-command.ts", evaluationPurityRule, "evaluationOperation", 10, 3),
@@ -100,6 +139,9 @@ const expectedInvalidDiagnostics = [
   diagnostic("conditional.ts", reactHooksRule, null, 4, 16),
   diagnostic("custom-hook-try.ts", canonicalRule, "tryHook", 10, 12),
   diagnostic("default-conditional.ts", reactHooksRule, null, 5, 21),
+  diagnostic("default-export-arrow.ts", canonicalRule, "directHookReturn", 3, 43),
+  diagnostic("default-export-function.ts", canonicalRule, "inlineHookResult", 4, 16),
+  diagnostic("default-export-function.ts", canonicalRule, "directHookReturn", 5, 10),
   diagnostic("default-facade.ts", canonicalRule, "computedNamespaceMember", 4, 18),
   diagnostic("default-facade.ts", canonicalRule, "extractedHook", 5, 9),
   diagnostic("default-facade.ts", canonicalRule, "extractedHook", 6, 19),
@@ -152,6 +194,23 @@ const expectedInvalidDiagnostics = [
   diagnostic("dependency-completeness.ts", exhaustiveDependenciesRule, "missingDependencies", 92, 37),
   diagnostic("dependency-completeness.ts", exhaustiveDependenciesRule, "missingDependencies", 99, 40),
   diagnostic("dependency-completeness.ts", exhaustiveDependenciesRule, "missingDependencies", 105, 40),
+  diagnostic("dependency-completeness.ts", exhaustiveDependenciesRule, "missingDependencies", 110, 66),
+  diagnostic("dependency-completeness.ts", exhaustiveDependenciesRule, "missingDependencies", 115, 99),
+  diagnostic("dependency-completeness.ts", exhaustiveDependenciesRule, "unknownDependencies", 122, 17),
+  diagnostic("dependency-completeness.ts", exhaustiveDependenciesRule, "missingDependencies", 129, 50),
+  diagnostic("dependency-completeness.ts", exhaustiveDependenciesRule, "complexDependency", 134, 46),
+  diagnostic("dependency-completeness.ts", exhaustiveDependenciesRule, "missingDependencies", 142, 56),
+  diagnostic("dependency-completeness.ts", exhaustiveDependenciesRule, "missingDependencies", 143, 82),
+  diagnostic("dependency-completeness.ts", exhaustiveDependenciesRule, "missingDependencies", 144, 64),
+  diagnostic("untyped-nested-mutation-and-connect.ts", evaluationPurityRule, "immutableValue", 24, 3),
+  diagnostic("untyped-nested-mutation-and-connect.ts", evaluationPurityRule, "immutableValue", 25, 3),
+  diagnostic("untyped-nested-mutation-and-connect.ts", evaluationPurityRule, "immutableValue", 26, 3),
+  diagnostic("untyped-nested-mutation-and-connect.ts", evaluationPurityRule, "immutableValue", 27, 3),
+  diagnostic("untyped-nested-mutation-and-connect.ts", evaluationPurityRule, "immutableValue", 28, 3),
+  diagnostic("untyped-nested-mutation-and-connect.ts", evaluationPurityRule, "immutableValue", 29, 3),
+  diagnostic("untyped-nested-mutation-and-connect.ts", evaluationPurityRule, "immutableValue", 32, 5),
+  diagnostic("untyped-nested-mutation-and-connect.ts", evaluationPurityRule, "evaluationOperation", 38, 3),
+  diagnostic("untyped-nested-mutation-and-connect.ts", evaluationPurityRule, "evaluationOperation", 41, 3),
   diagnostic("early-return.ts", canonicalRule, "discardedValueHook", 5, 3),
   diagnostic("early-return.ts", reactHooksRule, null, 5, 3),
   diagnostic("evaluation-purity.ts", evaluationPurityRule, "nonLocalMutation", 15, 3),
@@ -261,6 +320,8 @@ const expectedInvalidDiagnostics = [
   diagnostic("evaluation-purity.ts", evaluationPurityRule, "evaluationOperation", 432, 3),
   diagnostic("evaluation-purity.ts", evaluationPurityRule, "evaluationOperation", 433, 3),
   diagnostic("evaluation-purity.ts", evaluationPurityRule, "asyncTransactionRun", 442, 33),
+  diagnostic("evaluation-purity.ts", evaluationPurityRule, "nonLocalMutation", 468, 3),
+  diagnostic("evaluation-purity.ts", evaluationPurityRule, "nonLocalMutation", 475, 5),
   diagnostic("extracted-hook.ts", canonicalRule, "extractedHook", 4, 21),
   diagnostic("inline-hook-result.ts", canonicalRule, "inlineHookResult", 9, 17),
   diagnostic("inline-hook-result.ts", canonicalRule, "inlineHookResult", 10, 20),
@@ -350,6 +411,8 @@ const expectedInvalidDiagnostics = [
   diagnostic("port-model-linkage.ts", staticModelDefinitionRule, "nonPreservingModelType", 223, 34),
   diagnostic("port-model-linkage.ts", staticModelDefinitionRule, "mismatchedPortDescriptor", 229, 68),
   diagnostic("port-model-linkage.ts", staticModelDefinitionRule, "mismatchedPortDescriptor", 239, 16),
+  diagnostic("port-import-equals.ts", staticModelDefinitionRule, "indirectPortDefinition", 2, 1),
+  diagnostic("port-import-equals.ts", staticModelDefinitionRule, "indirectPortDefinition", 4, 1),
   diagnostic("port-provenance.ts", staticModelDefinitionRule, "indirectPortDefinition", 1, 10),
   diagnostic("port-provenance.ts", staticModelDefinitionRule, "indirectPortDefinition", 7, 33),
   diagnostic("port-provenance.ts", staticModelDefinitionRule, "indirectPortDefinition", 8, 53),
@@ -386,8 +449,27 @@ const expectedInvalidDiagnostics = [
   diagnostic("static-model-definition.ts", staticModelDefinitionRule, "dynamicModelDefinition", 103, 23),
   diagnostic("static-model-definition.ts", staticModelDefinitionRule, "dynamicPortDefinition", 104, 3),
   diagnostic("static-model-definition.ts", staticModelDefinitionRule, "dynamicPortDefinition", 105, 3),
+  diagnostic("static-model-definition.ts", staticModelDefinitionRule, "dynamicPortDefinition", 110, 3),
+  diagnostic("static-model-definition.ts", staticModelDefinitionRule, "dynamicModelDefinition", 114, 23),
+  diagnostic("static-model-definition.ts", staticModelDefinitionRule, "dynamicPortDefinition", 119, 3),
+  diagnostic("static-model-definition.ts", staticModelDefinitionRule, "dynamicPortDefinition", 123, 10),
   diagnostic("try-catch.ts", canonicalRule, "tryHook", 5, 5),
   diagnostic("try-catch.ts", canonicalRule, "discardedValueHook", 5, 5),
+  diagnostic("try-boundary.ts", canonicalRule, "tryHook", 9, 21),
+  diagnostic("try-boundary.ts", reactHooksRule, null, 9, 21),
+  diagnostic("try-boundary.ts", canonicalRule, "tryHook", 20, 21),
+  diagnostic("try-boundary.ts", canonicalRule, "discardedValueHook", 27, 15),
+  diagnostic("try-boundary.ts", canonicalRule, "tryHook", 29, 21),
+  diagnostic("try-boundary.ts", canonicalRule, "discardedValueHook", 29, 21),
+  diagnostic("try-boundary.ts", reactHooksRule, null, 29, 21),
+  diagnostic("try-boundary.ts", canonicalRule, "tryHook", 43, 25),
+  diagnostic("try-boundary.ts", canonicalRule, "tryHook", 56, 19),
+  diagnostic("try-boundary.ts", canonicalRule, "tryHook", 68, 15),
+  diagnostic("try-boundary.ts", canonicalRule, "tryHook", 69, 15),
+  diagnostic("try-boundary.ts", canonicalRule, "tryHook", 70, 15),
+  diagnostic("nested-member-hook.ts", exhaustiveDependenciesRule, "complexDependency", 7, 43),
+  diagnostic("nested-member-hook.ts", exhaustiveDependenciesRule, "complexDependency", 12, 43),
+  diagnostic("nested-member-hook.ts", canonicalRule, "nestedEndpointHook", 12, 43),
   diagnostic("unused-disable-directive.ts", null, null, 1, 1),
   diagnostic("use-reducer.ts", evaluationPurityRule, "nonLocalMutation", 9, 5),
   diagnostic("use-reducer.ts", evaluationPurityRule, "evaluationOperation", 10, 5),
@@ -398,6 +480,8 @@ const expectedInvalidDiagnostics = [
   diagnostic("use-reducer.ts", canonicalRule, "discardedValueHook", 17, 5),
   diagnostic("use-reducer.ts", reactHooksRule, null, 17, 5),
   diagnostic("use-reducer.ts", exhaustiveDependenciesRule, "missingDependencies", 17, 36),
+  diagnostic("wrapped-model-const.ts", canonicalRule, "directHookReturn", 4, 58),
+  diagnostic("wrapped-model-const.ts", canonicalRule, "directHookReturn", 6, 51),
   diagnostic("wrapped-namespace-hook.ts", canonicalRule, "wrappedNamespaceHook", 4, 19),
   diagnostic("wrapped-namespace-hook.ts", canonicalRule, "wrappedNamespaceHook", 5, 16),
   diagnostic("wrapped-namespace-hook.ts", canonicalRule, "computedNamespaceMember", 6, 20),
@@ -413,11 +497,15 @@ const expectedInvalidDiagnostics = [
   diagnostic("use-array-state.ts", evaluationPurityRule, "immutableValue", 21, 3),
   diagnostic("use-array-state.ts", exhaustiveDependenciesRule, "missingDependencies", 22, 70),
   diagnostic("use-array-state.ts", exhaustiveDependenciesRule, "missingDependencies", 25, 6),
+  diagnostic("shadowed-default-and-var-redeclare.ts", exhaustiveDependenciesRule, "missingDependencies", 7, 6),
+  diagnostic("shadowed-default-and-var-redeclare.ts", exhaustiveDependenciesRule, "missingDependencies", 12, 6),
+  diagnostic("shadowed-default-and-var-redeclare.ts", exhaustiveDependenciesRule, "missingDependencies", 17, 6),
+  diagnostic("shadowed-default-and-var-redeclare.ts", exhaustiveDependenciesRule, "unknownDependencies", 21, 14),
 ];
 
 function failures(results) {
   return results.flatMap((result) => result.messages
-    .filter((message) => message.severity === 2)
+    .filter((message) => message.severity === 2 || (message.severity === 1 && message.ruleId === atomicBodyReturnRule))
     .map((message) => ({
       file: path.relative(root, result.filePath).split(path.sep).join("/"),
       ruleId: message.ruleId,
@@ -636,6 +724,10 @@ function verifyOracleMutations() {
   for (const [label, line] of [
     ["Write-only helper dependency", 92],
     ["Reassigned stable capability", 99],
+    ["Parameter default capture", 110],
+    ["Destructured parameter default capture", 115],
+    ["Reassigned callback variable", 122],
+    ["Reassigned captured function", 129],
   ]) {
     const dependencyRelocation = expectedInvalidDiagnostics.map((value) =>
       value.ruleId === exhaustiveDependenciesRule &&
@@ -764,6 +856,24 @@ assertExactDiagnostics("React exhaustive-deps actual oracle", [{
   messageId: null,
   line: 74,
   column: 38,
+}, {
+  file: "tests/lint-fixtures/react/dependency-completeness.tsx",
+  ruleId: reactExhaustiveDependenciesRule,
+  messageId: null,
+  line: 82,
+  column: 40,
+}, {
+  file: "tests/lint-fixtures/react/dependency-completeness.tsx",
+  ruleId: reactExhaustiveDependenciesRule,
+  messageId: null,
+  line: 83,
+  column: 56,
+}, {
+  file: "tests/lint-fixtures/react/dependency-completeness.tsx",
+  ruleId: reactExhaustiveDependenciesRule,
+  messageId: null,
+  line: 84,
+  column: 48,
 }], failures(reactOracleResults));
 assertSuggestionContract(
   "React exhaustive-deps actual oracle",
@@ -781,6 +891,9 @@ assertSuggestionContract(
     { line: 56, column: 37, suggestions: [] },
     { line: 65, column: 35, suggestions: ["[change]"] },
     { line: 74, column: 38, suggestions: ["[setValue]"] },
+    { line: 82, column: 40, suggestions: ["[props?.user?.id]"] },
+    { line: 83, column: 56, suggestions: ["[props?.extra, props?.user?.id]"] },
+    { line: 84, column: 48, suggestions: ["[props?.user]"] },
   ],
 );
 
@@ -818,6 +931,14 @@ assertSuggestionContract(
     { line: 92, column: 37, suggestions: ["[change]"] },
     { line: 99, column: 40, suggestions: ["[setValue]"] },
     { line: 105, column: 40, suggestions: ["[setInput]"] },
+    { line: 110, column: 66, suggestions: ["[input]"] },
+    { line: 115, column: 99, suggestions: ["[input]"] },
+    { line: 122, column: 17, suggestions: [] },
+    { line: 129, column: 50, suggestions: ["[compute]"] },
+    { line: 134, column: 46, suggestions: [] },
+    { line: 142, column: 56, suggestions: ["[input?.user?.id]"] },
+    { line: 143, column: 82, suggestions: ["[input?.user?.id, input?.extra]"] },
+    { line: 144, column: 64, suggestions: ["[input?.user]"] },
   ],
 );
 

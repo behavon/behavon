@@ -1,6 +1,6 @@
 # Demo app
 
-Pick any of the cases above in one React app.
+Browse, filter by multi-domain theme keywords, and run all 61 cases in one React app.
 
 ## Running
 
@@ -13,56 +13,30 @@ npm install
 npm run demo:en
 ```
 
-You can open a case directly with its id in the address bar, such as `#counter`.
+Opening the app without a hash shows the self-guided **Overview** map and the 6-step starter path; appending a stable case id such as `#counter` opens that case directly.
 
 ## What it shows
 
-- Switching cases in one React root. Start over creates a new Model and screen for the same case.
-- A guide above the screen of each case: what it is, things to try, and why it works this way
-- Unmounting the screen before cleaning up the Model: create the next case's Model, switch the screen with `flushSync`, confirm the previous screen is unmounted, then `dispose()` the previous Model
-- Outside services are browser fakes (`browser-services.ts`). They answer after a while and stop right away when the cancellation signal (`AbortSignal`) turns on.
-
-## Cases
-
-Pick a case and a guide appears above its screen: what the case is, things to try, and why it works this way (a line of its source and what it does). Follow the things to try in the order they are written. Start over opens the current case again from its initial state.
-
-- Counter
-- Todo list
-- Team board
-- Search
-- Upload queue
-- DB session
-- Quote request
-- Bank transfer
-- Library circulation
-- Market simulation
-- Traffic light
-- Turnstile
-- Vending machine
-- Elevator
-- Media player
-- Reflective order
-- Boolean simplifier
-- Peano arithmetic
-- Lambda calculus
-- Forward chaining
-- Linear logic kitchen
-- Grid rollup
-- Grid events
-
-[chat](../chat/) needs a real WebSocket server and [api-server](../api-server/) is a Node server, so they are not included.
+- **Self-explanatory Overview home**: Without reading any README first, visitors see the **6-step starter path** and cards for all 61 examples displaying their stable `id`, canonical title, **When to read** entry reason, and theme keywords.
+- **14 multi-tag keyword chips**: Combine one or more chips across **Core mechanisms** (state, React, wiring, async, time), **Application domains** (high-perf arrays, transactions, D3 data viz, games/simulations, servers, architecture, DevTools), and **Machines & PL** (state machines/workflows, logic/PL) with live matching counts.
+- **Consistent learning guide & editor file paths**: Above every running case, `DemoGuideView` displays the `id` badge, canonical title, **When to read**, clickable keyword chips, **Key files (`examples/...`)**, and the six learning questions (**1. Purpose · 2. APIs used · 3. Prerequisites · 4. Run and observe · 5. Try changing · 6. Related examples**).
+- **Safe screen-before-Model teardown**: Renders the next screen (another case or the Overview home) via `flushSync` first, confirms the previous screen is unmounted, and only then calls `dispose()` on the previous Models.
+- **Browser simulation services**: External services (search, upload, DB, quotes, WebSocket chat, and API server Gateway) run immediately in the browser against deterministic in-memory adapters (`browser-services.ts` and view harnesses), while full Node runtime code stays alongside in each example folder.
 
 ## Files
 
 | File | Role |
 | --- | --- |
-| [cases.tsx](./cases.tsx) | The case list. The guide of each case (`guide`) and how it creates and cleans up its Models and screen. |
-| [demo-guide.tsx](./demo-guide.tsx) | `DemoGuideView`: the React component that shows the guide of a case. |
-| [demo-host.tsx](./demo-host.tsx) | `createDemoHost`: showing the guide and the screen in one React root, and the order of switching and cleaning up cases. |
-| [browser-services.ts](./browser-services.ts) | Browser fakes for the search, upload, DB, and quote services. |
-| [main.tsx](./main.tsx), [index.html](./index.html) | The case selector, the Start over button, and the `#id` in the address. |
+| [../../catalog.ts](../../catalog.ts) | Single source of truth for canonical bilingual titles, `whenToRead`, 14 theme tags, key source paths, and the starter path. |
+| [../../demo-overview.tsx](../../demo-overview.tsx) | Shared `DemoOverview` home component and multi-tag/tier/query filtering helpers. |
+| [cases.tsx](./cases.tsx) | Per-case interactive `guide` steps and Model/screen lifecycle (`create`), enriched from `catalog.ts`. |
+| [demo-guide.tsx](./demo-guide.tsx) | `DemoGuideView`: renders entry reasons, keyword chips, key source files, and the 6-question guide above a case. |
+| [demo-host.tsx](./demo-host.tsx) | `createDemoHost`: switches cleanly between the Overview map and active cases while disposing Models safely. |
+| [browser-services.ts](./browser-services.ts) | Browser fakes for the search, upload, DB, quote, and WebSocket services. |
+| [main.tsx](./main.tsx), [index.html](./index.html) | Overview button, 14-tag filter bar, tier/search/case controls, Start over button, and `#id` routing. |
 | [vite.config.ts](./vite.config.ts) | The configuration of `npm run demo:en`. |
-| [demo-host.test.tsx](./demo-host.test.tsx) | Checks cleaning up the Model after the screen is unmounted, restarting the same case, an unknown id, opening and closing every case without errors, that the guide is shown above the screen, that the code a guide quotes is in the sources of its case, and that the guides have the same shape in both languages. |
-| [guide-steps.test.tsx](./guide-steps.test.tsx) | Follows the things to try of a guide on the demo case, in the order they are written: all of them for the ten cases from the counter to the market simulation, and for the machine cases the items their own screen tests do not cover (calling the same floor twice in the elevator, the demo inputs of the Peano and Boolean cases, and the last item of the kitchen). |
-| [main.test.tsx](./main.test.tsx) | Loads `index.html` and `main.tsx` into jsdom and checks the case list, the `#id` in the address, Start over, and that "Why it works this way" is folded. How the CSS looks is not checked. |
+| [demo-host.test.tsx](./demo-host.test.tsx) | Checks Model disposal when switching cases or returning to Overview, restarting, opening all 61 cases, and quoted source lines. |
+| [guide-steps.test.tsx](./guide-steps.test.tsx) | Executes the interactive guide steps against real rendered demo cases. |
+| [`ko/demo/readme-guide.test.ts`](../../ko/demo/readme-guide.test.ts) | Verifies `examples/README.md`, the generated catalog index in `ko/README.md` and `en/README.md`, and per-case `demo-guide` blocks. |
+| [main.test.tsx](./main.test.tsx) | Loads `index.html` and `main.tsx` into jsdom and verifies the Overview home, multi-tag AND filtering, empty-result reset, and case navigation. |
 | [browser-services.test.ts](./browser-services.test.ts) | Checks the answers and cancellation of the fake services. |

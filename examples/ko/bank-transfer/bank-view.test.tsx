@@ -7,7 +7,7 @@ import { BankView } from "./bank-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("BankView", () => {
   it("transfers, shows the balances and the record, and shows a refused transfer until the next one succeeds", async () => {

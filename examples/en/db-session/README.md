@@ -1,6 +1,21 @@
-# DB session
+# Database session & in-flight query drain
 
 Opens a DB session and queries orders by a minimum total. A query in progress can be cancelled, and the session can be closed after a query ends.
+
+## Learning guide
+
+<!-- catalog-meta:start (generated from catalog.ts; npm run docs:demo-guide) -->
+- **ID**: `db-session` · **Tier**: Integrated · Small flow · **Topic**: Async work and resource lifetime
+- **When to read**: When running queries on a DB session resource and handling graceful drain (close) vs immediate abort
+- **Keywords**: `#Async, network & resources` `#Server & backend`
+<!-- catalog-meta:end -->
+
+1. **Purpose** — Opens a database connection, runs a query, and cancels it or closes the connection while it runs.
+2. **APIs used** — `createResource`, `useResource`, `useState`
+3. **Prerequisites** — [Basic: Resource open, graceful close & abort (useResource)](../basic-resource/)
+4. **Run and observe** — Wait half a second until it says Connected. Click Run query. After 2 seconds the orders at or above the minimum total appear, largest first: 3 rows for the initial 10000, 4 rows for 0. Click Run query again and then Close connection right away. The query runs to the end and shows its result, and then the connection closes. Click Reconnect. Click Run query and then Cancel right away. The query is cancelled and the connection is dropped with it. Click Reconnect before the next query.
+5. **Try changing** — Add a customer name filter alongside the minimum total query parameter, then compare close() versus abort() while a query is running.
+6. **Related examples** — [Basic: Resource open, graceful close & abort (useResource)](../basic-resource/), [Live chat & WebSocket lifecycle](../chat/), [Sequential upload queue](../upload-queue/)
 
 ## Parts
 
@@ -21,6 +36,18 @@ OrdersReport (Model) → DbSession (Resource) → DB driver (JS library) → DB 
 - A normal `close()` closes after the query in progress ends. New queries do not run while it closes.
 - Reconnecting and querying again
 
+## Try it in the demo
+
+<!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
+Open 'Database session & in-flight query drain' in the demo app (`npm run demo:en`) and try the following.
+
+1. Wait half a second until it says Connected.
+2. Click Run query. After 2 seconds the orders at or above the minimum total appear, largest first: 3 rows for the initial 10000, 4 rows for 0.
+3. Click Run query again and then Close connection right away. The query runs to the end and shows its result, and then the connection closes.
+4. Click Reconnect.
+5. Click Run query and then Cancel right away. The query is cancelled and the connection is dropped with it. Click Reconnect before the next query.
+<!-- demo-guide:end -->
+
 ## Files
 
 | File | Role |
@@ -39,6 +66,7 @@ OrdersReport (Model) → DbSession (Resource) → DB driver (JS library) → DB 
 ## Usage
 
 ```tsx
+declare const driver: DatabaseDriver // the real database driver
 const report = Behavon.createModel(OrdersReport, { url: "postgres://shop", driver })
 root.render(<OrdersReportView report={report} />)
 // after unmounting the screen

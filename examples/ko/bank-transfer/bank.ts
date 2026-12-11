@@ -59,11 +59,12 @@ export const Bank: Model<BankInput, number, BankPort> = (input) => {
     lastId.set(id);
     const fail = (message: string) => setFailures((previous) => [...previous, { id, message }]);
 
-    const source = accounts[from];
-    const target = accounts[to];
-    const feeTarget = accounts[feeAccount];
+    const source = Object.hasOwn(accounts, from) ? accounts[from] : undefined;
+    const target = Object.hasOwn(accounts, to) ? accounts[to] : undefined;
+    const feeTarget = Object.hasOwn(accounts, feeAccount) ? accounts[feeAccount] : undefined;
     if (source === undefined || target === undefined || feeTarget === undefined) return fail("없는 계좌");
-    if (from === to || from === feeAccount || to === feeAccount) return fail("같은 계좌 사이에는 이체할 수 없음");
+    if (from === to) return fail("같은 계좌 사이에는 이체할 수 없음");
+    if (from === feeAccount || to === feeAccount) return fail("수수료 계좌로는 이체할 수 없음");
     if (!Number.isInteger(amount) || amount <= 0) return fail("금액은 1원 이상의 정수");
 
     const transactionId = Behavon.createId();

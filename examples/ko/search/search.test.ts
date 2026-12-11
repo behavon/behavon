@@ -73,6 +73,27 @@ describe("search", () => {
     search.dispose();
   });
 
+  it("does not bring back cleared results in a later search", async () => {
+    const server = createFakeSearchApi();
+    const search = Behavon.createModel(Search, server.api);
+    const view = Behavon.getSnapshot(search.view);
+    search.search("a");
+    await settle();
+    server.request("a").respond(["apple"]);
+    await settle();
+    expect(view()).toMatchObject({ status: "done", results: ["apple"] });
+    search.search("  ");
+    await settle();
+    expect(view()).toMatchObject({ status: "idle", results: [] });
+    search.search("b");
+    await settle();
+    expect(view()).toMatchObject({ query: "b", status: "searching", results: [] });
+    server.request("b").fail("boom");
+    await settle();
+    expect(view()).toMatchObject({ status: "failed", error: "boom", results: [] });
+    search.dispose();
+  });
+
   it("shows the error when the server fails", async () => {
     const server = createFakeSearchApi();
     const search = Behavon.createModel(Search, server.api);

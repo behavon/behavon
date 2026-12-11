@@ -1,5 +1,9 @@
 # 수명주기
 
+[useSelection](./api/useSelection.md)의 편집 권한은 Model과 함께 종료됩니다. 이미 발행된 읽기값의 수명은 Snapshot 채널을 따릅니다.
+
+소유자가 종료되면 [useRules](./api/useRules.md) 기록과 [useListen](./api/useListen.md) 연결이 정리됩니다. 공유 [Heartbeat와 Deadline](./api/time.md)은 생성한 쪽에서 종료하세요.
+
 instance는 언제 만들어지고 언제 종료되나요? 종료될 때 타이머나 구독은 누가 정리하나요? 종료된 instance의 함수를 부르면 어떻게 되나요? 이 문서는 이런 질문에 답합니다.
 
 Model과 instance가 무엇인지는 [주요 개념](./core-concepts.md)에 있습니다.
@@ -75,7 +79,7 @@ ticker.dispose()
 
 - 다시 평가되다가 Model 본문이 throw했을 때.
 - 평가가 확정된 뒤 Effect나 Effect 정리 함수가 throw했을 때.
-- [`transaction.commit`](./api/transaction.md)의 평가나 그 뒤의 Effect가 throw했을 때. 이때는 오류가 보고되지 않고 `commit`이 throw합니다.
+- [`transaction.commit` 또는 `transaction.atomic`](./api/transaction.md)의 평가나 그 뒤의 Effect가 throw했을 때. 이때는 오류가 보고되지 않고 호출한 함수가 throw합니다.
 - Model이 이미 종료된 instance를 `useModel`, `usePort`, `useConnect`에 넘겼을 때. 넘긴 쪽 Model이 종료됩니다([소유하는 것과 소유하지 않는 것](#소유하는-것과-소유하지-않는-것)).
 
 ## 종료될 때 정리되는 것
@@ -95,7 +99,7 @@ Hook마다 정확히 어떻게 되는지는 [찾아보기](#hook마다-종료될
 
 | 어떻게 종료됐는가 | 정리 함수의 오류 |
 | --- | --- |
-| `dispose()` | 정리를 모두 마친 뒤 `dispose()`가 처음 난 오류 하나를 throw합니다. 나머지는 버려집니다. |
+| `dispose()` | 정리를 모두 마친 뒤 오류가 하나면 그 오류를 그대로 throw하고, 둘 이상이면 모두 `AggregateError`로 묶어 throw합니다. |
 | 본문이 throw | 버려집니다. 보고되는 것은 본문의 오류입니다. |
 | Effect나 정리 함수가 throw | 원래 오류와 묶여 `AggregateError`로 보고됩니다. |
 
@@ -162,7 +166,7 @@ instance가 종료되어도 거기서 받아 둔 함수는 변수에 남아 있�
 - `useCallback`으로 만든 함수는 그대로 실행됩니다.
 - 그 밖에 instance에서 받아 둔 것은 오류가 납니다.
 
-바깥에서 snapshot을 읽는 `getSnapshot`과 `subscribe`는 조금 다릅니다. 이 둘은 instance가 아니라 snapshot의 id로 값을 찾기 때문에, 그 id를 쓰는 Model이 하나도 남지 않았을 때만 오류가 납니다.
+바깥에서 snapshot을 읽는 `getSnapshot`과 `subscribe`는 조금 다릅니다. 이 둘은 instance가 아니라 snapshot의 id로 값을 찾습니다. 새로 부를 때는 그 id를 쓰는 살아 있는 Model이 하나도 없으면 오류가 납니다. 다만 미리 받아 둔 `getSnapshot(id)`·`subscribe(id)` 반환 함수는 당시 쓰던 마지막 Model이 종료되는 순간 닫히므로, 나중에 같은 id를 쓰는 새 Model이 생겨도 계속 오류가 납니다(`subscribe(id)(listener)`가 반환한 구독 해제 함수는 닫힌 뒤에 불러도 오류가 나지 않습니다).
 
 함수마다 어느 쪽인지는 [찾아보기](#종료된-뒤에-쓰면-일어나는-일)에 있습니다.
 
@@ -194,20 +198,20 @@ instance가 종료되어도 거기서 받아 둔 함수는 변수에 남아 있�
 | [`useModel`](./api/useModel.md) | 관찰이 끝납니다. 관찰 대상은 다른 Model이 관찰할 수 있게 됩니다. Model들이 다시 평가되는 도중에 종료됐다면, 그 평가가 모두 끝난 뒤에 관찰할 수 있습니다. |
 | [`usePort`](./api/usePort.md) | 정리할 것이 없습니다. |
 | [`useSnapshot`](./api/useSnapshot.md) | 그 id를 쓰는 Model이 더 없으면 snapshot이 사라집니다. 구독자에게는 알리지 않습니다. |
-| [`useFuture`](./api/useFuture.md) | 진행 중인 실행과 기다리던 실행이 모두 취소됩니다. 실행의 Promise는 `FutureCancellationError`(`kind`는 `"owner-dispose"`)로 reject되고, 진행 중이던 실행의 `signal`이 켜집니다. |
-| [`useResource`](./api/useResource.md) | 열려 있거나 여는 중인 자원이 `abort`됩니다. 연 적이 없거나 이미 닫힌 자원에는 `abort`가 불리지 않습니다. |
+| [`useFuture`](./api/useFuture.md) | 진행 중인 실행과 기다리던 실행이 모두 취소됩니다. 실행의 Promise는 `FutureCancellationError`(`kind`는 `"owner-dispose"`)로 reject되고, 진행 중이던 실행의 `signal`이 켜집니다. Inspector에는 취소된 실행마다 `future-transition`(`cancelled`, `cancellationKind: "owner-dispose"`) 이벤트가 `model-disposed`보다 먼저 남습니다. |
+| [`useResource`](./api/useResource.md) | 열려 있거나 여는 중인 자원이 `abort`됩니다. 연 적이 없거나 이미 닫힌 자원에는 `abort`가 불리지 않습니다. Inspector에는 `abort`된 자원마다 `resource-transition`(`aborted`) 이벤트가 `model-disposed`보다 먼저 남습니다. |
 | [`useMachine`](./api/useMachine.md) | 머신이 종료됩니다. |
 
 덧붙여 알아 둘 것이 둘 있습니다.
 
 - 여는 중인 Resource가 있는 채로 종료되면 `abort`가 `resource` 없이 한 번 불리고, 나중에 `open`이 자원을 돌려주면 그 자원으로 한 번 더 불립니다.
-- 종료되는 동안 실행되는 Effect 정리 함수 안에서는 `useModel`의 `setInput`을 부를 수 있습니다. `useState`의 setter와 `useArrayState`의 `setAt`은 불러도 아무 일도 일어나지 않습니다.
+- 종료되는 동안 실행되는 Effect 정리 함수 안에서는 `useModel`의 `setInput`을 부를 수 있습니다. `useState`의 setter와 `useArrayState`의 `setAt`·`setAt.unsafe`는 불러도 아무 일도 일어나지 않습니다.
 
 ### 종료된 뒤에 쓰면 일어나는 일
 
 | 남은 것 | 종료된 뒤에 쓰면 |
 | --- | --- |
-| `useState`·`useLabelState`의 setter, `useArrayState`의 `setAt`, `useReducer`의 `dispatch` | 아무 일도 일어나지 않습니다. `setAt`은 인자 개수와 경로 형식 검사만 그대로 합니다. |
+| `useState`·`useLabelState`의 setter, `useArrayState`의 `setAt`, `useReducer`의 `dispatch` | 아무 일도 일어나지 않습니다. `setAt`은 인자 개수와 경로 형식 검사만 그대로 합니다. `setAt.unsafe`는 검사 없이 함수를 실행하지 않습니다. |
 | `useSnapshot`의 `publish` | 아무 일도 일어나지 않습니다. |
 | `useCallback`으로 만든 함수 | 함수가 그대로 실행됩니다. 그 안에서 쓰는 것은 이 표의 다른 줄을 따릅니다. |
 | instance의 Signal | 오류가 납니다. `instance.increment`처럼 이름을 읽기만 해도 오류가 납니다. |
@@ -216,7 +220,7 @@ instance가 종료되어도 거기서 받아 둔 함수는 변수에 남아 있�
 | `useMutable`의 handle | 오류가 납니다. |
 | `useFuture`의 Future, `useResource`의 controller, `useMachine`의 머신 | 오류가 납니다. |
 | `useConnect`가 반환한 연결 해제 함수 | 오류가 납니다. 연결한 상대가 종료되어 이미 끊긴 연결이어도 마찬가지입니다. |
-| `getSnapshot`·`subscribe`와 그 반환 함수 | 그 id를 쓰는 Model이 더 없으면 오류가 납니다. |
+| `getSnapshot`·`subscribe`와 그 반환 함수 | 새로 부를 때는 그 id를 쓰는 Model이 더 없으면 오류가 납니다. 미리 받아 둔 반환 함수는 당시 마지막 Model이 종료되면 닫혀, 같은 id의 새 Model이 생겨도 계속 오류가 납니다(`subscribe(id)(listener)`의 구독 해제 함수는 예외 없이 동작합니다). |
 
 종료된 instance를 `useModel`·`usePort`·[`getInterface`](./api/getInterface.md)에 넘기는 것도 오류가 납니다.
 

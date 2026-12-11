@@ -27,6 +27,7 @@ A frozen identifier object.
 ## Behavior
 
 - Every call creates a new identifier. To share one identifier, create it once at module top level.
+- Create a new `TransactionId` for each transaction ([transaction](./transaction.md)). `transaction.atomic` needs no id.
 - In a snapshot group, only objects with `$` hold values. An intermediate object without `$` (the `group` above) only groups names.
 
 ## Example

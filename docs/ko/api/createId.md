@@ -27,6 +27,7 @@ function createId(descriptor: { [name: string]: StateType<T> }): { [name]: State
 ## 동작
 
 - 부를 때마다 새 식별자입니다. 여러 곳에서 같은 식별자를 쓰려면 모듈 최상위에서 한 번 만듭니다.
+- `TransactionId`는 transaction마다 새로 만듭니다([transaction](./transaction.md)). `transaction.atomic`은 id를 받지 않습니다.
 - snapshot 묶음에서 `$`가 있는 객체만 값을 담습니다. `$`가 없는 중간 객체(위의 `group`)는 이름을 묶을 뿐입니다.
 
 ## 예제

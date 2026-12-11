@@ -3,7 +3,7 @@ import Behavon from "behavon";
 import { Order } from "./order";
 import { Policy } from "./policy";
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("reflective order", () => {
   it("runs the order and its policy without a screen", async () => {

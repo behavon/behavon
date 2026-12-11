@@ -101,8 +101,8 @@ export function createQuoteRequest(suppliers: readonly SupplierInput[]) {
   return {
     board: screen,
     dispose() {
-      for (const link of links) link.dispose();
-      for (const supplier of supplierModels) supplier.dispose();
+      for (const link of links.toReversed()) link.dispose();
+      for (const supplier of supplierModels.toReversed()) supplier.dispose();
       board.dispose();
     },
   };

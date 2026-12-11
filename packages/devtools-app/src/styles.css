@@ -1,0 +1,149 @@
+.dt-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(8, 12, 20, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 20px;
+}
+
+.dt-modal {
+  width: min(720px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
+  background: var(--bg-1, #141923);
+  border: 1px solid var(--border, #2b3548);
+  border-radius: 10px;
+  color: var(--text-0, #e6edf3);
+  display: flex;
+  flex-direction: column;
+}
+
+.dt-modal-header,
+.dt-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border, #2b3548);
+}
+
+.dt-modal-footer {
+  border-bottom: none;
+  border-top: 1px solid var(--border, #2b3548);
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.dt-modal-header h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.dt-modal-body {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dt-label {
+  font-size: 12px;
+  color: var(--text-1, #9fb0c7);
+  font-weight: 600;
+}
+
+.dt-field select,
+.dt-field input[type="number"],
+.dt-field input[type="text"],
+.dt-field input[type="url"],
+.dt-field input[type="password"] {
+  background: var(--bg-0, #0d1117);
+  border: 1px solid var(--border, #303b4d);
+  border-radius: 6px;
+  color: var(--text-0, #e6edf3);
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+.dt-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.dt-radio-row,
+.dt-token-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.dt-token-row input {
+  flex: 1;
+}
+
+.dt-snippet-block {
+  border: 1px solid var(--border, #2b3548);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-0, #0d1117);
+}
+
+.dt-snippet-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 10px;
+  background: var(--bg-2, #1a2230);
+  font-size: 12px;
+  color: var(--text-1, #b7c5d8);
+}
+
+.dt-snippet-block pre {
+  margin: 0;
+  padding: 10px;
+  font-size: 12px;
+  overflow-x: auto;
+  color: var(--text-0, #d0e1f9);
+}
+
+.dt-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-2, #8b949e);
+  line-height: 1.5;
+}
+
+.dt-error {
+  background: rgba(248, 81, 73, 0.14);
+  border: 1px solid rgba(248, 81, 73, 0.45);
+  color: var(--error-text, #ff9d98);
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.dt-modal .btn-primary {
+  background: var(--accent, #2f81f7);
+  color: #ffffff;
+  border: none;
+  border-radius: 6px;
+  padding: 7px 14px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.dt-modal .btn-primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

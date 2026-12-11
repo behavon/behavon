@@ -1,5 +1,7 @@
 # `useMutable(initial)`
 
+부모별 키 대응과 항목 재사용이 필요하면 [useSelection](./useSelection.md)을 사용합니다.
+
 다시 평가를 일으키지 않는 값을 담는 handle을 반환합니다. 화면에 보일 필요가 없는 값을 기억할 때 씁니다.
 
 ```ts

@@ -3,7 +3,7 @@ import Behavon from "behavon";
 import { Account } from "./account";
 import { createBank } from "./bank";
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 function openBank() {
   const created = createBank({
@@ -66,14 +66,18 @@ describe("bank-transfer", () => {
     bank.transfer("kim", "bank", 1_000);
     bank.transfer("kim", "lee", 0);
     bank.transfer("kim", "lee", 1.5);
+    bank.transfer("kim", "constructor", 1_000);
+    bank.transfer("toString", "lee", 1_000);
     await settle();
     expect(balances()).toEqual({ kim: 10_000, lee: 0, bank: 0 });
     expect(view()?.failures.map((item) => item.message)).toEqual([
       "No such account",
       "Cannot transfer between the same accounts",
-      "Cannot transfer between the same accounts",
+      "Cannot transfer to or from the fee account",
       "Amount must be a whole number of at least 1",
       "Amount must be a whole number of at least 1",
+      "No such account",
+      "No such account",
     ]);
     dispose();
   });

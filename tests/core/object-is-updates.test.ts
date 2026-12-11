@@ -4,9 +4,8 @@ import Behavon from "behavon";
 import type { TypedModelRef, Signal, Slot, StateSetter } from "behavon";
 import { uniqueChannel, waitFor, waitForSnapshot, signalOf } from "../helpers";
 
-async function settle(): Promise<void> {
-  await Promise.resolve();
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+function settle(): Promise<void> {
+  return Promise.resolve();
 }
 
 async function captureScheduledFailure(run: () => void, afterCapture?: () => void): Promise<unknown> {
@@ -718,5 +717,129 @@ describe("Object.is update bailout", () => {
     expect(await waitForSnapshot<number>(channel, (snapshot) => snapshot === 2)).toBe(2);
     expect(activations).toBe(1);
     root.dispose();
+  });
+
+  it("keeps changed updateState sticky when a later state hook resolves to the same value", async () => {
+    const committed: Array<readonly [number, number]> = [];
+    let setups = 0;
+
+    type PortType = { change: PortOnlySignal<any> };
+    const port = Behavon.createPort<PortType>({ change: Behavon.SignalType() });
+    function Model(): undefined {
+      const [first, setFirst] = Behavon.useState(0);
+      const [second, dispatchSecond] = Behavon.useReducer((state: number, next: number) => next, 10);
+      const changeBody = Behavon.useCallback(() => {
+        setFirst(1);
+        dispatchSecond(10);
+      }, [setFirst, dispatchSecond]);
+      Behavon.useSignal(port, "change", changeBody);
+      Behavon.useExport(port, "change");
+      Behavon.useEffect(() => {
+        setups += 1;
+        committed.push([first, second]);
+      }, [first, second]);
+      return undefined;
+    }
+
+    const root = Behavon.createModel((Model as unknown as Model<any, any, PortType>), undefined);
+    signalOf(root, "change")();
+    await waitFor(() => setups === 2);
+    expect(committed).toEqual([[0, 10], [1, 10]]);
+    root.dispose();
+  });
+
+  it("recomputes updateState across render-phase retries for both changed-to-same and same-to-changed", async () => {
+    let changedToSameActivations = 0;
+    let changedToSameRetried = false;
+    type PortType = { trigger: PortOnlySignal<any> };
+    const portA = Behavon.createPort<PortType>({ trigger: Behavon.SignalType() });
+    function ChangedToSame(): undefined {
+      const [value, setValue] = Behavon.useState(0);
+      if (value === 1 && !changedToSameRetried) {
+        // eslint-disable-next-line behavon-hooks/evaluation-purity -- test-only probe triggers render-phase retry to verify updateState recomputation
+        changedToSameRetried = true;
+        setValue(0);
+      }
+      const triggerBody = Behavon.useCallback(() => setValue(1), [setValue]);
+      Behavon.useSignal(portA, "trigger", triggerBody);
+      Behavon.useExport(portA, "trigger");
+      Behavon.useEffect(() => {
+        changedToSameActivations += 1;
+      // eslint-disable-next-line behavon-hooks/exhaustive-deps -- test-only Object.is probe intentionally allocates a fresh dependency object
+      }, [{ value }]);
+      return undefined;
+    }
+
+    const modelA = Behavon.createModel((ChangedToSame as unknown as Model<any, any, PortType>), undefined);
+    signalOf(modelA, "trigger")();
+    await settle();
+    expect(changedToSameRetried).toBe(true);
+    expect(changedToSameActivations).toBe(1);
+    modelA.dispose();
+
+    const sameToChangedValues: number[] = [];
+    let sameToChangedRetried = false;
+    const portB = Behavon.createPort<PortType>({ trigger: Behavon.SignalType() });
+    function SameToChanged(): undefined {
+      const [value, setValue] = Behavon.useState(0);
+      if (sameToChangedValues.length === 1 && !sameToChangedRetried) {
+        // eslint-disable-next-line behavon-hooks/evaluation-purity -- test-only probe triggers render-phase retry to verify updateState recomputation
+        sameToChangedRetried = true;
+        setValue(2);
+      }
+      const triggerBody = Behavon.useCallback(() => setValue(0), [setValue]);
+      Behavon.useSignal(portB, "trigger", triggerBody);
+      Behavon.useExport(portB, "trigger");
+      Behavon.useEffect(() => {
+        sameToChangedValues.push(value);
+      // eslint-disable-next-line behavon-hooks/exhaustive-deps -- test-only Object.is probe intentionally allocates a fresh dependency object
+      }, [{ value }]);
+      return undefined;
+    }
+
+    const modelB = Behavon.createModel((SameToChanged as unknown as Model<any, any, PortType>), undefined);
+    signalOf(modelB, "trigger")();
+    await waitFor(() => sameToChangedValues.length === 2);
+    expect(sameToChangedRetried).toBe(true);
+    expect(sameToChangedValues).toEqual([0, 2]);
+    modelB.dispose();
+  });
+
+  it("preserves FIFO flush order across soleScheduledModel promotion and drops disposed sole entries", async () => {
+    const order: string[] = [];
+    type PortType = { bump: PortOnlySignal<any> };
+    function createNamed(name: string) {
+      const port = Behavon.createPort<PortType>({ bump: Behavon.SignalType() });
+      function Named(): undefined {
+        const [value, setValue] = Behavon.useState(0);
+        const bumpBody = Behavon.useCallback(() => setValue((prev) => prev + 1), [setValue]);
+        Behavon.useSignal(port, "bump", bumpBody);
+        Behavon.useExport(port, "bump");
+        Behavon.useEffect(() => {
+          if (value > 0) order.push(name);
+        }, [value]);
+        return undefined;
+      }
+      return Behavon.createModel((Named as unknown as Model<any, any, PortType>), undefined);
+    }
+
+    const first = createNamed("first");
+    const second = createNamed("second");
+    const third = createNamed("third");
+    signalOf(first, "bump")();
+    signalOf(second, "bump")();
+    signalOf(third, "bump")();
+    await waitFor(() => order.length === 3);
+    expect(order).toEqual(["first", "second", "third"]);
+
+    order.length = 0;
+    signalOf(first, "bump")();
+    first.dispose();
+    signalOf(second, "bump")();
+    await waitFor(() => order.length === 1);
+    expect(order).toEqual(["second"]);
+
+    second.dispose();
+    third.dispose();
   });
 });

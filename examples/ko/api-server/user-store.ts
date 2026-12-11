@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 export interface StoredUser {
   readonly id: string;
   readonly email: string;
@@ -28,7 +26,7 @@ export function createUserStore() {
     createUser(user: Omit<StoredUser, "id">): StoredUser {
       open();
       if (idsByEmail.has(user.email)) throw new DuplicateEmailError();
-      const stored = { ...user, id: randomUUID() };
+      const stored = { ...user, id: globalThis.crypto.randomUUID() };
       users.set(stored.id, stored);
       idsByEmail.set(stored.email, stored.id);
       return stored;

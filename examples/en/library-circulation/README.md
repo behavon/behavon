@@ -1,6 +1,21 @@
-# Library circulation
+# Library circulation & Undo/Redo history
 
 Handles borrowing, reserving, returning, cancelling reservations, and borrowing reserved books across independent Models in transactions, with Undo/Redo per committed operation.
+
+## Learning guide
+
+<!-- catalog-meta:start (generated from catalog.ts; npm run docs:demo-guide) -->
+- **ID**: `library-circulation` · **Tier**: Integrated · Small flow · **Topic**: Multi-Model changes and recovery
+- **When to read**: When coordinating cascading book/member/reservation transactions with operation-level Undo/Redo history
+- **Keywords**: `#Transactions & Undo/Redo` `#Model assembly & wiring`
+<!-- catalog-meta:end -->
+
+1. **Purpose** — Handles borrowing, reserving, returning, cancelling reservations, and borrowing reserved books across multiple Models in transactions, with Undo/Redo per committed operation.
+2. **APIs used** — `useLabelState`, `transaction`, `createId`, `useSignal`
+3. **Prerequisites** — [Basic: Atomic commit, rollback & Undo (transaction)](../basic-transaction/)
+4. **Run and observe** — Borrow b1 as member A, then reserve b1 as member B and member C. Return b1 as member A. The loan is removed from A, B is assigned automatically, and the whole cascade is recorded as one history entry. Click Undo to restore the state before the return (borrowed by A, queue B and C), and click Redo to reapply the assignment to B. Click Start over, borrow b1 and b2 as member A, then try to borrow b3 as A. The borrow limit error rolls back the transaction, leaving b3 available and the history unchanged.
+5. **Try changing** — Raise the per-member borrow limit from 2 books to 3, or change the return rule to prioritize VIP reservations while preserving single-step Undo/Redo.
+6. **Related examples** — [Atomic multi-account bank transfer](../bank-transfer/), [Role-Oriented (ROP) dynamic bank context](../role-oriented-bank/), [Subject-Oriented (SOP) document editor](../subject-oriented-editor/)
 
 ## What it shows
 
@@ -12,6 +27,17 @@ Handles borrowing, reserving, returning, cancelling reservations, and borrowing 
 - Failed business rules (such as exceeding the 2-book borrow limit) roll back the entire transaction and leave no History entry
 - Undo and Redo each run inside a single transaction to restore all participating Models atomically
 - Shows the minimal surface each domain Model (`BookModel`, `MemberModel`, `ReservationModel`) needs to support History (`restore` Signal and optional `recorder`)
+
+## Try it in the demo
+
+<!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
+Open 'Library circulation & Undo/Redo history' in the demo app (`npm run demo:en`) and try the following.
+
+1. Borrow b1 as member A, then reserve b1 as member B and member C.
+2. Return b1 as member A. The loan is removed from A, B is assigned automatically, and the whole cascade is recorded as one history entry.
+3. Click Undo to restore the state before the return (borrowed by A, queue B and C), and click Redo to reapply the assignment to B.
+4. Click Start over, borrow b1 and b2 as member A, then try to borrow b3 as A. The borrow limit error rolls back the transaction, leaving b3 available and the history unchanged.
+<!-- demo-guide:end -->
 
 ## Files
 

@@ -8,7 +8,7 @@ import { TurnstileView } from "./turnstile-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("TurnstileView", () => {
   it("shows the lock, the counts, and what happened to the latest input", async () => {

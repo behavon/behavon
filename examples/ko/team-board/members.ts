@@ -22,6 +22,8 @@ export interface MembersPort {
   selected: Signal<[member: Member]>;
 }
 
+export type MembersScreenPort = Pick<MembersPort, "view" | "select">;
+
 const membersPort = Behavon.createPort<MembersPort>({
   view: Behavon.SnapshotType(),
   select: Behavon.SignalType(),

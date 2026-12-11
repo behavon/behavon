@@ -1,0 +1,29 @@
+import { useSyncExternalStore } from "react";
+import Behavon, { type TypedModelRef } from "behavon";
+import type { BasicTransactionPort } from "./basic-transaction";
+
+export function BasicTransactionView({
+  model,
+}: {
+  readonly model: TypedModelRef<BasicTransactionPort>;
+}) {
+  const view = useSyncExternalStore(
+    Behavon.subscribe(model.view),
+    Behavon.getSnapshot(model.view),
+  );
+  if (view === undefined) return null;
+  return (
+    <section aria-label="transaction 및 Undo/Redo 실습">
+      <p>
+        left: <output data-left>{view.left}</output> / right: <output data-right>{view.right}</output>
+      </p>
+      <p data-outcome>마지막 결과: {view.lastOutcome} (Undo {view.undoDepth} / Redo {view.redoDepth})</p>
+      <div>
+        <button type="button" onClick={() => model.move(30)}>30 이동 (commit)</button>
+        <button type="button" onClick={() => model.move(200)}>200 이동 시도 (rollback)</button>
+        <button type="button" disabled={!view.canUndo} onClick={() => model.undo()}>Undo</button>
+        <button type="button" disabled={!view.canRedo} onClick={() => model.redo()}>Redo</button>
+      </div>
+    </section>
+  );
+}

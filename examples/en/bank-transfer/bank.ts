@@ -59,11 +59,12 @@ export const Bank: Model<BankInput, number, BankPort> = (input) => {
     lastId.set(id);
     const fail = (message: string) => setFailures((previous) => [...previous, { id, message }]);
 
-    const source = accounts[from];
-    const target = accounts[to];
-    const feeTarget = accounts[feeAccount];
+    const source = Object.hasOwn(accounts, from) ? accounts[from] : undefined;
+    const target = Object.hasOwn(accounts, to) ? accounts[to] : undefined;
+    const feeTarget = Object.hasOwn(accounts, feeAccount) ? accounts[feeAccount] : undefined;
     if (source === undefined || target === undefined || feeTarget === undefined) return fail("No such account");
-    if (from === to || from === feeAccount || to === feeAccount) return fail("Cannot transfer between the same accounts");
+    if (from === to) return fail("Cannot transfer between the same accounts");
+    if (from === feeAccount || to === feeAccount) return fail("Cannot transfer to or from the fee account");
     if (!Number.isInteger(amount) || amount <= 0) return fail("Amount must be a whole number of at least 1");
 
     const transactionId = Behavon.createId();

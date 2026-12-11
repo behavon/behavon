@@ -2,6 +2,14 @@ import type { Model, Signal as PortOnlySignal, Slot as PortOnlySlot } from "beha
 import { describe, expect, it } from "vitest";
 import Behavon from "behavon";
 import type { Signal, StateSetter } from "behavon";
+import {
+  inspectModelInstanceForTests,
+  inspectRetainedOperationForTests,
+} from "../../src/internal/model-inspection";
+import {
+  inspectMutableStateForTests,
+  type MutableStateSubject,
+} from "../../src/internal/mutable-observer";
 import { inspectSnapshotChannelForTests } from "../../src/internal/snapshot-channels";
 import { uniqueChannel, waitFor, signalOf } from "../helpers";
 
@@ -240,11 +248,119 @@ describe("self render-phase updates", () => {
 
     const root = Behavon.createModel((Model as unknown as Model<any, any, ModelPortType>), undefined);
     expect(await captureScheduledFailure(() => signalOf(root, "start")())).toBe(failure);
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await Promise.resolve();
     expect(evaluations).toEqual([0, 1, 2]);
     expect(setups).toEqual([0]);
     expect(externalUpdaterCalls).toBe(1);
     expect(() => Behavon.getInterface(root)).toThrow(/disposed/);
+  });
+
+  it("preserves queued external prefix and discards only evaluation-added suffixes on abort for state, reducer, arrayState, and input queues", async () => {
+    const stateFailure = new Error("state suffix rollback");
+    let stateCell: MutableStateSubject | undefined;
+    let reducerCell: MutableStateSubject | undefined;
+    let arrayCell: MutableStateSubject | undefined;
+    let stateQueueAtCleanup: unknown[] | undefined;
+    let reducerQueueAtCleanup: unknown[] | undefined;
+    let arrayQueueAtCleanup: unknown[] | undefined;
+    let stateStatusAtCleanup: string | undefined;
+
+    const externalStateUpdate = (previous: number): number => previous + 1;
+    const renderStateRetry = (previous: number): number => previous + 1;
+    const renderStateFail = (previous: number): number => previous + 1;
+    const externalReducerAction = 10;
+    const renderReducerAction = 20;
+    const externalArrayUpdate = (previous: number): number => previous + 5;
+    const renderArrayUpdate = (previous: number): number => previous + 1;
+
+    type PortType = { readonly start: PortOnlySignal<[]> };
+    const port = Behavon.createPort<PortType>({ start: Behavon.SignalType() });
+
+    function MultiStateModel(): undefined {
+      const [value, setValue] = Behavon.useState(0);
+      const [sum, dispatch] = Behavon.useReducer((acc: number, delta: number) => acc + delta, 0);
+      const [items, setAt] = Behavon.useArrayState([0]);
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- test-only probe retains internal cells for abort queue inspection
+      stateCell = inspectRetainedOperationForTests(setValue).cell as MutableStateSubject;
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- test-only probe retains internal cells for abort queue inspection
+      reducerCell = inspectRetainedOperationForTests(dispatch).cell as MutableStateSubject;
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- test-only probe retains internal cells for abort queue inspection
+      arrayCell = inspectRetainedOperationForTests(setAt).cell as MutableStateSubject;
+      if (value === 1) {
+        setValue(renderStateRetry);
+        dispatch(renderReducerAction);
+        setAt([0], renderArrayUpdate);
+      }
+      if (value === 2 && sum === externalReducerAction + renderReducerAction && items[0] === 6) {
+        setValue(renderStateFail);
+        dispatch(renderReducerAction);
+        setAt([0], renderArrayUpdate);
+        throw stateFailure;
+      }
+      const start = Behavon.useCallback(() => {
+        setValue(externalStateUpdate);
+        dispatch(externalReducerAction);
+        setAt([0], externalArrayUpdate);
+      }, [setValue, dispatch, setAt]);
+      Behavon.useSignal(port, "start", start);
+      Behavon.useExport(port, "start");
+      Behavon.useEffect(() => () => {
+        stateStatusAtCleanup = inspectMutableStateForTests(stateCell as MutableStateSubject).status;
+        stateQueueAtCleanup = [...(stateCell as MutableStateSubject).queue];
+        reducerQueueAtCleanup = [...(reducerCell as MutableStateSubject).queue];
+        arrayQueueAtCleanup = [...(arrayCell as MutableStateSubject).queue];
+      }, []);
+      return undefined;
+    }
+
+    const root = Behavon.createModel((MultiStateModel as unknown as Model<undefined, undefined, PortType>), undefined);
+    expect(await captureScheduledFailure(() => signalOf(root, "start")())).toBe(stateFailure);
+    expect(stateStatusAtCleanup).toBe("live");
+    expect(stateQueueAtCleanup).toEqual([externalStateUpdate]);
+    expect(reducerQueueAtCleanup).toEqual([[externalReducerAction]]);
+    expect(arrayQueueAtCleanup).toEqual([{ path: [0], update: externalArrayUpdate }]);
+
+    const inputFailure = new Error("input suffix rollback");
+    let inputQueueAtCleanup: unknown[] | undefined;
+    let externalInputUpdater: ((previous: unknown) => unknown) | undefined;
+    const renderInputUpdater = (previous: unknown): unknown => previous;
+    function Target(input: unknown): undefined {
+      Behavon.useEffect(() => () => {
+        inputQueueAtCleanup = [...inspectModelInstanceForTests(target as object).inputQueue];
+      }, []);
+      if (typeof input === "function") {
+        (input as StateSetter<unknown>)(renderInputUpdater);
+        throw inputFailure;
+      }
+      return undefined;
+    }
+    const target = Behavon.createModel(Target, undefined);
+    let setTargetInput: StateSetter<unknown> | undefined;
+    function Consumer(): undefined {
+      const [, setInput] = Behavon.useModel(target);
+      // eslint-disable-next-line behavon-hooks/evaluation-purity -- test-only probe exposes external input setter
+      setTargetInput = setInput;
+      return undefined;
+    }
+    const consumer = Behavon.createModel(Consumer, undefined);
+    externalInputUpdater = () => setTargetInput;
+    const surfaced: unknown[] = [];
+    const originalEmit = process.emit;
+    process.emit = ((event: string | symbol, ...args: unknown[]) => {
+      if (event !== "uncaughtException") return Reflect.apply(originalEmit, process, [event, ...args]) as boolean;
+      surfaced.push(args[0]);
+      return true;
+    }) as typeof process.emit;
+    try {
+      setTargetInput?.(externalInputUpdater);
+      await waitFor(() => surfaced.length === 2);
+    } finally {
+      process.emit = originalEmit;
+    }
+    expect(surfaced[0]).toBe(inputFailure);
+    expect(inputQueueAtCleanup).toEqual([externalInputUpdater]);
+    expect(() => Behavon.getInterface(target)).toThrow(/disposed/);
+    expect(() => Behavon.getInterface(consumer)).toThrow(/disposed/);
   });
 
   it("does not reclassify a post-commit Effect update as an evaluation suffix before terminal teardown", async () => {

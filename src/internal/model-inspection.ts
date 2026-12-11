@@ -10,6 +10,7 @@ export interface ModelInstanceInspection {
   readonly endpoints: ReadonlyMap<string, unknown>;
   readonly exports: ReadonlyMap<string, unknown>;
   readonly endpointCache: ReadonlyMap<string, unknown>;
+  readonly outboundConnections: ReadonlyMap<string, readonly unknown[]> | undefined;
   readonly ownerCell: object | undefined;
   readonly scheduled: boolean;
   readonly independentActivationRequired: boolean;
@@ -43,6 +44,7 @@ export function registerRetainedOperationForTests(
   operation: Function,
   target: object,
 ): void {
+  if (!__BEHAVON_INSPECTOR__) return;
   retainedOperationTargets.set(operation, target);
 }
 
@@ -61,6 +63,16 @@ export function notifyModelInstanceCreationForTests(target: object): void {
 export function inspectModelInstanceForTests(target: object): ModelInstanceInspection {
   const instance = interfaceTargets.get(target);
   if (instance === undefined) throw new Error("Unknown Behavon Model instance inspection target");
+  // Tests compare this object to the real StateCell owner. Materialize only on
+  // explicit inspection so the view stays live and preserves owner identity.
+  const lazy = instance as {
+    observers?: Set<object>;
+    retainedOperationTargets?: Set<object>;
+    endpointCache?: Map<string, unknown>;
+  };
+  lazy.observers ??= new Set();
+  lazy.retainedOperationTargets ??= new Set();
+  lazy.endpointCache ??= new Map();
   return instance as unknown as ModelInstanceInspection;
 }
 

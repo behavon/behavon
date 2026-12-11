@@ -4,17 +4,28 @@ import {
   type SnapshotTokenMetadata,
 } from "./snapshot-identities.js";
 
+// 구독마다 따로 만드는 record. 노드의 이중 연결 리스트에 등록 순서대로 걸린다.
+// seq 는 구독 순번이다. 알림은 시작할 때의 순번보다 앞선 record 만 부르므로, 알림 도중 붙은 구독은 그 알림에서 불리지 않는다.
 interface ListenerRecord {
   readonly listener: () => void;
+  readonly seq: number;
   active: boolean;
+  prev: ListenerRecord | undefined;
+  next: ListenerRecord | undefined;
 }
+let nextListenerSeq = 0;
 
 export interface SnapshotNodeRecord {
   readonly family: SnapshotFamilyRecord;
   readonly token: object;
   readonly path: string;
   current: unknown;
-  readonly listeners: ListenerRecord[];
+  head: ListenerRecord | undefined;
+  tail: ListenerRecord | undefined;
+  listenerCount: number;
+  // 진행 중인 알림의 깊이. 알림 도중 해제된 record 의 next 는 그 알림이 이어 가도록 남겼다가 가장 바깥 알림이 끝날 때 비운다.
+  notifying: number;
+  detached: ListenerRecord[] | undefined;
   readonly subscribe: (listener: () => void) => () => void;
   readonly getSnapshot: () => unknown;
 }
@@ -29,39 +40,51 @@ export interface SnapshotFamilyRecord {
 }
 
 const families = new Map<object, SnapshotFamilyRecord>();
+const subscribeNodes = new WeakMap<Function, SnapshotNodeRecord>();
 
 function staleFamilyError(path: string): Error {
   return new Error(`Behavon snapshot identity '${path}' has no live owner`);
 }
 
 function createNode(family: SnapshotFamilyRecord, token: object, path: string): SnapshotNodeRecord {
-  const listeners: ListenerRecord[] = [];
-  const node = {} as SnapshotNodeRecord;
-  const requireLive = (): void => {
-    if (family.closed || family.ownerCount === 0) throw staleFamilyError(path);
-  };
-  Object.assign(node, {
+  const node: SnapshotNodeRecord = {
     family,
     token,
     path,
     current: undefined,
-    listeners,
+    head: undefined,
+    tail: undefined,
+    listenerCount: 0,
+    notifying: 0,
+    detached: undefined,
     subscribe: (listener: () => void): (() => void) => {
-      requireLive();
-      const record = { listener, active: true };
-      listeners.push(record);
+      if (family.closed || family.ownerCount === 0) throw staleFamilyError(path);
+      const record: ListenerRecord = { listener, seq: nextListenerSeq++, active: true, prev: node.tail, next: undefined };
+      if (node.tail === undefined) node.head = record;
+      else node.tail.next = record;
+      node.tail = record;
+      node.listenerCount += 1;
       return () => {
         if (!record.active) return;
         record.active = false;
-        const index = listeners.indexOf(record);
-        if (index >= 0) listeners.splice(index, 1);
+        const { prev, next } = record;
+        if (prev === undefined) node.head = next;
+        else prev.next = next;
+        if (next === undefined) node.tail = prev;
+        else next.prev = prev;
+        record.prev = undefined;
+        node.listenerCount -= 1;
+        if (node.notifying === 0) record.next = undefined;
+        else (node.detached ??= []).push(record);
       };
     },
     getSnapshot: () => {
-      requireLive();
+      if (family.closed || family.ownerCount === 0) throw staleFamilyError(path);
       return node.current;
     },
-  });
+  };
+  // Every reader of subscribeNodes runs only when the Inspector is compiled in.
+  if (__BEHAVON_INSPECTOR__) subscribeNodes.set(node.subscribe, node);
   return node;
 }
 
@@ -89,8 +112,16 @@ function closeFamily(family: SnapshotFamilyRecord): void {
   family.provisionalOwnerCount = 0;
   for (const node of family.nodes.values()) {
     node.current = undefined;
-    for (const record of node.listeners) record.active = false;
-    node.listeners.length = 0;
+    for (let record = node.head; record !== undefined;) {
+      const next: ListenerRecord | undefined = record.next;
+      record.active = false;
+      record.prev = undefined;
+      record.next = undefined;
+      record = next;
+    }
+    node.head = undefined;
+    node.tail = undefined;
+    node.listenerCount = 0;
   }
 }
 
@@ -137,6 +168,7 @@ export function releaseSnapshotOwner(family: SnapshotFamilyRecord): void {
 function getNode(family: SnapshotFamilyRecord, token: object): SnapshotNodeRecord {
   const node = family.nodes.get(token);
   if (node === undefined) throw new Error(`Snapshot identity does not belong to '${family.label}'`);
+  // createNode registered node.subscribe already when the Inspector is compiled in. The entry is never removed and subscribe never changes.
   return node;
 }
 
@@ -154,9 +186,7 @@ export function getLiveSnapshotNode(token: object): SnapshotNodeRecord {
 export function isLiveSnapshotNode(node: SnapshotNodeRecord): boolean {
   const family = node.family;
   return !family.closed
-    && (family.ownerCount > 0 || family.provisionalOwnerCount > 0)
-    && families.get(family.root) === family
-    && family.nodes.get(node.token) === node;
+    && (family.ownerCount > 0 || family.provisionalOwnerCount > 0);
 }
 
 export function publishSnapshot(node: SnapshotNodeRecord, value: unknown): boolean {
@@ -167,9 +197,19 @@ export function publishSnapshot(node: SnapshotNodeRecord, value: unknown): boole
 
 export function notifySnapshotNode(node: SnapshotNodeRecord): void {
   if (!isLiveSnapshotNode(node)) return;
-  const snapshot = node.listeners.slice();
-  for (const record of snapshot) {
-    if (record.active) record.listener();
+  if (node.listenerCount === 0) return;
+  const limit = nextListenerSeq;
+  node.notifying += 1;
+  try {
+    for (let record = node.head; record !== undefined && record.seq < limit; record = record.next) {
+      if (record.active) record.listener();
+    }
+  } finally {
+    node.notifying -= 1;
+    if (node.notifying === 0 && node.detached !== undefined) {
+      for (const record of node.detached) record.next = undefined;
+      node.detached = undefined;
+    }
   }
 }
 
@@ -187,10 +227,14 @@ export function inspectSnapshotChannelForTests(token: object): Readonly<{
     current: node.current,
     ownerCount: family.ownerCount,
     provisionalOwnerCount: family.provisionalOwnerCount,
-    listenerCount: node.listeners.length,
+    listenerCount: node.listenerCount,
   };
 }
 
 export function inspectSnapshotChannelCountForTests(): number {
   return families.size;
+}
+
+export function getSnapshotNodeBySubscribe(subscribe: Function): SnapshotNodeRecord | undefined {
+  return subscribeNodes.get(subscribe);
 }

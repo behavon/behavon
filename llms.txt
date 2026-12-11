@@ -1,0 +1,83 @@
+# Behavon
+
+> React-like model hooks with Signal, Slot, and typed snapshot identities. Models are functions that call React-style Hooks outside React; state, Signals, Slots, snapshots, transactions and rewriting machines have their own execution rules, documented below.
+
+The npm package contains `llms-full.txt` (every page below in one file) and `skills/behavon-authoring/SKILL.md` and `skills/behavon-debugging/SKILL.md`.
+
+## Introduction
+
+- [Getting started](https://github.com/behavon/behavon/blob/main/docs/en/getting-started.md): installation, a first Model, connecting to React
+- [Core concepts](https://github.com/behavon/behavon/blob/main/docs/en/core-concepts.md): Model, instance, Port, Signal and Slot, snapshot, errors and termination
+- [Scheduling](https://github.com/behavon/behavon/blob/main/docs/en/scheduling.md): when, and how many times, a Model is evaluated again after you change state
+- [Lifecycle](https://github.com/behavon/behavon/blob/main/docs/en/lifecycle.md): what happens when an instance is created and terminated, and what is cleaned up
+- [Testing Models](https://github.com/behavon/behavon/blob/main/docs/en/testing.md): creating a Model without a View, calling Signals, waiting, and reading published values
+- [Handling state with machines](https://github.com/behavon/behavon/blob/main/docs/en/machines.md): building machines that change state with rules, starting small
+- [Lint setup](https://github.com/behavon/behavon/blob/main/docs/en/lint.md): checking the Hook rules
+
+## Model
+
+- [createModel()](https://github.com/behavon/behavon/blob/main/docs/en/api/createModel.md): runs a Model and creates an instance.
+- [createPort()](https://github.com/behavon/behavon/blob/main/docs/en/api/createPort.md): declares the names and types a Model exposes.
+- [useModel()](https://github.com/behavon/behavon/blob/main/docs/en/api/useModel.md): reads another instance's result.
+- [usePort()](https://github.com/behavon/behavon/blob/main/docs/en/api/usePort.md): uses what another instance exposes.
+- [TypedModelRef](https://github.com/behavon/behavon/blob/main/docs/en/api/TypedModelRef.md): the type for receiving an instance.
+- [createId()](https://github.com/behavon/behavon/blob/main/docs/en/api/createId.md): creates snapshot, state, and transaction identifiers.
+- [getInterface()](https://github.com/behavon/behavon/blob/main/docs/en/api/getInterface.md): lists the Signals and Slots registered on an instance.
+
+## State
+
+- [useState()](https://github.com/behavon/behavon/blob/main/docs/en/api/useState.md): `useState(initial?)`
+- [useArrayState()](https://github.com/behavon/behavon/blob/main/docs/en/api/useArrayState.md): `useArrayState(initial)`
+- [useReducer()](https://github.com/behavon/behavon/blob/main/docs/en/api/useReducer.md): `useReducer(reducer, initialArg, init?)`
+- [useMutable()](https://github.com/behavon/behavon/blob/main/docs/en/api/useMutable.md): `useMutable(initial)`
+- [useSelection()](https://github.com/behavon/behavon/blob/main/docs/en/api/useSelection.md): `useSelection<T, C = T, N extends object = object>()`
+- [useMemo()](https://github.com/behavon/behavon/blob/main/docs/en/api/useMemo.md): `useMemo(factory, dependencies)`
+- [useCallback()](https://github.com/behavon/behavon/blob/main/docs/en/api/useCallback.md): `useCallback(callback, dependencies)`
+- [useEffect()](https://github.com/behavon/behavon/blob/main/docs/en/api/useEffect.md): `useEffect(effect, dependencies?)`
+- [useSyncExternalStore()](https://github.com/behavon/behavon/blob/main/docs/en/api/useSyncExternalStore.md): `useSyncExternalStore(subscribe, getSnapshot)`
+
+## Signal and Slot
+
+- [useSignal()](https://github.com/behavon/behavon/blob/main/docs/en/api/useSignal.md): creates a Signal that sends a command or an event.
+- [useSlot()](https://github.com/behavon/behavon/blob/main/docs/en/api/useSlot.md): creates a Slot that receives a Signal.
+- [useConnect()](https://github.com/behavon/behavon/blob/main/docs/en/api/useConnect.md): connects a Signal to a Slot.
+- [useListen()](https://github.com/behavon/behavon/blob/main/docs/en/api/useListen.md): `useListen(source, listener)`
+- [useExport()](https://github.com/behavon/behavon/blob/main/docs/en/api/useExport.md): opens Signals and snapshot ids to the outside.
+
+## Rules
+
+- [createRules() · Fact · useRules()](https://github.com/behavon/behavon/blob/main/docs/en/api/useRules.md): Rules
+
+## Time Models
+
+- [Heartbeat · Deadline](https://github.com/behavon/behavon/blob/main/docs/en/api/time.md): Time Models · `behavon/time`
+
+## Showing values outside
+
+- [useSnapshot()](https://github.com/behavon/behavon/blob/main/docs/en/api/useSnapshot.md): publishes a value.
+- [subscribe() / getSnapshot()](https://github.com/behavon/behavon/blob/main/docs/en/api/subscribe.md): reads a published value.
+
+## Async
+
+- [useFuture() · futureDiagnostics](https://github.com/behavon/behavon/blob/main/docs/en/api/useFuture.md): runs async work and tracks its state.
+- [createResource() / useResource()](https://github.com/behavon/behavon/blob/main/docs/en/api/useResource.md): manages an external resource that is opened and closed.
+
+## Rewriting machines
+
+- [createMachine() / useMachine()](https://github.com/behavon/behavon/blob/main/docs/en/api/useMachine.md): keeps a state and a list of rules that change it inside a Model.
+
+## Advanced
+
+- [useLabelState() / transaction](https://github.com/behavon/behavon/blob/main/docs/en/api/transaction.md): commits or rolls back several state changes at once.
+
+## Testing
+
+- [behavon/testing](https://github.com/behavon/behavon/blob/main/docs/en/api/testing.md): drives Models step by step without a View, with a virtual clock and error capture.
+
+## DevTools
+
+- [behavon/inspector](https://github.com/behavon/behavon/blob/main/docs/en/api/inspector.md): records what a running Behavon does and shows it to the DevTools hosts.
+
+## Optional
+
+- [DevTools MCP](https://github.com/behavon/behavon/blob/main/packages/devtools-mcp/README.md): tools an agent uses to inspect a running Behavon app

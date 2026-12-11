@@ -1,5 +1,7 @@
 # `useSignal(port, name, callback)`
 
+[useListen](./useListen.md) — Receive a Signal in a private callback owned by this Model.
+
 Creates a Signal. Calling the Signal runs `callback` and passes the same arguments to the connected Slots.
 
 ```ts

@@ -1,3 +1,6 @@
+import { selectionPublication, selectionTool, type SelectionTool } from "./internal/selection.js";
+export type { Selection, SelectionNode, SelectionTool, SelectionView } from "./internal/selection.js";
+import { Fact, ruleInstance, requireOutsideRules, stageObservedSignal, stageSignal, validateRules, type Bindings, type Controller, type RuleBindingsChange, type RuleChecks, type RuleSpec } from "./internal/rules.js";
 import {
   abortSnapshotOwner,
   acquireSnapshotFamily,
@@ -5,6 +8,7 @@ import {
   commitSnapshotOwner,
   getFamilyNode,
   getLiveSnapshotNode,
+  getSnapshotNodeBySubscribe,
   isLiveSnapshotNode,
   publishSnapshot,
   notifySnapshotNode,
@@ -14,9 +18,11 @@ import {
 } from "./internal/snapshot-channels.js";
 import {
   assertSnapshotIdentityDescriptor,
+  createMarkerSnapshotIdentity,
   createSnapshotIdentity,
   createSnapshotTypeMarker,
   getSnapshotTokenMetadata,
+  isSnapshotTypeMarker,
   requireSnapshotPayloadToken,
   requireSnapshotRootToken,
 } from "./internal/snapshot-identities.js";
@@ -29,8 +35,11 @@ import {
 import {
   applyArrayStateUpdates,
   createInitialArrayStateDirty,
+  isArrayStateContainer,
   EMPTY_ARRAY_STATE_DIRTY,
   normalizeArrayStatePath,
+  type ArrayStateContainer,
+  type ArrayStateTypedArray,
   type ArrayStateDirtyPayload,
   type ArrayStateQueueEntry,
   type ArrayStateTouchedNode,
@@ -38,19 +47,97 @@ import {
 import {
   mutableObserver,
   type MutableStateSubject,
+  type MutableTransactionRootStorage,
+  type MutableTransactionScopeStorage,
 } from "./internal/mutable-observer.js";
 import {
+  containsStateTypeMarker,
   createStateIdentity,
   createStateTypeMarker,
   createTransactionIdentity,
+  getStateIdentityPath,
   isStateDescriptor,
+  readTransactionIdentityRecord,
   requireStateIdentity,
   requireTransactionIdentity,
+  writeTransactionIdentityRecord,
 } from "./internal/state-identities.js";
+import {
+  allocateOperationId,
+  attachContextCauses,
+  clearDeferredRootCauses,
+  collectExternalUpstreamOperationIds,
+  consumeTransactionStagedValues,
+  currentExternalCauseDescriptor,
+  currentInspectionReason,
+  currentOperationId,
+  currentOrAllocatedOperationId,
+  drainDeferredSubjectCauses,
+  drainPendingCauses,
+  drainRenderPhaseCauses,
+  emitInspectionEvent,
+  getDraftCommitOperation,
+  getDraftEvalOperation,
+  getEffectExecutionCount,
+  getEndpointInvocationCount,
+  getFutureRunKey,
+  getFutureRunOriginOperation,
+  getFutureTransitionOperation,
+  getInstanceInspectionMeta,
+  getMachineCellMeta,
+  getMemoRecomputeCount,
+  getModelRelationOwner,
+  getResourceOperationOrigin,
+  getRulesReader,
+  getTransactionRootKey,
+  getTransactionRootOperation,
+  getTransactionScopeKey,
+  hasInspectionSubscribers,
+  inspectionNow,
+  isDisposedAccessTrackingEnabled,
+  isHookSiteTrackingEnabled,
+  onInspectionModelCreated,
+  onInspectionModelFinalizing,
+  pushPendingCause,
+  pushRenderPhaseCause,
+  recordCommitCount,
+  recordDeferredSubjectCause,
+  recordEffectExecution,
+  recordEndpointInvocation,
+  recordEvaluationCount,
+  recordMemoComputation,
+  recordTransactionStagedValue,
+  registerMachineCellMeta,
+  registerModelRelationOwner,
+  registerRuntimePullAdapter,
+  registerSignalOriginOperation,
+  setDraftCommitOperation,
+  setDraftEvalOperation,
+  setFutureRunOriginOperation,
+  setFutureTransitionOperation,
+  setResourceOperationOrigin,
+  setTransactionRootOperation,
+  withOperationFrame,
+  type InstanceInspectionMeta,
+  type RulesReader,
+} from "./internal/runtime-inspection.js";
+import type {
+  ExecutionCause,
+  HookInspection,
+  LockedStateDescriptor,
+  ModelHookSites,
+  ModelInspection,
+  ModelRelation,
+  ModelSummary,
+  OperationId,
+  TransactionStateChange,
+} from "./inspector.js";
+import { reportUncaughtError } from "./internal/report-error.js";
 import * as machineReflection from "./internal/machine/reflection.js";
 import * as machineRules from "./internal/machine/rules.js";
 import { assertMachineDefinition, createMachineRuntime, type MachineRuntime } from "./internal/machine/runtime.js";
 import * as machineTerms from "./internal/machine/terms.js";
+import { inspectMachineCandidates } from "./internal/machine/transition.js";
 
 declare const snapshotTypeValue: unique symbol;
 declare const snapshotIdValue: unique symbol;
@@ -80,7 +167,7 @@ export interface TransactionId {
   readonly [transactionIdValue]: true;
 }
 
-/** Reads and writes the states a transaction locked. Valid only while its run body executes. */
+/** Reads and writes locked states only while the run or atomic body executes. */
 export interface TransactionAccess {
   /** The value inside this transaction, with the changes made so far. */
   get<State>(id: StateId<State>): State;
@@ -101,6 +188,8 @@ export interface TransactionApi {
   ): ReturnType<Body>;
   commit(id: TransactionId): void;
   rollback(id: TransactionId): void;
+  /** Returns true when the body returns true and the scope completes, including when joined to an outer transaction. */
+  atomic(states: readonly StateId<unknown>[], body: (access: TransactionAccess) => boolean): boolean;
 }
 
 export interface SnapshotId<Value> {
@@ -193,7 +282,7 @@ export function createId<const Descriptor extends RootSnapshotDescriptor | State
   : SnapshotRootIdentity<Descriptor>;
 export function createId(descriptor?: RootSnapshotDescriptor | StateDescriptorObject): unknown {
   if (arguments.length === 0) return createTransactionIdentity() as TransactionId;
-  if (isStateDescriptor(descriptor)) return createStateIdentity(descriptor);
+  if (isStateDescriptor(descriptor) || containsStateTypeMarker(descriptor)) return createStateIdentity(descriptor);
   return createSnapshotIdentity(descriptor);
 }
 
@@ -208,11 +297,13 @@ export type ReadonlyArrays<Value, Depth extends readonly unknown[] = []> =
       ? Value
       : Value extends readonly unknown[]
         ? { readonly [Key in keyof Value]: ReadonlyArrays<Value[Key], readonly [...Depth, unknown]> }
-        : Value;
+        : Value extends ArrayStateTypedArray
+          ? Readonly<Omit<Value, "copyWithin" | "fill" | "reverse" | "set" | "sort">>
+          : Value;
 export type ArrayIndexOf<Container> =
   0 extends (1 & Container)
     ? number
-    : [Extract<Container, readonly unknown[]>] extends [never]
+    : [Extract<Container, ArrayStateContainer>] extends [never]
       ? never
       : number;
 export type ArrayElementAt<Container, Index extends number> =
@@ -230,17 +321,23 @@ export type ArrayElementAt<Container, Index extends number> =
           : `${Index}` extends keyof Container
             ? Container[Index & keyof Container]
             : never
-      : never;
+      : Container extends ArrayStateTypedArray
+        ? Container[number]
+        : never;
 export type ArrayStateUpdate<Value> =
   [Value] extends [never]
     ? never
     : ReadonlyArrays<Value> | ((previous: ReadonlyArrays<Value>) => ReadonlyArrays<Value>);
-export interface ArrayStateSetter<State extends readonly unknown[]> {
+/** A direct value replaces the selected path. Use a function to build on queued changes. */
+export interface ArrayStateSetter<State extends ArrayStateContainer> {
+  /** Replaces the entire array. Use `setAt([], prev => ...)` to preserve earlier edits. */
   (path: readonly [], update: ArrayStateUpdate<State>): void;
+  /** Updates in call order. Use `prev => prev + 1` to accumulate increments on the pending value. */
   <const I0 extends ArrayIndexOf<State>>(
     path: readonly [I0],
     update: ArrayStateUpdate<ArrayElementAt<State, I0>>,
   ): void;
+  /** Updates in call order. Use `prev => prev + 1` to accumulate increments on the pending value. */
   <
     const I0 extends ArrayIndexOf<State>,
     const I1 extends ArrayIndexOf<ArrayElementAt<State, I0>>,
@@ -248,6 +345,7 @@ export interface ArrayStateSetter<State extends readonly unknown[]> {
     path: readonly [I0, I1],
     update: ArrayStateUpdate<ArrayElementAt<ArrayElementAt<State, I0>, I1>>,
   ): void;
+  /** Updates in call order. Use `prev => prev + 1` to accumulate increments on the pending value. */
   <
     const I0 extends ArrayIndexOf<State>,
     const I1 extends ArrayIndexOf<ArrayElementAt<State, I0>>,
@@ -256,6 +354,7 @@ export interface ArrayStateSetter<State extends readonly unknown[]> {
     path: readonly [I0, I1, I2],
     update: ArrayStateUpdate<ArrayElementAt<ArrayElementAt<ArrayElementAt<State, I0>, I1>, I2>>,
   ): void;
+  /** Updates in call order. Use `prev => prev + 1` to accumulate increments on the pending value. */
   <
     const I0 extends ArrayIndexOf<State>,
     const I1 extends ArrayIndexOf<ArrayElementAt<State, I0>>,
@@ -267,6 +366,7 @@ export interface ArrayStateSetter<State extends readonly unknown[]> {
       ArrayElementAt<ArrayElementAt<ArrayElementAt<ArrayElementAt<State, I0>, I1>, I2>, I3>
     >,
   ): void;
+  /** Updates in call order. Use `prev => prev + 1` to accumulate increments on the pending value. */
   <
     const I0 extends ArrayIndexOf<State>,
     const I1 extends ArrayIndexOf<ArrayElementAt<State, I0>>,
@@ -284,6 +384,7 @@ export interface ArrayStateSetter<State extends readonly unknown[]> {
       >
     >,
   ): void;
+  /** Updates in call order. Use `prev => prev + 1` to accumulate increments on the pending value. */
   <
     const I0 extends ArrayIndexOf<State>,
     const I1 extends ArrayIndexOf<ArrayElementAt<State, I0>>,
@@ -310,10 +411,12 @@ export interface ArrayStateSetter<State extends readonly unknown[]> {
       >
     >,
   ): void;
+  /** A direct value replaces this path. An updater receives the pending value at this path. */
   (
     path: readonly [number, number, number, number, number, number, number, ...number[]],
     update: unknown,
   ): void;
+  unsafe(update: ArrayStateUnsafeUpdate<State>): void;
 }
 export interface ArrayStateDirty {
   readonly isInitial: boolean;
@@ -322,7 +425,27 @@ export interface ArrayStateDirty {
   indices(...prefix: readonly number[]): readonly number[];
   lengthChanged(...prefix: readonly number[]): boolean;
 }
-export type ArrayStateHandle<State extends readonly unknown[]> = readonly [
+export type WritableArrays<Value, Depth extends readonly unknown[] = []> =
+  0 extends (1 & Value)
+    ? Value
+    : Depth["length"] extends 6
+      ? Value
+      : Value extends ArrayStateTypedArray
+        ? Value
+        : Value extends readonly unknown[]
+          ? { -readonly [Key in keyof Value]: WritableArrays<Value[Key], readonly [...Depth, unknown]> }
+          : Value;
+export interface ArrayStateUnsafeDirty extends ArrayStateDirty {
+  mark(...path: readonly number[]): void;
+  unmark(...path: readonly number[]): void;
+}
+export interface ArrayStateUnsafeRefs<State extends ArrayStateContainer> {
+  array: WritableArrays<State>;
+  dirty: ArrayStateUnsafeDirty;
+}
+export type ArrayStateUnsafeUpdate<State extends ArrayStateContainer> =
+  (refs: ArrayStateUnsafeRefs<State>) => ArrayStateUnsafeRefs<State>;
+export type ArrayStateHandle<State extends ArrayStateContainer> = readonly [
   state: ReadonlyArrays<State>,
   setAt: ArrayStateSetter<State>,
   dirty: ArrayStateDirty,
@@ -596,15 +719,64 @@ type Lifecycle = "constructing" | "active" | "disposing" | "disposed";
 type RuntimePortMember =
   | Readonly<{ kind: "signal" }>
   | Readonly<{ kind: "slot" }>
-  | Readonly<{ kind: "snapshot"; descriptor: RootSnapshotDescriptor }>;
+  // marker: the descriptor is a bare SnapshotType() marker, so an export that omits its identity can skip createId.
+  | Readonly<{ kind: "snapshot"; descriptor: RootSnapshotDescriptor; marker: boolean }>;
 
 interface RuntimePortDescriptor {
   readonly members: ReadonlyMap<string, RuntimePortMember>;
+  // Signal and Slot members: each needs an endpoint record.
+  readonly endpointMemberCount: number;
+  // Snapshot and Signal members: each needs a public export.
+  readonly exportMemberCount: number;
 }
 
-const managedCallbackRecords = new WeakMap<Function, CallbackVersion>();
+// A derived class initializes its private fields on the object returned by super().
+// Return the managed Proxy itself so neither the target nor an outer Proxy is branded.
+// Reading the brand runs no Proxy trap, and the record lives and dies with its callable.
+class CallbackTarget {
+  constructor(callable: UnknownCallback) {
+    return callable;
+  }
+}
+
+class CallbackStamp extends CallbackTarget {
+  readonly #version: CallbackVersion;
+
+  constructor(callable: UnknownCallback, version: CallbackVersion) {
+    super(callable);
+    this.#version = version;
+  }
+
+  static get(callback: UnknownCallback): CallbackVersion | undefined {
+    return typeof callback === "function" && #version in callback ? callback.#version : undefined;
+  }
+}
+
 const endpointHandleRecords = new WeakMap<Function, EndpointHandle>();
-const connectionMetaRecords = new WeakSet<object>();
+// Same technique as CallbackStamp: the private field is installed on the meta object itself,
+// so marking and checking runtime meta avoids a WeakSet insertion on every delivery.
+class ConnectionMetaTarget {
+  constructor(meta: object) {
+    return meta;
+  }
+}
+
+class ConnectionMetaBrand extends ConnectionMetaTarget {
+  readonly #brand = true;
+
+  static has(value: object): boolean {
+    return #brand in value;
+  }
+}
+
+const connectionMetaRecords = {
+  add(meta: object): void {
+    new ConnectionMetaBrand(meta);
+  },
+  has(value: object): boolean {
+    return ConnectionMetaBrand.has(value);
+  },
+};
 const portMemberMarkers = new WeakMap<object, "signal" | "slot">();
 const portDescriptors = new WeakMap<object, RuntimePortDescriptor>();
 const reservedEndpointNames: ReadonlySet<string> = new Set(
@@ -664,11 +836,20 @@ export function createPort<Port extends object = MissingPortType>(
     members.set(name, Object.freeze({
       kind: "snapshot" as const,
       descriptor: property.value as RootSnapshotDescriptor,
+      marker: isSnapshotTypeMarker(property.value),
     }));
   }
   const publicDescriptor = Object.freeze({}) as PortDescriptor<Port>;
+  let endpointMemberCount = 0;
+  let exportMemberCount = 0;
+  for (const member of members.values()) {
+    if (member.kind !== "snapshot") endpointMemberCount += 1;
+    if (member.kind !== "slot") exportMemberCount += 1;
+  }
   portDescriptors.set(publicDescriptor, Object.freeze({
     members,
+    endpointMemberCount,
+    exportMemberCount,
   }));
   return publicDescriptor;
 }
@@ -841,6 +1022,8 @@ let nextConnectionId = 1;
 let nextConnectionOrder = 1;
 const renderPhaseEvaluationLimit = 25;
 const evaluationOperationWarnings = new WeakMap<RuntimeModelInstance, Set<string>>();
+const directSlotCallWarnings = new WeakMap<RuntimeModelInstance, Set<string>>();
+const unregisteredConnectionEndpointWarnings = new WeakMap<RuntimeModelInstance, Set<string>>();
 
 interface BaseCell {
   readonly kind: string;
@@ -854,6 +1037,7 @@ interface StateCell extends BaseCell, MutableStateSubject {
   readonly queue: StateUpdate<unknown>[];
   readonly setter: StateSetter<unknown>;
   readonly operationTarget: StateOperationTarget;
+  draft: StateDraft | undefined;
 }
 
 declare const resourceTypeIdentity: unique symbol;
@@ -1052,29 +1236,36 @@ interface ReducerCell extends BaseCell, MutableStateSubject {
   readonly queue: ReducerActionArgs[];
   readonly dispatch: ReducerDispatch<ReducerActionArgs>;
   readonly operationTarget: ReducerOperationTarget;
+  draft: ReducerDraft | undefined;
 }
 
 interface ArrayStateCell extends BaseCell, MutableStateSubject {
   readonly kind: "arrayState";
-  value: readonly unknown[];
+  value: ArrayStateContainer;
   readonly queue: ArrayStateQueueEntry[];
   readonly setAt: (...args: readonly unknown[]) => void;
   readonly operationTarget: ArrayStateOperationTarget;
   hasCommitted: boolean;
+  draft: ArrayStateDraft | undefined;
 }
 
 interface MutableCell extends BaseCell {
+  readonly selection?: boolean;
   readonly kind: "mutable";
   value: unknown;
   readonly handle: MutableHandle<unknown>;
   readonly operationTarget: MutableOperationTarget;
+  draft: MutableDraft | undefined;
 }
 
 interface MemoCell extends BaseCell {
   readonly kind: "memo";
+  /** Whether useRules, not useMemo, owns this Hook position. `value` is then the rules instance. */
+  readonly rules: boolean;
   value: unknown;
   dependencies: DependencyList;
   readonly dependencyLength: number;
+  draft: MemoDraft | undefined;
 }
 
 interface CallbackCell extends BaseCell {
@@ -1082,13 +1273,33 @@ interface CallbackCell extends BaseCell {
   version: CallbackVersion;
   dependencies: DependencyList;
   readonly dependencyLength: number;
+  draft: CallbackDraft | undefined;
 }
 
-interface CallbackVersion {
+// CallbackVersion doubles as the managed Proxy handler so each version avoids allocating
+// a separate handler object and two trap closures. Never add fields or methods named after
+// the other 11 standard Proxy traps (get, set, has, ownKeys, getPrototypeOf, setPrototypeOf,
+// isExtensible, preventExtensions, getOwnPropertyDescriptor, defineProperty, deleteProperty).
+class CallbackVersion implements ProxyHandler<UnknownCallback> {
   readonly provenance: object;
   readonly owner: RuntimeModelInstance;
   readonly callback: UnknownCallback;
-  readonly callable: UnknownCallback;
+  callable: UnknownCallback;
+
+  constructor(owner: RuntimeModelInstance, callback: UnknownCallback) {
+    this.provenance = owner.callbackProvenance;
+    this.owner = owner;
+    this.callback = callback;
+    this.callable = undefined as unknown as UnknownCallback;
+  }
+
+  apply(_target: UnknownCallback, receiver: unknown, args: unknown[]): unknown {
+    return invokeManaged(this, receiver, args);
+  }
+
+  construct(_target: UnknownCallback, args: unknown[], newTarget: Function): object {
+    return constructManaged(this, args, newTarget);
+  }
 }
 
 interface EffectCell extends BaseCell {
@@ -1137,22 +1348,35 @@ interface ModelObservationCell extends BaseCell {
   relation: ModelInputOperationTarget;
 }
 
+interface DisposedAccessRecord {
+  modelName: string;
+  hookIndex: number;
+  api: "useState" | "useLabelState" | "useReducer" | "useArrayState";
+  accessCount: number;
+}
+
 interface StateOperationTarget {
   readonly kind: "stateSetter";
   readonly owner: RuntimeModelInstance;
   cell: StateCell | undefined;
+  /** Development only: what disposed-access events report once `cell` is gone. */
+  disposedAccess?: DisposedAccessRecord;
 }
 
 interface ReducerOperationTarget {
   readonly kind: "reducerDispatch";
   readonly owner: RuntimeModelInstance;
   cell: ReducerCell | undefined;
+  /** Development only: what disposed-access events report once `cell` is gone. */
+  disposedAccess?: DisposedAccessRecord;
 }
 
 interface ArrayStateOperationTarget {
   readonly kind: "arrayStateSetter";
   readonly owner: RuntimeModelInstance;
   cell: ArrayStateCell | undefined;
+  /** Development only: what disposed-access events report once `cell` is gone. */
+  disposedAccess?: DisposedAccessRecord;
 }
 
 interface MutableOperationTarget {
@@ -1196,15 +1420,19 @@ interface RuntimeResourceRequest {
 interface RuntimeResourceOperation {
   readonly id: ResourceOperationId;
   readonly kind: "open" | "close";
-  readonly token: number;
+  // Assigned when the operation starts: a waiting operation targets a generation that does not exist yet.
+  token: number;
   readonly reason: unknown;
   readonly requests: RuntimeResourceRequest[];
   priorSnapshot?: ResourceSnapshot<any>;
   input?: unknown;
+  // Set when abort or dispose invalidates this operation, so a late open result is cleaned up with the same command and reason.
+  invalidatedBy?: { readonly by: "abort" | "dispose"; readonly reason: unknown };
 }
 
 interface ResourceCell extends BaseCell {
   readonly kind: "resource";
+  draft: ResourceDraft | undefined;
   readonly type: ResourceType<any, any, any, any>;
   input: unknown;
   snapshot: ResourceSnapshot<any>;
@@ -1214,7 +1442,9 @@ interface ResourceCell extends BaseCell {
   resource: unknown;
   token: number;
   operation: RuntimeResourceOperation | undefined;
-  queued: RuntimeResourceOperation | undefined;
+  // Operations waiting behind `operation`, in call order.
+  readonly queue: RuntimeResourceOperation[];
+  advancing: boolean;
   actionController: AbortController | undefined;
   readonly activeActionsByToken: Map<number, number>;
   closeWaitingForActions: boolean;
@@ -1258,6 +1488,7 @@ interface FutureTransition {
 
 interface FutureCell extends BaseCell {
   readonly kind: "future";
+  draft: FutureDraft | undefined;
   factory: FutureFactory<unknown, unknown>;
   readonly concurrency: FutureConcurrency;
   snapshot: FutureSnapshot<unknown>;
@@ -1271,6 +1502,8 @@ interface FutureCell extends BaseCell {
   transition: FutureTransition | undefined;
   nextTransitionVersion: number;
   disposed: boolean;
+  /** Hook index kept when the owner is finalized, for late inspection events. */
+  disposedHookIndex: number;
 }
 
 interface MachineOperationTarget {
@@ -1285,6 +1518,7 @@ interface MachineCell extends BaseCell {
   readonly runtime: MachineRuntime;
   readonly controller: MachineController;
   readonly operationTarget: MachineOperationTarget;
+  draft: MachineDraft | undefined;
   disposed: boolean;
 }
 
@@ -1301,9 +1535,11 @@ type RetainedOperationTarget =
 interface UsePortCell extends BaseCell {
   readonly kind: "usePort";
   target: RuntimeModelInstance;
+  draft: UsePortDraft | undefined;
 }
 
 interface ConnectionRecord {
+  listener?: CallbackVersion;
   readonly id: number;
   readonly order: number;
   owner: RuntimeModelInstance;
@@ -1311,6 +1547,11 @@ interface ConnectionRecord {
   destination: EndpointHandle | null;
   status: "provisional" | "active" | "manual" | "invalid" | "ownerDisposed";
   readonly publicIdentity: Connection;
+  // Neighbours in the destination Model's list of active inbound connections.
+  inboundPrevious: ConnectionRecord | null;
+  inboundNext: ConnectionRecord | null;
+  // Position among all activations in the process. Disposal invalidates in this order.
+  activationOrder: number;
 }
 
 interface ConnectCell extends BaseCell {
@@ -1325,6 +1566,9 @@ interface SnapshotCell extends BaseCell {
   family: SnapshotFamilyRecord;
   readonly lease: SnapshotLease;
   readonly publish: SnapshotPublisher<SnapshotRootId<unknown>>;
+  // The root's node, found on the first read. A family keeps its nodes for its whole life.
+  node: SnapshotNodeRecord | undefined;
+  draft: SnapshotDraft | undefined;
 }
 
 interface SnapshotLease {
@@ -1339,6 +1583,8 @@ interface DeclarationCell extends BaseCell {
   callback: CallbackVersion;
   readonly port: PortDescriptor<object> | undefined;
   readonly handle: EndpointHandle;
+  // The draft this cell was last committed from.
+  draft: DeclarationDraft | undefined;
 }
 
 interface ExportCell extends BaseCell {
@@ -1346,6 +1592,7 @@ interface ExportCell extends BaseCell {
   readonly value: Readonly<Record<string, unknown>>;
   readonly port: PortDescriptor<object> | undefined;
   readonly portName: string | undefined;
+  draft: ExportDraft | undefined;
 }
 
 type HookCell =
@@ -1370,23 +1617,24 @@ type HookCell =
 interface StateDraft {
   readonly kind: "state";
   readonly cell: StateCell;
-  readonly value: unknown;
-  readonly consumed: number;
+  value: unknown;
+  consumed: number;
 }
 
 interface ReducerDraft {
   readonly kind: "reducer";
   readonly cell: ReducerCell;
-  readonly value: unknown;
-  readonly consumed: number;
+  value: unknown;
+  consumed: number;
 }
 
 interface ArrayStateDraft {
   readonly kind: "arrayState";
   readonly cell: ArrayStateCell;
-  readonly value: readonly unknown[];
-  readonly consumed: number;
-  readonly touched: ArrayStateTouchedNode | undefined;
+  value: ArrayStateContainer;
+  consumed: number;
+  touched: ArrayStateTouchedNode | undefined;
+  marks: ArrayStateDirtyPayload | undefined;
 }
 
 interface MutableDraft {
@@ -1395,17 +1643,19 @@ interface MutableDraft {
 }
 
 interface MemoDraft {
+  /** With `observe`, returns what the commit changed in the bindings. */
+  commitRules?: (observe?: boolean) => RuleBindingsChange | undefined;
   readonly kind: "memo";
   readonly cell: MemoCell;
-  readonly value: unknown;
-  readonly dependencies: DependencyList;
+  value: unknown;
+  dependencies: DependencyList;
 }
 
 interface CallbackDraft {
   readonly kind: "callback";
   readonly cell: CallbackCell;
-  readonly version: CallbackVersion;
-  readonly dependencies: DependencyList;
+  version: CallbackVersion;
+  dependencies: DependencyList;
 }
 
 interface EffectDraft {
@@ -1432,10 +1682,10 @@ interface CommitPhaseFailure {
 }
 
 interface CommitPhasePass {
-  readonly cleanups: CommitPhaseOperation[];
-  readonly setups: CommitPhaseOperation[];
-  readonly failures: CommitPhaseFailure[];
-  readonly finalizations: RuntimeModelInstance[];
+  cleanups: CommitPhaseOperation[] | undefined;
+  setups: CommitPhaseOperation[] | undefined;
+  failures: CommitPhaseFailure[] | undefined;
+  finalizations: RuntimeModelInstance[] | undefined;
 }
 
 type CommitPhaseCleanupSource =
@@ -1454,15 +1704,15 @@ interface ExternalStoreDraft {
 interface ResourceDraft {
   readonly kind: "resource";
   readonly cell: ResourceCell;
-  readonly input: unknown;
+  input: unknown;
 }
 
 interface FutureDraft {
   readonly kind: "future";
   readonly cell: FutureCell;
-  readonly factory: FutureFactory<unknown, unknown>;
-  readonly snapshot: FutureSnapshot<unknown>;
-  readonly transitionVersion: number | undefined;
+  factory: FutureFactory<unknown, unknown>;
+  snapshot: FutureSnapshot<unknown>;
+  transitionVersion: number | undefined;
 }
 
 interface MachineDraft {
@@ -1481,14 +1731,19 @@ interface ModelDraftCell {
 interface UsePortDraft {
   readonly kind: "usePort";
   readonly cell: UsePortCell;
-  readonly target: RuntimeModelInstance;
+  target: RuntimeModelInstance;
 }
 
 interface ConnectDraft {
+  readonly listener?: CallbackVersion;
   readonly kind: "connect";
   readonly cell: ConnectCell;
   readonly source: EndpointHandle;
-  readonly destination: EndpointHandle;
+  readonly destination: EndpointHandle | null;
+  retargetedFrom?: {
+    readonly source: EndpointHandle;
+    readonly destination: EndpointHandle;
+  };
 }
 
 interface SnapshotDraft {
@@ -1511,6 +1766,19 @@ interface ExportDraft {
   readonly value: Readonly<Record<string, unknown>>;
 }
 
+// Reusable drafts. A cell of the kinds below keeps one draft object and each evaluation pushes
+// it instead of a new one.
+// Export, Mutable, Machine and Snapshot drafts hold only what is fixed for the cell's life.
+// A Signal or Slot keeps the draft it was last committed from and reuses it while the name and
+// callback version are the same.
+// State, Reducer, ArrayState, Memo, Callback, Resource, Future and usePort drafts are overwritten
+// by each evaluation of their Model.
+// Everything that reads their content (same-value test, retry progress, the previous attempt's
+// memo and callback, the commit of the cells) runs before the Model can be evaluated again:
+// no transaction can start while a Model is being evaluated, and no user code runs between an
+// evaluation and the commit of its cells. A draft that is dropped without a commit is set back
+// to the committed content by releaseDraftContent, so it holds nothing from that evaluation.
+// The other kinds get a new draft each time: later commit passes read them after user code ran.
 type DraftHook =
   | StateDraft
   | ReducerDraft
@@ -1533,9 +1801,33 @@ type DraftHook =
 interface EndpointRecord {
   readonly name: string;
   readonly order: number;
-  readonly signals: CallbackVersion[];
-  readonly slots: CallbackVersion[];
+  // Starts as the shared empty list. The first registration of a role replaces it.
+  signals: readonly CallbackVersion[];
+  slots: readonly CallbackVersion[];
 }
+
+interface PortLayoutEntry {
+  readonly hookIndex: number;
+  readonly port: PortDescriptor<object>;
+  readonly descriptor: RuntimePortDescriptor;
+  readonly role: "signal" | "slot" | "exportSnapshot" | "exportSignal";
+  readonly isExport: boolean;
+  readonly name: string;
+  readonly endpointIndex: number;
+  readonly handlerIndex: number;
+  readonly exportValue: unknown;
+  readonly exportDraft: ExportDraft | undefined;
+}
+
+interface CommittedPortLayout {
+  readonly descriptor: RuntimePortDescriptor;
+  readonly entries: readonly PortLayoutEntry[];
+  // Committed EndpointRecord snapshots indexed by record.order.
+  // Records are never mutated in place; commit replaces only changed entries.
+  readonly endpoints: EndpointRecord[];
+}
+
+type DraftUpdateState = "none" | "same" | "changed";
 
 interface ModelDraft {
   readonly instance: RuntimeModelInstance;
@@ -1543,23 +1835,38 @@ interface ModelDraft {
   inputConsumed: number;
   output: unknown;
   readonly hooks: DraftHook[];
-  readonly endpoints: Map<string, EndpointRecord>;
-  readonly exports: Map<string, unknown>;
+  endpoints: Map<string, EndpointRecord> | undefined;
+  exports: Map<string, unknown> | undefined;
   port: RuntimePortDescriptor | undefined;
-  readonly portMembers: Set<string>;
+  portMembers: Set<string> | undefined;
+  // Set on reevaluation when matching the committed port layout without allocating Map/Set.
+  // Cleared to undefined if materialized via materializePortDraft.
+  portLayout: CommittedPortLayout | undefined;
+  portCursor: number;
+  hasEndpointChanges: boolean;
+  hasModelHooks: boolean;
+  updateState: DraftUpdateState;
+  soleChangedEntry: PortLayoutEntry | undefined;
+  soleChangedCallback: CallbackVersion | undefined;
 }
 
 interface EvaluationTransaction {
-  readonly drafts: Map<RuntimeModelInstance, ModelDraft>;
-  readonly order: ModelDraft[];
-  readonly newInstances: Set<RuntimeModelInstance>;
-  readonly provisionalSnapshots: Set<SnapshotLease>;
-  readonly provisionalResources: Set<ResourceCell>;
-  readonly provisionalFutures: Set<FutureCell>;
-  readonly provisionalMachines: Set<MachineCell>;
-  readonly inputQueueBaselines: Map<AnyUpdateQueue, number>;
-  readonly stateQueueBaselines: Map<MutableStateSubject, number>;
-  readonly deferredFinalizations: Set<RuntimeModelInstance>;
+  // One Model is the common case: its draft sits in the sole slot and the Map
+  // and order array are created only when a second Model joins.
+  drafts: Map<RuntimeModelInstance, ModelDraft> | undefined;
+  soleInstance: RuntimeModelInstance | undefined;
+  soleDraft: ModelDraft | undefined;
+  order: ModelDraft[] | undefined;
+  // Allocated on first use. Most reevaluations create no instance, lease, or resource.
+  newInstances: Set<RuntimeModelInstance> | undefined;
+  provisionalSnapshots: Set<SnapshotLease> | undefined;
+  provisionalResources: Set<ResourceCell> | undefined;
+  provisionalFutures: Set<FutureCell> | undefined;
+  provisionalMachines: Set<MachineCell> | undefined;
+  // Allocated on first render-phase queue mutation; normal reevaluations allocate neither Map.
+  inputQueueBaselines: Map<AnyUpdateQueue, number> | undefined;
+  stateQueueBaselines: Map<MutableStateSubject, number> | undefined;
+  deferredFinalizations: Set<RuntimeModelInstance> | undefined;
   failureOwner: RuntimeModelInstance | undefined;
   phase: "evaluating" | "committed";
 }
@@ -1576,12 +1883,14 @@ interface EvaluationContext {
   renderPhaseUpdateRequested: boolean;
   renderPhaseUpdateCause: Error | undefined;
   hookIndex: number;
+  readonly captureHookSites?: boolean;
 }
 
 interface StateProgress {
   readonly value: unknown;
   readonly consumed: number;
   readonly touched?: ArrayStateTouchedNode | undefined;
+  readonly marks?: ArrayStateDirtyPayload | undefined;
 }
 
 interface EvaluationAttemptCheckpoint {
@@ -1591,8 +1900,6 @@ interface EvaluationAttemptCheckpoint {
   readonly provisionalResources: ReadonlySet<ResourceCell>;
   readonly provisionalFutures: ReadonlySet<FutureCell>;
   readonly provisionalMachines: ReadonlySet<MachineCell>;
-  readonly inputQueueBaselines: ReadonlyMap<AnyUpdateQueue, number>;
-  readonly stateQueueBaselines: ReadonlyMap<MutableStateSubject, number>;
   readonly failureOwner: RuntimeModelInstance | undefined;
 }
 
@@ -1604,21 +1911,29 @@ interface RuntimeModelInstance {
   input: unknown;
   output: unknown;
   readonly inputQueue: StateUpdate<unknown>[];
-  // At most one cell: a Model instance is observed by one parent at a time.
-  readonly observers: Set<ModelObservationCell>;
+  // Allocated on first observation, retained empty on release. At most one parent.
+  observers: Set<ModelObservationCell> | undefined;
   terminalError: unknown;
   hasTerminalError: boolean;
   hooks: HookCell[];
   endpoints: Map<string, EndpointRecord>;
   exports: Map<string, unknown>;
+  committedPortLayout: CommittedPortLayout | undefined;
   readonly ref: AnyModelRef;
-  readonly dependencyProxy: DependencyProxy;
-  readonly endpointCache: Map<string, UnknownCallback>;
+  dependencyProxy: DependencyProxy | undefined;
+  endpointCache: Map<string, UnknownCallback> | undefined;
   readonly disposeFunction: () => void;
   scheduled: boolean;
   independentActivationRequired: boolean;
   evaluating: boolean;
-  readonly retainedOperationTargets: Set<RetainedOperationTarget>;
+  retainedOperationTargets: Set<RetainedOperationTarget> | undefined;
+  // Active connections indexed by source Signal name and kept sorted by ConnectionRecord.order.
+  // Allocated on first outbound connection; activeConnections still tracks global existence, disposal, and Inspector relations.
+  outboundConnections: Map<string, ConnectionRecord[]> | undefined;
+  // Head of the active connections whose destination is this Model, linked through the records.
+  inboundConnections: ConnectionRecord | null;
+  // Allocated on the first transaction.start; TransactionId records name the instance through it.
+  transactionOwnerKey: TransactionOwnerKey | undefined;
 }
 
 interface EndpointHandle {
@@ -1630,38 +1945,286 @@ interface EndpointHandle {
 
 let currentContext: EvaluationContext | undefined;
 let currentManagedOwner: RuntimeModelInstance | undefined;
-let restrictedHookFrame: Readonly<{
-  context: EvaluationContext;
-  boundary: string;
-}> | undefined;
+// Single-slot cache of the most recent CallbackVersion returned by useCallback
+// during the active prepareModel call, restored on exit so instances never leak.
+let lastCreatedVersion: CallbackVersion | undefined;
+// The user-function boundary that forbids Hooks, kept as two variables so entering one allocates nothing.
+let restrictedHookContext: EvaluationContext | undefined;
+let restrictedHookBoundary = "";
 let dispatchDepth = 0;
 let flushing = false;
 let flushQueued = false;
 let currentCommitPhasePass: CommitPhasePass | undefined;
+// One Model is the common case: it sits in soleScheduledModel and the Set is used
+// only when a second Model is scheduled while one is already queued (preserving FIFO).
+let soleScheduledModel: RuntimeModelInstance | undefined;
 const scheduledModels = new Set<RuntimeModelInstance>();
+
+function hasScheduledModels(): boolean {
+  return soleScheduledModel !== undefined || scheduledModels.size > 0;
+}
+
+function scheduledModelCount(): number {
+  return (soleScheduledModel !== undefined ? 1 : 0) + scheduledModels.size;
+}
+
+function isScheduledModel(instance: RuntimeModelInstance): boolean {
+  return soleScheduledModel === instance || scheduledModels.has(instance);
+}
+
+function addScheduledModel(instance: RuntimeModelInstance): void {
+  if (soleScheduledModel === undefined) {
+    if (scheduledModels.size === 0) {
+      soleScheduledModel = instance;
+      return;
+    }
+    scheduledModels.add(instance);
+    return;
+  }
+  if (soleScheduledModel === instance) return;
+  scheduledModels.add(soleScheduledModel);
+  soleScheduledModel = undefined;
+  scheduledModels.add(instance);
+}
+
+function removeScheduledModel(instance: RuntimeModelInstance): void {
+  if (soleScheduledModel === instance) {
+    soleScheduledModel = undefined;
+    return;
+  }
+  scheduledModels.delete(instance);
+}
+
+function dequeueScheduledModel(): RuntimeModelInstance | undefined {
+  if (soleScheduledModel !== undefined) {
+    const instance = soleScheduledModel;
+    soleScheduledModel = undefined;
+    return instance;
+  }
+  if (scheduledModels.size === 0) return undefined;
+  const iterator = scheduledModels.values().next();
+  if (iterator.done) return undefined;
+  const instance = iterator.value;
+  scheduledModels.delete(instance);
+  return instance;
+}
 // Targets whose observation was released and that no other parent may take yet: until the releasing
 // parent's cleanup has run, and, inside a flush, until that flush ends. The value is the releasing cell.
 const heldModelTargets = new Map<RuntimeModelInstance, ModelObservationCell>();
 const activeConnections = new Set<ConnectionRecord>();
+let nextConnectionActivationOrder = 1;
+
+function linkInboundConnection(record: ConnectionRecord): void {
+  const destination = record.destination;
+  if (destination === null) return;
+  const model = destination.model;
+  const head = model.inboundConnections;
+  record.inboundNext = head;
+  if (head !== null) head.inboundPrevious = record;
+  model.inboundConnections = record;
+}
+
+function unlinkInboundConnection(destination: EndpointHandle | null, record: ConnectionRecord): void {
+  if (destination === null) return;
+  const previous = record.inboundPrevious;
+  const next = record.inboundNext;
+  if (previous !== null) previous.inboundNext = next;
+  else if (destination.model.inboundConnections === record) destination.model.inboundConnections = next;
+  if (next !== null) next.inboundPrevious = previous;
+  record.inboundPrevious = null;
+  record.inboundNext = null;
+}
+
+// Invalidates the active connections that name `instance`: the ones its own connection Hooks hold,
+// the ones that read its Signals, and the ones that deliver to it. They are invalidated in the order
+// in which they became active, whichever of the three ways found them.
+function invalidateModelConnections(instance: RuntimeModelInstance): void {
+  let found: ConnectionRecord[] | undefined;
+  for (const hook of instance.hooks) {
+    if (hook.kind === "connect" && hook.record.status === "active") (found ??= []).push(hook.record);
+  }
+  const outbound = instance.outboundConnections;
+  if (outbound !== undefined && outbound.size !== 0) {
+    instance.outboundConnections = undefined;
+    for (const bucket of outbound.values()) {
+      for (const record of bucket) (found ??= []).push(record);
+    }
+  }
+  for (let record = instance.inboundConnections; record !== null; record = record.inboundNext) {
+    (found ??= []).push(record);
+  }
+  if (found === undefined) return;
+  if (found.length === 1) {
+    invalidateConnection(found[0], found[0].owner === instance ? "ownerDisposed" : "invalid");
+    return;
+  }
+  found.sort((left, right) => left.activationOrder - right.activationOrder);
+  // Taking the connections out of their source buckets one at a time moves the rest of a bucket each
+  // time. They stay in the buckets while they are invalidated, where delivery skips a connection that
+  // is not active, and each bucket is swept once afterwards.
+  const stale = new Map<ConnectionRecord[], EndpointHandle>();
+  try {
+    // A connection found twice is no longer active the second time, and invalidateConnection leaves it alone.
+    for (const record of found) {
+      invalidateConnection(record, record.owner === instance ? "ownerDisposed" : "invalid", stale);
+    }
+  } finally {
+    for (const [bucket, source] of stale) sweepIndexedConnections(bucket, source);
+  }
+}
+
+function sweepIndexedConnections(bucket: ConnectionRecord[], source: EndpointHandle): void {
+  let kept = 0;
+  for (const record of bucket) {
+    if (record.status === "active") bucket[kept++] = record;
+  }
+  bucket.length = kept;
+  const bySignal = source.model.outboundConnections;
+  if (kept === 0 && bySignal?.get(source.name) === bucket) bySignal.delete(source.name);
+}
+
+function addIndexedConnection(record: ConnectionRecord): void {
+  const source = record.source;
+  if (source === null) return;
+  let bySignal = source.model.outboundConnections;
+  if (bySignal === undefined) {
+    bySignal = source.model.outboundConnections = new Map();
+  }
+  const bucket = bySignal.get(source.name);
+  if (bucket === undefined) {
+    bySignal.set(source.name, [record]);
+    return;
+  }
+  if (bucket.length === 0 || bucket[bucket.length - 1].order < record.order) {
+    bucket.push(record);
+    return;
+  }
+  let low = 0;
+  let high = bucket.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (bucket[mid].order < record.order) low = mid + 1;
+    else high = mid;
+  }
+  bucket.splice(low, 0, record);
+}
+
+function removeIndexedConnection(source: EndpointHandle | null, record: ConnectionRecord): void {
+  if (source === null) return;
+  const bySignal = source.model.outboundConnections;
+  if (bySignal === undefined) return;
+  const bucket = bySignal.get(source.name);
+  if (bucket === undefined) return;
+  const index = bucket.indexOf(record);
+  if (index < 0) return;
+  if (bucket.length === 1) {
+    bySignal.delete(source.name);
+  } else {
+    bucket.splice(index, 1);
+  }
+}
 type TransactionLifecycle = "started" | "committed" | "rolledback";
 
-interface RuntimeTransactionRoot {
+// One root transaction. Its journal (writes, deferred) is the MutableTransactionRootStorage part.
+interface RuntimeTransactionRoot extends MutableTransactionRootStorage {
   status: TransactionLifecycle;
   outer: RuntimeTransactionScope | undefined;
-  readonly scopes: Set<RuntimeTransactionScope>;
-  readonly lockCounts: Map<StateCell, number>;
+  // Every scope that started in this root, in start order. A rolled-back scope stays listed.
+  readonly scopes: RuntimeTransactionScope[];
+  // Every state this root locked, in first-lock order. A state that a joined scope's rollback released
+  // early stays listed; ending the root skips states it no longer holds.
+  cells: StateCell[] | undefined;
 }
 
-interface RuntimeTransactionScope {
+interface RuntimeTransactionScope extends MutableTransactionScopeStorage {
   readonly identity: object;
   readonly owner: RuntimeModelInstance;
+  readonly ownerKey: TransactionOwnerKey;
   readonly root: RuntimeTransactionRoot;
-  readonly locks: Set<StateCell>;
+  // The StateIds given to start and their states, index-aligned and without duplicates.
+  readonly lockLabels: readonly object[];
+  readonly locks: readonly StateCell[];
+  // The same states as a Set, only for a long lock list.
+  readonly lockSet: Set<StateCell> | undefined;
   status: TransactionLifecycle;
 }
 
-const transactionScopes = new WeakMap<object, WeakMap<RuntimeModelInstance, RuntimeTransactionScope>>();
-const transactionScopesByOwner = new WeakMap<RuntimeModelInstance, Set<RuntimeTransactionScope>>();
+// Lock lists up to this length are searched in place; longer ones also get a Set.
+const smallLockListLength = 8;
+const noLockLabels: readonly object[] = Object.freeze([]);
+const noLockedCells: readonly StateCell[] = Object.freeze([]);
+
+function scopeLocksCell(scope: RuntimeTransactionScope, cell: StateCell): boolean {
+  return scope.lockSet === undefined ? scope.locks.includes(cell) : scope.lockSet.has(cell);
+}
+
+// Stands for one Model instance inside TransactionId records without referencing it, so a long-lived
+// TransactionId never keeps a disposed instance alive. ownerKey points at the key itself, so a record
+// entry (a scope or a retired key) always answers entry.ownerKey.
+interface TransactionOwnerKey {
+  readonly ownerKey: TransactionOwnerKey;
+  disposed: boolean;
+  // The instance's scopes whose root has not ended, in start order. Empty once every root has ended,
+  // so the key holds no path to the instance then.
+  readonly open: RuntimeTransactionScope[];
+  // Used only while one root commit prepares its owners: 0 not part of the commit, 1 waiting,
+  // 2 being prepared, 3 prepared. Back to 0 before the commit goes on.
+  commitState: 0 | 1 | 2 | 3;
+}
+
+// What a TransactionId records, per Model instance that started it: the scope while its root is open,
+// then only the owner key (the id stays used by that instance). One entry, or an array when several
+// instances use the same id.
+type TransactionIdentityEntry = RuntimeTransactionScope | TransactionOwnerKey;
+type TransactionIdentityRecord = TransactionIdentityEntry | TransactionIdentityEntry[] | undefined;
+
+function createTransactionOwnerKey(): TransactionOwnerKey {
+  const key: { ownerKey: TransactionOwnerKey; disposed: boolean; open: RuntimeTransactionScope[]; commitState: 0 | 1 | 2 | 3 } = {
+    ownerKey: undefined as unknown as TransactionOwnerKey,
+    disposed: false,
+    open: [],
+    commitState: 0,
+  };
+  key.ownerKey = key;
+  return key;
+}
+
+function findOwnedTransactionEntry(identity: object, owner: RuntimeModelInstance): TransactionIdentityEntry | undefined {
+  const key = owner.transactionOwnerKey;
+  if (key === undefined) return undefined;
+  const record = readTransactionIdentityRecord(identity) as TransactionIdentityRecord;
+  if (record === undefined) return undefined;
+  if (!Array.isArray(record)) return record.ownerKey === key ? record : undefined;
+  for (const entry of record) if (entry.ownerKey === key) return entry;
+  return undefined;
+}
+
+function storeOwnedTransactionScope(scope: RuntimeTransactionScope): void {
+  const record = readTransactionIdentityRecord(scope.identity) as TransactionIdentityRecord;
+  if (record === undefined || (!Array.isArray(record) && record.ownerKey.disposed)) {
+    writeTransactionIdentityRecord(scope.identity, scope);
+  } else if (Array.isArray(record)) {
+    // Entries of disposed instances can never be looked up again: drop them so the record stays bounded.
+    let kept = 0;
+    for (const entry of record) if (!entry.ownerKey.disposed) record[kept++] = entry;
+    record.length = kept;
+    record.push(scope);
+  } else {
+    writeTransactionIdentityRecord(scope.identity, [record, scope]);
+  }
+}
+
+// Called when the scope's root ends: the id keeps only the owner key, not the scope, its root or its owner.
+function retireOwnedTransactionScope(scope: RuntimeTransactionScope): void {
+  const record = readTransactionIdentityRecord(scope.identity) as TransactionIdentityRecord;
+  if (record === scope) {
+    writeTransactionIdentityRecord(scope.identity, scope.ownerKey);
+  } else if (Array.isArray(record)) {
+    const index = record.indexOf(scope);
+    if (index >= 0) record[index] = scope.ownerKey;
+  }
+}
+
 let currentTransactionScope: RuntimeTransactionScope | undefined;
 const warnedPlainTransactionState = new WeakSet<StateCell>();
 const warnedPlainTransactionReducer = new WeakSet<ReducerCell>();
@@ -1681,17 +2244,22 @@ function requireTransactionOwner(api: string): RuntimeModelInstance {
 function requireOwnedTransactionScope(id: TransactionId, api: string): RuntimeTransactionScope {
   const identity = requireTransactionIdentity(id, api);
   const owner = requireTransactionOwner(api);
-  const scope = transactionScopes.get(identity)?.get(owner);
-  if (scope === undefined) {
+  const entry = findOwnedTransactionEntry(identity, owner);
+  if (entry === undefined) {
     throw new Error(`Behavon.transaction.${api} requires a TransactionId started by the current Model instance`);
   }
-  return scope;
+  // A retired entry is a scope whose root has ended: the same error the callers give an ended scope.
+  if (entry === entry.ownerKey) throw new Error(`Behavon.transaction.${api} requires an active TransactionId`);
+  return entry as RuntimeTransactionScope;
 }
 
 function requireCommitTransactionScope(id: TransactionId): RuntimeTransactionScope {
   const identity = requireTransactionIdentity(id, "commit");
   const owner = requireTransactionOwner("commit");
-  const owned = transactionScopes.get(identity)?.get(owner);
+  const entry = findOwnedTransactionEntry(identity, owner);
+  // A retired entry's root has ended, so it is never the current root: it falls through to the upstream check
+  // and then to the error transactionCommit gives an ended scope.
+  const owned = entry === undefined || entry === entry.ownerKey ? undefined : entry as RuntimeTransactionScope;
   const currentRoot = currentTransactionScope?.root;
   if (owned !== undefined && owned.root === currentRoot) return owned;
   const upstream = currentRoot?.outer;
@@ -1701,96 +2269,162 @@ function requireCommitTransactionScope(id: TransactionId): RuntimeTransactionSco
     upstream.identity === identity
   ) return upstream;
   if (owned !== undefined) return owned;
+  if (entry !== undefined) throw new Error("Behavon.transaction.commit requires an active TransactionId");
   throw new Error(
     "Behavon.transaction.commit requires a TransactionId started by the current Model instance " +
     "or the current root transaction provenance",
   );
 }
 
-function registerTransactionScope(scope: RuntimeTransactionScope): void {
-  const scopes = transactionScopesByOwner.get(scope.owner) ?? new Set<RuntimeTransactionScope>();
-  scopes.add(scope);
-  transactionScopesByOwner.set(scope.owner, scopes);
-}
-
 function unregisterTransactionScope(scope: RuntimeTransactionScope): void {
-  const scopes = transactionScopesByOwner.get(scope.owner);
-  if (scopes === undefined) return;
-  scopes.delete(scope);
-  if (scopes.size === 0) transactionScopesByOwner.delete(scope.owner);
+  const open = scope.ownerKey.open;
+  const index = open.indexOf(scope);
+  if (index >= 0) open.splice(index, 1);
 }
 
-function scheduleUnlockedUpdates(subjects: readonly MutableStateSubject[]): void {
+function scheduleUnlockedUpdates(
+  subjects: readonly MutableStateSubject[],
+  root: RuntimeTransactionRoot,
+  role: "unlock-deferred" | "rollback-deferred",
+): void {
+  const recordCauses = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers();
+  if (subjects.length === 0 && !recordCauses) return;
   const owners = new Set<RuntimeModelInstance>();
+  const rootKey = recordCauses ? getTransactionRootKey(root) : 0;
+  const outerKey = recordCauses && root.outer !== undefined ? getTransactionScopeKey(root.outer) : rootKey;
+  const txOpId = recordCauses ? currentOrAllocatedOperationId() : 0;
+  const reason = recordCauses ? currentInspectionReason() : undefined;
+  const txCauseOwners = new Set<RuntimeModelInstance>();
   for (const subject of subjects) {
-    const owner = mutableObserver.inspect(subject).owner as RuntimeModelInstance;
+    const owner = mutableObserver.owner(subject) as RuntimeModelInstance;
+    if (recordCauses) {
+      const deferred = drainDeferredSubjectCauses(root, subject);
+      if (owner.status === "active") {
+        for (const cause of deferred) {
+          if (cause.kind === "state-update" || cause.kind === "reducer-dispatch") {
+            pushPendingCause(owner, { ...cause, deferredByTransactionKey: rootKey });
+          } else {
+            pushPendingCause(owner, cause);
+          }
+        }
+        if (!txCauseOwners.has(owner)) {
+          txCauseOwners.add(owner);
+          pushPendingCause(owner, {
+            kind: "transaction",
+            operationId: txOpId,
+            transactionKey: outerKey,
+            rootTransactionKey: rootKey,
+            role,
+            ...(reason !== undefined ? { reason } : {}),
+          });
+        }
+      }
+    }
     if (owner.status === "active") owners.add(owner);
   }
   for (const owner of owners) scheduleModel(owner, false);
 }
 
-function releaseTransactionLocks(
-  root: RuntimeTransactionRoot,
-  locks: readonly StateCell[],
+function rollbackTransactionScope(
+  scope: RuntimeTransactionScope,
+  reason: "explicit" | "exception" | "owner-disposed" = "explicit",
+  error?: unknown,
 ): void {
-  const unlocked: StateCell[] = [];
-  for (const cell of locks) {
-    const count = root.lockCounts.get(cell) ?? 0;
-    if (count > 1) {
-      root.lockCounts.set(cell, count - 1);
-      continue;
-    }
-    root.lockCounts.delete(cell);
-    unlocked.push(cell);
-  }
-  scheduleUnlockedUpdates(mutableObserver.unlock(root, unlocked));
-}
-
-function rollbackTransactionScope(scope: RuntimeTransactionScope): void {
   if (scope.status !== "started") return;
   if (scope === scope.root.outer) {
-    rollbackTransactionRoot(scope.root);
+    rollbackTransactionRoot(scope.root, reason, error);
     return;
   }
   scope.status = "rolledback";
-  mutableObserver.discardTransaction(scope);
-  releaseTransactionLocks(scope.root, [...scope.locks]);
+  mutableObserver.discardScopeWrites(scope.root, scope);
+  if (__BEHAVON_INSPECTOR__ && hasInspectionSubscribers()) {
+    const parentOperationId = currentOperationId();
+    const opId = allocateOperationId();
+    emitInspectionEvent({
+      type: "transaction-rolledback",
+      modelId: scope.owner.id,
+      transactionKey: getTransactionScopeKey(scope),
+      rootTransactionKey: getTransactionRootKey(scope.root),
+      nested: true,
+      reason,
+      ...(error !== undefined ? { error } : {}),
+      operationId: opId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+  }
+  mutableObserver.releaseLocks(scope.root, scope.locks);
   unregisterTransactionScope(scope);
 }
 
-function rollbackTransactionRoot(root: RuntimeTransactionRoot): void {
+function rollbackTransactionRoot(
+  root: RuntimeTransactionRoot,
+  reason: "explicit" | "exception" | "owner-disposed" = "explicit",
+  error?: unknown,
+): void {
   if (root.status !== "started") return;
   root.status = "rolledback";
   for (const scope of root.scopes) {
     if (scope.status === "started" || scope.status === "committed") scope.status = "rolledback";
-    mutableObserver.discardTransaction(scope);
+    scope.wrote = false;
     unregisterTransactionScope(scope);
+    retireOwnedTransactionScope(scope);
   }
-  const locks = [...root.lockCounts.keys()];
-  root.lockCounts.clear();
-  scheduleUnlockedUpdates([
-    ...mutableObserver.unlock(root, locks),
-    ...mutableObserver.releaseRootDeferred(root),
-  ]);
+  const locks = root.cells ?? noLockedCells;
+  root.cells = undefined;
+  let rbOpId = 0;
+  if (__BEHAVON_INSPECTOR__ && hasInspectionSubscribers() && root.outer !== undefined) {
+    const parentOperationId = currentOperationId();
+    rbOpId = allocateOperationId();
+    emitInspectionEvent({
+      type: "transaction-rolledback",
+      modelId: root.outer.owner.id,
+      transactionKey: getTransactionScopeKey(root.outer),
+      rootTransactionKey: getTransactionRootKey(root),
+      nested: false,
+      reason,
+      ...(error !== undefined ? { error } : {}),
+      operationId: rbOpId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+  }
+  if (rbOpId !== 0) {
+    withOperationFrame(rbOpId, root.outer?.owner.id, () => releaseEndedTransactionRoot(root, locks, "rollback-deferred"));
+  } else {
+    releaseEndedTransactionRoot(root, locks, "rollback-deferred");
+  }
+}
+
+function releaseEndedTransactionRoot(
+  root: RuntimeTransactionRoot,
+  locks: readonly StateCell[],
+  role: "unlock-deferred" | "rollback-deferred",
+): void {
+  mutableObserver.releaseRoot(root, locks);
+  scheduleUnlockedUpdates(mutableObserver.releaseRootDeferred(root), root, role);
+  if (__BEHAVON_INSPECTOR__) clearDeferredRootCauses(root);
 }
 
 function completeTransactionRoot(root: RuntimeTransactionRoot): void {
   root.status = "committed";
   for (const scope of root.scopes) {
-    mutableObserver.discardTransaction(scope);
+    scope.wrote = false;
     unregisterTransactionScope(scope);
+    retireOwnedTransactionScope(scope);
   }
-  const locks = [...root.lockCounts.keys()];
-  root.lockCounts.clear();
-  scheduleUnlockedUpdates([
-    ...mutableObserver.unlock(root, locks),
-    ...mutableObserver.releaseRootDeferred(root),
-  ]);
+  const locks = root.cells ?? noLockedCells;
+  root.cells = undefined;
+  releaseEndedTransactionRoot(root, locks, "unlock-deferred");
 }
 
 function rollbackTransactionRootsOwnedBy(instance: RuntimeModelInstance): void {
+  // Only an instance that has called transaction.start can own a scope or a lock: start locks the
+  // caller's own states and creates this key.
+  const key = instance.transactionOwnerKey;
+  if (key === undefined) return;
   const roots = new Set<RuntimeTransactionRoot>();
-  for (const scope of transactionScopesByOwner.get(instance) ?? []) {
+  for (const scope of key.open) {
     if (scope.root.status === "started") roots.add(scope.root);
   }
   for (const hook of instance.hooks) {
@@ -1798,7 +2432,7 @@ function rollbackTransactionRootsOwnedBy(instance: RuntimeModelInstance): void {
     const root = mutableObserver.lockRoot(hook) as RuntimeTransactionRoot | undefined;
     if (root !== undefined) roots.add(root);
   }
-  for (const root of roots) rollbackTransactionRoot(root);
+  for (const root of roots) rollbackTransactionRoot(root, "owner-disposed");
 }
 
 function isThenable(value: unknown): boolean {
@@ -1835,7 +2469,11 @@ function formatDependencyShape(length: number | undefined): string {
 }
 
 function sameDependencies(previous: DependencyList, next: DependencyList): boolean {
-  return previous.every((value, index) => Object.is(value, next[index]));
+  const length = previous.length;
+  for (let index = 0; index < length; index += 1) {
+    if (!Object.is(previous[index], next[index])) return false;
+  }
+  return true;
 }
 
 function assertNonEmptyName(name: unknown, subject: "endpoint"): asserts name is string {
@@ -1855,9 +2493,9 @@ function requireContext(hookName: string): EvaluationContext {
   if (currentContext === undefined) {
     throw new Error(`Behavon.${hookName} must be called while evaluating a Model`);
   }
-  if (restrictedHookFrame?.context === currentContext) {
+  if (restrictedHookContext === currentContext) {
     throw new Error(
-      `Behavon.${hookName} cannot be called inside ${restrictedHookFrame.boundary} ` +
+      `Behavon.${hookName} cannot be called inside ${restrictedHookBoundary} ` +
       `while evaluating Model#${currentContext.instance.id}`,
     );
   }
@@ -1867,12 +2505,15 @@ function requireContext(hookName: string): EvaluationContext {
 function invokeUserFunction<Value>(boundary: string, invoke: () => Value): Value {
   const context = currentContext;
   if (context === undefined) return invoke();
-  const previousFrame = restrictedHookFrame;
-  restrictedHookFrame = { context, boundary };
+  const previousContext = restrictedHookContext;
+  const previousBoundary = restrictedHookBoundary;
+  restrictedHookContext = context;
+  restrictedHookBoundary = boundary;
   try {
     return invoke();
   } finally {
-    restrictedHookFrame = previousFrame;
+    restrictedHookContext = previousContext;
+    restrictedHookBoundary = previousBoundary;
   }
 }
 
@@ -1888,7 +2529,44 @@ function assertSetterEvaluationOwner(
   }
 }
 
+const HOOK_SITE_STACK_MAX_LINES = 16;
+// null marks a composite Hook's internal slot sharing the previous call site.
+const modelHookStacks = __BEHAVON_INSPECTOR__ ? new WeakMap<Function, (string | null | undefined)[]>() : undefined;
+let skipNextHookSiteCapture = false;
+
+function recordModelHookStack(modelFn: Function, hookIndex: number): void {
+  let list = modelHookStacks!.get(modelFn);
+  if (list === undefined) {
+    list = [];
+    modelHookStacks!.set(modelFn, list);
+  }
+  if (skipNextHookSiteCapture) {
+    skipNextHookSiteCapture = false;
+    list[hookIndex] = null;
+    return;
+  }
+  if (list[hookIndex] !== undefined) return;
+  const raw = new Error().stack;
+  if (typeof raw === "string" && raw.length > 0) {
+    list[hookIndex] = raw.split("\n", HOOK_SITE_STACK_MAX_LINES).join("\n");
+  }
+}
+
+function shouldCaptureModelHookSites(modelFn: Function, expectedHookCount: number | undefined): boolean {
+  const recorded = modelHookStacks!.get(modelFn);
+  if (recorded === undefined) return true;
+  if (expectedHookCount === undefined) return false;
+  if (recorded.length < expectedHookCount) return true;
+  for (let i = 0; i < expectedHookCount; i += 1) {
+    if (recorded[i] === undefined) return true;
+  }
+  return false;
+}
+
 function activeHook(context: EvaluationContext, kind: HookCell["kind"]): HookCell | undefined {
+  if (__BEHAVON_INSPECTOR__ && context.captureHookSites) {
+    recordModelHookStack(context.instance.model, context.hookIndex);
+  }
   const hook = context.baseHooks[context.hookIndex];
   if (hook !== undefined && hook.kind !== kind) {
     throw new Error(
@@ -1914,12 +2592,63 @@ function enqueueStateUpdate<Value>(
   cell: StateCell,
   update: StateUpdate<Value>,
 ): void {
-  assertSetterEvaluationOwner("useState", owner);
-  if (owner.status === "disposing" || owner.status === "disposed") return;
+  if (cell.label !== undefined && mutableObserver.lockRoot(cell) !== undefined) {
+    const scope = currentTransactionScope;
+    if (scope !== undefined && scope.root.status === "started") {
+      if (!scopeLocksCell(scope, cell)) {
+        throw new Error(
+          "Behavon.useLabelState setter requires its StateId in the active transaction.start lock list",
+        );
+      }
+      // One write path inside run keeps what get sees unambiguous.
+      throw new Error(
+        "Behavon.useLabelState setter cannot change a locked state inside transaction.run; use set from the run body",
+      );
+    }
+    throw new Error(
+      "Behavon.useLabelState setter cannot change a locked state while a transaction holds its lock; use set inside transaction.run",
+    );
+  }
   const context = currentContext;
+  const observing = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers();
+  if (context === undefined && currentTransactionScope === undefined && !observing) {
+    mutableObserver.enqueueExternal(cell, update);
+    scheduleModel(owner, false);
+    return;
+  }
+  const hookKind = cell.label === undefined ? "state" : "labelState";
+  const stateIdPath = observing && cell.label !== undefined ? getStateIdentityPath(cell.label) : undefined;
   if (context?.instance === owner) {
     recordStateQueueBaseline(context, cell);
     mutableObserver.enqueue(cell, update);
+    if (observing) {
+      const hookIndex = findInspectionHookIndex(owner, cell);
+      const parentOperationId = currentOperationId();
+      const opId = allocateOperationId();
+      const reason = currentInspectionReason();
+      emitInspectionEvent({
+        type: "state-enqueued",
+        modelId: owner.id,
+        hookIndex,
+        hookKind,
+        ...(stateIdPath !== undefined ? { stateIdPath } : {}),
+        payload: update,
+        disposition: "render-phase",
+        operationId: opId,
+        ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+        causes: attachContextCauses(),
+      });
+      pushRenderPhaseCause(owner, {
+        kind: "state-update",
+        operationId: opId,
+        modelId: owner.id,
+        hookIndex,
+        hookKind,
+        ...(stateIdPath !== undefined ? { stateIdPath } : {}),
+        renderPhase: true,
+        ...(reason !== undefined ? { reason } : {}),
+      });
+    }
     requestRenderPhaseUpdate(context, cell.label === undefined ? "useState" : "useLabelState");
     return;
   }
@@ -1938,9 +2667,37 @@ function enqueueStateUpdate<Value>(
         }
       }
       mutableObserver.deferUntilRootEnd(scope.root, cell, update);
+      if (observing) {
+        const hookIndex = findInspectionHookIndex(owner, cell);
+        const parentOperationId = currentOperationId();
+        const opId = allocateOperationId();
+        const rootKey = getTransactionRootKey(scope.root);
+        const reason = currentInspectionReason();
+        emitInspectionEvent({
+          type: "state-enqueued",
+          modelId: owner.id,
+          hookIndex,
+          hookKind: "state",
+          payload: update,
+          disposition: "deferred-transaction",
+          deferredByTransactionKey: rootKey,
+          operationId: opId,
+          ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+          causes: attachContextCauses(),
+        });
+        recordDeferredSubjectCause(scope.root, cell, {
+          kind: "state-update",
+          operationId: opId,
+          modelId: owner.id,
+          hookIndex,
+          hookKind: "state",
+          deferredByTransactionKey: rootKey,
+          ...(reason !== undefined ? { reason } : {}),
+        });
+      }
       return;
     }
-    if (!scope.locks.has(cell)) {
+    if (!scopeLocksCell(scope, cell)) {
       throw new Error(
         "Behavon.useLabelState setter requires its StateId in the active transaction.start lock list",
       );
@@ -1950,7 +2707,36 @@ function enqueueStateUpdate<Value>(
       "Behavon.useLabelState setter cannot change a locked state inside transaction.run; use set from the run body",
     );
   }
-  if (mutableObserver.enqueueExternal(cell, update)) scheduleModel(owner, false);
+  mutableObserver.enqueueExternal(cell, update);
+  if (observing) {
+    const hookIndex = findInspectionHookIndex(owner, cell);
+    const parentOperationId = currentOperationId();
+    const opId = allocateOperationId();
+    const reason = currentInspectionReason();
+    emitInspectionEvent({
+      type: "state-enqueued",
+      modelId: owner.id,
+      hookIndex,
+      hookKind,
+      ...(stateIdPath !== undefined ? { stateIdPath } : {}),
+      payload: update,
+      disposition: "queued",
+      operationId: opId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+    for (const ext of attachContextCauses()) pushPendingCause(owner, ext);
+    pushPendingCause(owner, {
+      kind: "state-update",
+      operationId: opId,
+      modelId: owner.id,
+      hookIndex,
+      hookKind,
+      ...(stateIdPath !== undefined ? { stateIdPath } : {}),
+      ...(reason !== undefined ? { reason } : {}),
+    });
+  }
+  scheduleModel(owner, false);
 }
 
 function enqueueReducerAction(
@@ -1958,12 +2744,43 @@ function enqueueReducerAction(
   cell: ReducerCell,
   action: ReducerActionArgs,
 ): void {
+  requireOutsideRules();
   assertSetterEvaluationOwner("useReducer", owner);
   if (owner.status === "disposing" || owner.status === "disposed") return;
   const context = currentContext;
+  const observing = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers();
+  const hasAction = action.length > 0;
+  const actionPayload = hasAction ? action[0] : undefined;
   if (context?.instance === owner) {
     recordStateQueueBaseline(context, cell);
     mutableObserver.enqueue(cell, action);
+    if (observing) {
+      const hookIndex = findInspectionHookIndex(owner, cell);
+      const parentOperationId = currentOperationId();
+      const opId = allocateOperationId();
+      const reason = currentInspectionReason();
+      emitInspectionEvent({
+        type: "state-enqueued",
+        modelId: owner.id,
+        hookIndex,
+        hookKind: "reducer",
+        payload: actionPayload,
+        disposition: "render-phase",
+        operationId: opId,
+        ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+        causes: attachContextCauses(),
+      });
+      pushRenderPhaseCause(owner, {
+        kind: "reducer-dispatch",
+        operationId: opId,
+        modelId: owner.id,
+        hookIndex,
+        ...(hasAction ? { action: actionPayload } : {}),
+        hasAction,
+        renderPhase: true,
+        ...(reason !== undefined ? { reason } : {}),
+      });
+    }
     requestRenderPhaseUpdate(context, "useReducer");
     return;
   }
@@ -1981,9 +2798,66 @@ function enqueueReducerAction(
       }
     }
     mutableObserver.deferUntilRootEnd(scope.root, cell, action);
+    if (observing) {
+      const hookIndex = findInspectionHookIndex(owner, cell);
+      const parentOperationId = currentOperationId();
+      const opId = allocateOperationId();
+      const rootKey = getTransactionRootKey(scope.root);
+      const reason = currentInspectionReason();
+      emitInspectionEvent({
+        type: "state-enqueued",
+        modelId: owner.id,
+        hookIndex,
+        hookKind: "reducer",
+        payload: actionPayload,
+        disposition: "deferred-transaction",
+        deferredByTransactionKey: rootKey,
+        operationId: opId,
+        ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+        causes: attachContextCauses(),
+      });
+      recordDeferredSubjectCause(scope.root, cell, {
+        kind: "reducer-dispatch",
+        operationId: opId,
+        modelId: owner.id,
+        hookIndex,
+        ...(hasAction ? { action: actionPayload } : {}),
+        hasAction,
+        deferredByTransactionKey: rootKey,
+        ...(reason !== undefined ? { reason } : {}),
+      });
+    }
     return;
   }
-  if (mutableObserver.enqueueExternal(cell, action)) scheduleModel(owner, false);
+  mutableObserver.enqueueExternal(cell, action);
+  if (observing) {
+    const hookIndex = findInspectionHookIndex(owner, cell);
+    const parentOperationId = currentOperationId();
+    const opId = allocateOperationId();
+    const reason = currentInspectionReason();
+    emitInspectionEvent({
+      type: "state-enqueued",
+      modelId: owner.id,
+      hookIndex,
+      hookKind: "reducer",
+      payload: actionPayload,
+      disposition: "queued",
+      operationId: opId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+    for (const ext of attachContextCauses()) pushPendingCause(owner, ext);
+    pushPendingCause(owner, {
+      kind: "reducer-dispatch",
+      operationId: opId,
+      modelId: owner.id,
+      hookIndex,
+      ...(hasAction ? { action: actionPayload } : {}),
+      hasAction,
+      ...(reason !== undefined ? { reason } : {}),
+    });
+  }
+  scheduleModel(owner, false);
 }
 
 function enqueueArrayStateUpdate(
@@ -1991,12 +2865,42 @@ function enqueueArrayStateUpdate(
   cell: ArrayStateCell,
   entry: ArrayStateQueueEntry,
 ): void {
+  requireOutsideRules();
   assertSetterEvaluationOwner("useArrayState", owner);
   if (owner.status === "disposing" || owner.status === "disposed") return;
   const context = currentContext;
+  const observing = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers();
   if (context?.instance === owner) {
     recordStateQueueBaseline(context, cell);
     mutableObserver.enqueue(cell, entry);
+    if (observing) {
+      const hookIndex = findInspectionHookIndex(owner, cell);
+      const parentOperationId = currentOperationId();
+      const opId = allocateOperationId();
+      const reason = currentInspectionReason();
+      emitInspectionEvent({
+        type: "state-enqueued",
+        modelId: owner.id,
+        hookIndex,
+        hookKind: "arrayState",
+        arrayPath: entry.path,
+        payload: entry.update,
+        disposition: "render-phase",
+        operationId: opId,
+        ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+        causes: attachContextCauses(),
+      });
+      pushRenderPhaseCause(owner, {
+        kind: "state-update",
+        operationId: opId,
+        modelId: owner.id,
+        hookIndex,
+        hookKind: "arrayState",
+        arrayPath: entry.path,
+        renderPhase: true,
+        ...(reason !== undefined ? { reason } : {}),
+      });
+    }
     requestRenderPhaseUpdate(context, "useArrayState");
     return;
   }
@@ -2014,17 +2918,131 @@ function enqueueArrayStateUpdate(
       }
     }
     mutableObserver.deferUntilRootEnd(scope.root, cell, entry);
+    if (observing) {
+      const hookIndex = findInspectionHookIndex(owner, cell);
+      const parentOperationId = currentOperationId();
+      const opId = allocateOperationId();
+      const rootKey = getTransactionRootKey(scope.root);
+      const reason = currentInspectionReason();
+      emitInspectionEvent({
+        type: "state-enqueued",
+        modelId: owner.id,
+        hookIndex,
+        hookKind: "arrayState",
+        arrayPath: entry.path,
+        payload: entry.update,
+        disposition: "deferred-transaction",
+        deferredByTransactionKey: rootKey,
+        operationId: opId,
+        ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+        causes: attachContextCauses(),
+      });
+      recordDeferredSubjectCause(scope.root, cell, {
+        kind: "state-update",
+        operationId: opId,
+        modelId: owner.id,
+        hookIndex,
+        hookKind: "arrayState",
+        arrayPath: entry.path,
+        deferredByTransactionKey: rootKey,
+        ...(reason !== undefined ? { reason } : {}),
+      });
+    }
     return;
   }
-  if (mutableObserver.enqueueExternal(cell, entry)) scheduleModel(owner, false);
+  mutableObserver.enqueueExternal(cell, entry);
+  if (observing) {
+    const hookIndex = findInspectionHookIndex(owner, cell);
+    const parentOperationId = currentOperationId();
+    const opId = allocateOperationId();
+    const reason = currentInspectionReason();
+    emitInspectionEvent({
+      type: "state-enqueued",
+      modelId: owner.id,
+      hookIndex,
+      hookKind: "arrayState",
+      arrayPath: entry.path,
+      payload: entry.update,
+      disposition: "queued",
+      operationId: opId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+    for (const ext of attachContextCauses()) pushPendingCause(owner, ext);
+    pushPendingCause(owner, {
+      kind: "state-update",
+      operationId: opId,
+      modelId: owner.id,
+      hookIndex,
+      hookKind: "arrayState",
+      arrayPath: entry.path,
+      ...(reason !== undefined ? { reason } : {}),
+    });
+  }
+  scheduleModel(owner, false);
 }
 
 function createRetainedOperationTarget<Target extends RetainedOperationTarget>(
   owner: RuntimeModelInstance,
   target: Target,
 ): Target {
-  owner.retainedOperationTargets.add(target);
+  (owner.retainedOperationTargets ??= new Set()).add(target);
   return target;
+}
+
+const DISPOSED_ACCESS_STACK_CAPTURES = 3;
+const DISPOSED_ACCESS_STACK_FRAMES = 8;
+
+function disposedAccessRecordOf(
+  owner: RuntimeModelInstance,
+  cell: StateCell | ReducerCell | ArrayStateCell,
+  hookIndex = owner.hooks.indexOf(cell),
+): DisposedAccessRecord {
+  const meta = getInstanceInspectionMeta(owner);
+  return {
+    modelName: meta?.modelName ?? (owner.model.name || "AnonymousModel"),
+    hookIndex,
+    api: cell.kind === "state"
+      ? (cell.label === undefined ? "useState" : "useLabelState")
+      : cell.kind === "reducer" ? "useReducer" : "useArrayState",
+    accessCount: 0,
+  };
+}
+
+/** Reports a call the runtime is about to drop because its Model is disposing or disposed. */
+function reportDisposedAccess(target: StateOperationTarget | ReducerOperationTarget | ArrayStateOperationTarget): void {
+  if (!isDisposedAccessTrackingEnabled()) return;
+  const owner = target.owner;
+  const cell = target.cell;
+  const record = target.disposedAccess ?? (cell !== undefined ? disposedAccessRecordOf(owner, cell) : undefined);
+  if (record === undefined) return;
+  target.disposedAccess = record;
+  record.accessCount += 1;
+  const count = record.accessCount;
+  // A timer that keeps calling a dead handle would fill the buffer: report the first calls,
+  // then only every power of two, each with the running count.
+  if (count > DISPOSED_ACCESS_STACK_CAPTURES && (count & (count - 1)) !== 0) return;
+  const callerStack = count <= DISPOSED_ACCESS_STACK_CAPTURES
+    ? new Error().stack?.split("\n").slice(1, 1 + DISPOSED_ACCESS_STACK_FRAMES).map((line) => line.trim()).join("\n")
+    : undefined;
+  const parentOperationId = currentOperationId();
+  emitInspectionEvent({
+    type: "disposed-access",
+    modelId: owner.id,
+    modelName: record.modelName,
+    api: record.api,
+    hookIndex: record.hookIndex,
+    phase: owner.status === "disposing" ? "disposing" : "disposed",
+    accessCount: count,
+    ...(callerStack !== undefined && callerStack !== "" ? { callerStack } : {}),
+    operationId: allocateOperationId(),
+    ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+    causes: attachContextCauses(),
+  });
+}
+
+function isDroppingOwner(owner: RuntimeModelInstance): boolean {
+  return owner.status === "disposing" || owner.status === "disposed";
 }
 
 function invokeRetainedModelUpdate<Value>(
@@ -2032,9 +3050,13 @@ function invokeRetainedModelUpdate<Value>(
   target: StateOperationTarget,
   update: StateUpdate<Value>,
 ): void {
+  requireOutsideRules();
   assertSetterEvaluationOwner(api, target.owner);
   const cell = target.cell;
-  if (cell === undefined) return;
+  if (cell === undefined || isDroppingOwner(target.owner)) {
+    if (__BEHAVON_INSPECTOR__) reportDisposedAccess(target);
+    return;
+  }
   enqueueStateUpdate(target.owner, cell, update);
 }
 
@@ -2042,9 +3064,13 @@ function invokeRetainedReducerDispatch(
   target: ReducerOperationTarget,
   action: ReducerActionArgs,
 ): void {
+  requireOutsideRules();
   assertSetterEvaluationOwner("useReducer", target.owner);
   const cell = target.cell;
-  if (cell === undefined) return;
+  if (cell === undefined || isDroppingOwner(target.owner)) {
+    if (__BEHAVON_INSPECTOR__) reportDisposedAccess(target);
+    return;
+  }
   enqueueReducerAction(target.owner, cell, action);
 }
 
@@ -2052,9 +3078,13 @@ function invokeRetainedArrayStateUpdate(
   target: ArrayStateOperationTarget,
   entry: ArrayStateQueueEntry,
 ): void {
+  requireOutsideRules();
   assertSetterEvaluationOwner("useArrayState", target.owner);
   const cell = target.cell;
-  if (cell === undefined) return;
+  if (cell === undefined || isDroppingOwner(target.owner)) {
+    if (__BEHAVON_INSPECTOR__) reportDisposedAccess(target);
+    return;
+  }
   enqueueArrayStateUpdate(target.owner, cell, entry);
 }
 
@@ -2070,6 +3100,7 @@ function invokeMutableUpdate<State>(
   target: MutableOperationTarget,
   update: StateUpdate<State>,
 ): void {
+  requireOutsideRules();
   const cell = requireLiveMutableCell(target);
   const previous = cell.value as State;
   const next = typeof update === "function"
@@ -2082,6 +3113,8 @@ function invokeMutableUpdate<State>(
 }
 
 function scrubRetainedOperationTargets(instance: RuntimeModelInstance): void {
+  if (instance.retainedOperationTargets === undefined) return;
+  let hookIndexes: Map<HookCell, number> | undefined;
   for (const target of instance.retainedOperationTargets) {
     if (target.kind === "resourceController") {
       target.cell = undefined;
@@ -2097,6 +3130,11 @@ function scrubRetainedOperationTargets(instance: RuntimeModelInstance): void {
         (target.kind === "stateSetter" || target.kind === "reducerDispatch" || target.kind === "arrayStateSetter") &&
         target.cell !== undefined
       ) {
+        // Keep what a later disposed-access event reports; the owner is already retained by the target.
+        if (__BEHAVON_INSPECTOR__ && target.disposedAccess === undefined) {
+          hookIndexes ??= new Map(instance.hooks.map((hook, index) => [hook, index]));
+          target.disposedAccess = disposedAccessRecordOf(instance, target.cell, hookIndexes.get(target.cell) ?? -1);
+        }
         mutableObserver.release(target.cell);
       }
       target.cell = undefined;
@@ -2105,7 +3143,7 @@ function scrubRetainedOperationTargets(instance: RuntimeModelInstance): void {
   instance.retainedOperationTargets.clear();
 }
 
-function createModelRelation(): ModelInputOperationTarget {
+function createModelRelation(observerModelId: number): ModelInputOperationTarget {
   const relation: ModelInputOperationTarget = {
     kind: "modelInputSetter",
     setter: (update) => invokeModelInputUpdate(relation, update),
@@ -2113,6 +3151,7 @@ function createModelRelation(): ModelInputOperationTarget {
     instance: undefined,
   };
   registerRetainedOperationForTests(relation.setter, relation);
+  if (__BEHAVON_INSPECTOR__) registerModelRelationOwner(relation, observerModelId);
   return relation;
 }
 
@@ -2140,6 +3179,7 @@ function invokeModelInputUpdate(
   target: ModelInputOperationTarget,
   update: StateUpdate<unknown>,
 ): void {
+  requireOutsideRules();
   if (target.status === "pending") {
     throw new Error(
       "Behavon.useModel input setter is not bound: the evaluation that returned it has not been committed",
@@ -2156,13 +3196,63 @@ function invokeModelInputUpdate(
   }
   assertSetterEvaluationOwner("useModel", instance);
   const context = currentContext;
+  const observing = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers();
+  const sourceModelId = observing
+    ? (getModelRelationOwner(target) ?? currentManagedOwner?.id)
+    : undefined;
   if (context?.instance === instance) {
     recordInputQueueBaseline(context, instance.inputQueue);
     instance.inputQueue.push(update);
+    if (observing) {
+      const parentOperationId = currentOperationId();
+      const opId = allocateOperationId();
+      const reason = currentInspectionReason();
+      emitInspectionEvent({
+        type: "input-enqueued",
+        modelId: instance.id,
+        payload: update,
+        disposition: "render-phase",
+        ...(sourceModelId !== undefined ? { sourceModelId } : {}),
+        operationId: opId,
+        ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+        causes: attachContextCauses(),
+      });
+      pushRenderPhaseCause(instance, {
+        kind: "input-change",
+        operationId: opId,
+        modelId: instance.id,
+        ...(sourceModelId !== undefined ? { sourceModelId } : {}),
+        renderPhase: true,
+        ...(reason !== undefined ? { reason } : {}),
+      });
+    }
     requestRenderPhaseUpdate(context, "useModel");
     return;
   }
   instance.inputQueue.push(update);
+  if (observing) {
+    const parentOperationId = currentOperationId();
+    const opId = allocateOperationId();
+    const reason = currentInspectionReason();
+    emitInspectionEvent({
+      type: "input-enqueued",
+      modelId: instance.id,
+      payload: update,
+      disposition: "queued",
+      ...(sourceModelId !== undefined ? { sourceModelId } : {}),
+      operationId: opId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+    for (const ext of attachContextCauses()) pushPendingCause(instance, ext);
+    pushPendingCause(instance, {
+      kind: "input-change",
+      operationId: opId,
+      modelId: instance.id,
+      ...(sourceModelId !== undefined ? { sourceModelId } : {}),
+      ...(reason !== undefined ? { reason } : {}),
+    });
+  }
   scheduleModel(instance, false);
 }
 
@@ -2170,7 +3260,7 @@ function recordInputQueueBaseline(
   context: EvaluationContext,
   queue: AnyUpdateQueue,
 ): void {
-  const baselines = context.transaction.inputQueueBaselines;
+  const baselines = (context.transaction.inputQueueBaselines ??= new Map());
   if (!baselines.has(queue)) {
     baselines.set(queue, queue.length);
   }
@@ -2180,7 +3270,7 @@ function recordStateQueueBaseline(
   context: EvaluationContext,
   cell: MutableStateSubject,
 ): void {
-  const baselines = context.transaction.stateQueueBaselines;
+  const baselines = (context.transaction.stateQueueBaselines ??= new Map());
   if (!baselines.has(cell)) {
     baselines.set(cell, mutableObserver.queuedUpdateCount(cell));
   }
@@ -2196,6 +3286,27 @@ function discardStateQueueSuffixes(baselines: ReadonlyMap<MutableStateSubject, n
   for (const [cell, baseline] of baselines) {
     mutableObserver.discardSuffix(cell, baseline);
   }
+}
+
+// Applies queue[start] to queue[end - 1] without copying them. While a Model is being
+// evaluated its queues only grow: entries are removed by commit, abort and same-value discard,
+// and those run from the flush microtask, createModel and transaction.commit, none of which
+// can start during an evaluation. An updater that enqueues more leaves this range as it was.
+function applyQueuedUpdates<Value>(
+  value: Value,
+  queue: readonly StateUpdate<Value>[],
+  start: number,
+  end: number,
+  boundary: "useState functional updater" | "useModel input functional updater",
+): Value {
+  let next = value;
+  for (let index = start; index < end; index += 1) {
+    const update = queue[index] as StateUpdate<Value>;
+    next = typeof update === "function"
+      ? invokeUserFunction(boundary, () => (update as (previous: Value) => Value)(next))
+      : update;
+  }
+  return next;
 }
 
 function applyUpdates<Value>(
@@ -2214,9 +3325,24 @@ function applyUpdates<Value>(
 
 function scheduleModel(instance: RuntimeModelInstance, independentActivationRequired: boolean): void {
   if (instance.status === "disposed" || instance.status === "disposing") return;
+  const alreadyScheduled = instance.scheduled;
   instance.scheduled = true;
   if (independentActivationRequired) instance.independentActivationRequired = true;
-  scheduledModels.add(instance);
+  // scheduled is true only while the instance is in the sole slot or the set:
+  // this is the one place that sets it, and every removal clears it.
+  if (!alreadyScheduled) addScheduledModel(instance);
+  if (!alreadyScheduled && __BEHAVON_INSPECTOR__ && hasInspectionSubscribers()) {
+    const parentOperationId = currentOperationId();
+    const opId = allocateOperationId();
+    emitInspectionEvent({
+      type: "model-scheduled",
+      modelId: instance.id,
+      independentActivationRequired: instance.independentActivationRequired,
+      operationId: opId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+  }
   if (instance.status === "constructing" || instance.evaluating || dispatchDepth > 0 || flushing) return;
   queueFlush();
 }
@@ -2229,46 +3355,32 @@ function queueFlush(): void {
     try {
       flushScheduledModels();
     } catch (error: unknown) {
+      // No caller can receive a scheduled reevaluation failure.
       reportUncaughtError(error);
     }
   });
 }
 
-// No caller can receive a scheduled reevaluation failure; report it the way React reports an uncaught render error.
-function reportUncaughtError(error: unknown): void {
-  if (typeof reportError === "function") {
-    reportError(error);
-    return;
-  }
-  if (typeof window === "object" && typeof window.ErrorEvent === "function") {
-    const event = new window.ErrorEvent("error", {
-      bubbles: true,
-      cancelable: true,
-      message: typeof error === "object" && error !== null && typeof (error as { message?: unknown }).message === "string"
-        ? String((error as { message: string }).message)
-        : String(error),
-      error,
-    });
-    if (!window.dispatchEvent(event)) return;
-  } else {
-    const host = (globalThis as { process?: { emit?: (event: string, error: unknown) => boolean } }).process;
-    if (typeof host === "object" && typeof host.emit === "function") {
-      host.emit("uncaughtException", error);
-      return;
-    }
-  }
-  console.error(error);
-}
-
 function flushScheduledModels(): void {
   if (flushing) return;
   flushing = true;
-  try {
-    while (scheduledModels.size > 0) {
-      const iterator = scheduledModels.values().next();
-      if (iterator.done) break;
-      const instance = iterator.value;
-      scheduledModels.delete(instance);
+  const observing = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers();
+  const flushOpId = observing ? allocateOperationId() : 0;
+  const flushStart = observing ? inspectionNow() : 0;
+  if (observing) {
+    const parentOperationId = currentOperationId();
+    emitInspectionEvent({
+      type: "flush-started",
+      scheduledCount: scheduledModelCount(),
+      operationId: flushOpId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: [],
+    });
+  }
+  const runFlushLoop = (): void => {
+    while (true) {
+      const instance = dequeueScheduledModel();
+      if (instance === undefined) break;
       instance.scheduled = false;
       const independentActivationRequired = instance.independentActivationRequired;
       instance.independentActivationRequired = false;
@@ -2279,13 +3391,16 @@ function flushScheduledModels(): void {
           prepareModel(instance, instance.input, transaction);
           assertTransactionOwnersCommittable(transaction);
           if (!independentActivationRequired && isSameValueUpdateTransaction(transaction)) {
+            if (__BEHAVON_INSPECTOR__) completeTransactionEvaluations(transaction, "discard");
             consumeSameValueUpdatePrefixes(transaction);
             abortTransaction(transaction);
           } else {
-            commitTransaction(transaction);
+            // The owner check above still holds: the same-value test reads values only.
+            commitTransaction(transaction, undefined, true);
           }
         } catch (error: unknown) {
           const evaluationFailure = transaction.phase === "evaluating";
+          if (__BEHAVON_INSPECTOR__) completeTransactionEvaluations(transaction, "error", error);
           abortTransaction(transaction);
           if (!evaluationFailure) throw error;
           terminateModel(transaction.failureOwner ?? instance, error);
@@ -2295,10 +3410,22 @@ function flushScheduledModels(): void {
         finalizeEvaluationTransaction(transaction);
       }
     }
+  };
+  try {
+    if (observing) withOperationFrame(flushOpId, undefined, runFlushLoop);
+    else runFlushLoop();
   } finally {
+    if (observing) {
+      emitInspectionEvent({
+        type: "flush-completed",
+        durationMs: Math.max(0, inspectionNow() - flushStart),
+        operationId: flushOpId,
+        causes: [],
+      });
+    }
     flushing = false;
-    heldModelTargets.clear();
-    if (scheduledModels.size > 0) queueFlush();
+    if (heldModelTargets.size > 0) heldModelTargets.clear();
+    if (hasScheduledModels()) queueFlush();
   }
 }
 
@@ -2314,92 +3441,220 @@ function terminateModel(instance: RuntimeModelInstance, error: unknown): void {
 
 function createTransaction(): EvaluationTransaction {
   return {
-    drafts: new Map(),
-    order: [],
-    newInstances: new Set(),
-    provisionalSnapshots: new Set(),
-    provisionalResources: new Set(),
-    provisionalFutures: new Set(),
-    provisionalMachines: new Set(),
-    inputQueueBaselines: new Map(),
-    stateQueueBaselines: new Map(),
-    deferredFinalizations: new Set(),
+    drafts: undefined,
+    soleInstance: undefined,
+    soleDraft: undefined,
+    order: undefined,
+    // Reserve the lazy fields so first use keeps the same transaction shape.
+    newInstances: undefined,
+    provisionalSnapshots: undefined,
+    provisionalResources: undefined,
+    provisionalFutures: undefined,
+    provisionalMachines: undefined,
+    inputQueueBaselines: undefined,
+    stateQueueBaselines: undefined,
+    deferredFinalizations: undefined,
     failureOwner: undefined,
     phase: "evaluating",
   };
 }
 
+// Shared, never mutated: stands in for an empty checkpoint or an empty first-attempt view.
+const emptySet: ReadonlySet<never> = new Set<never>();
+const emptyMap: ReadonlyMap<never, never> = new Map<never, never>();
+
+function draftOf(transaction: EvaluationTransaction, instance: RuntimeModelInstance): ModelDraft | undefined {
+  return transaction.soleInstance === instance ? transaction.soleDraft : transaction.drafts?.get(instance);
+}
+
+function setDraft(transaction: EvaluationTransaction, instance: RuntimeModelInstance, draft: ModelDraft): void {
+  if (transaction.drafts !== undefined) {
+    transaction.drafts.set(instance, draft);
+  } else if (transaction.soleInstance === undefined || transaction.soleInstance === instance) {
+    transaction.soleInstance = instance;
+    transaction.soleDraft = draft;
+  } else {
+    transaction.drafts = new Map([[transaction.soleInstance, transaction.soleDraft as ModelDraft], [instance, draft]]);
+    transaction.soleInstance = undefined;
+    transaction.soleDraft = undefined;
+  }
+}
+
+function deleteDraft(transaction: EvaluationTransaction, instance: RuntimeModelInstance): void {
+  if (transaction.drafts !== undefined) {
+    transaction.drafts.delete(instance);
+  } else if (transaction.soleInstance === instance) {
+    transaction.soleInstance = undefined;
+    transaction.soleDraft = undefined;
+  }
+}
+
+function deferredFinalizationsOf(transaction: EvaluationTransaction): Set<RuntimeModelInstance> {
+  return transaction.deferredFinalizations ??= new Set();
+}
+
+function recordTransactionDraft(
+  transaction: EvaluationTransaction,
+  instance: RuntimeModelInstance,
+  draft: ModelDraft,
+): void {
+  if (transaction.order !== undefined) {
+    transaction.order.push(draft);
+    setDraft(transaction, instance, draft);
+    return;
+  }
+  if (transaction.soleDraft === undefined && transaction.drafts === undefined) {
+    transaction.soleInstance = instance;
+    transaction.soleDraft = draft;
+    return;
+  }
+  transaction.order = transaction.soleDraft !== undefined ? [transaction.soleDraft, draft] : [draft];
+  setDraft(transaction, instance, draft);
+}
+
+function transactionDraftAt(transaction: EvaluationTransaction, index: number): ModelDraft | undefined {
+  return transaction.order !== undefined
+    ? transaction.order[index]
+    : index === 0 ? transaction.soleDraft : undefined;
+}
+
 function isSameValueUpdateTransaction(transaction: EvaluationTransaction): boolean {
+  if (transaction.order === undefined) {
+    return transaction.soleDraft !== undefined && transaction.soleDraft.updateState === "same";
+  }
   let hasUpdate = false;
   for (const draft of transaction.order) {
-    if (draft.inputConsumed > 0) {
-      hasUpdate = true;
-      if (!Object.is(draft.input, draft.instance.input)) return false;
-    }
-    for (const hook of draft.hooks) {
-      if ((hook.kind === "state" || hook.kind === "reducer" || hook.kind === "arrayState") && hook.consumed > 0) {
-        hasUpdate = true;
-        if (!Object.is(hook.value, mutableObserver.value(hook.cell))) return false;
-      }
-    }
+    if (draft.updateState === "changed") return false;
+    if (draft.updateState === "same") hasUpdate = true;
   }
   return hasUpdate;
 }
 
+function consumeDraftSameValueUpdatePrefixes(draft: ModelDraft): void {
+  if (draft.inputConsumed > 0) draft.instance.inputQueue.splice(0, draft.inputConsumed);
+  for (const hook of draft.hooks) {
+    if ((hook.kind === "state" || hook.kind === "reducer" || hook.kind === "arrayState") && hook.consumed > 0) {
+      mutableObserver.consumePrefix(hook.cell, hook.consumed);
+    }
+  }
+}
+
 function consumeSameValueUpdatePrefixes(transaction: EvaluationTransaction): void {
+  if (transaction.order === undefined) {
+    if (transaction.soleDraft !== undefined) consumeDraftSameValueUpdatePrefixes(transaction.soleDraft);
+    return;
+  }
   for (const draft of transaction.order) {
-    if (draft.inputConsumed > 0) draft.instance.inputQueue.splice(0, draft.inputConsumed);
-    for (const hook of draft.hooks) {
-      if ((hook.kind === "state" || hook.kind === "reducer" || hook.kind === "arrayState") && hook.consumed > 0) {
-        mutableObserver.consumePrefix(hook.cell, hook.consumed);
-      }
+    consumeDraftSameValueUpdatePrefixes(draft);
+  }
+}
+
+// Sets overwritten drafts back to what their cells hold. Called for drafts dropped without a commit.
+function releaseDraftContent(hooks: readonly DraftHook[]): void {
+  for (const hook of hooks) {
+    switch (hook.kind) {
+      case "state":
+      case "reducer":
+        hook.value = hook.cell.value;
+        hook.consumed = 0;
+        break;
+      case "memo":
+        delete hook.commitRules;
+        hook.value = hook.cell.value;
+        hook.dependencies = hook.cell.dependencies;
+        break;
+      case "callback":
+        hook.version = hook.cell.version;
+        hook.dependencies = hook.cell.dependencies;
+        break;
+      case "arrayState":
+        hook.value = hook.cell.value;
+        hook.consumed = 0;
+        hook.touched = undefined;
+        hook.marks = undefined;
+        break;
+      case "resource":
+        hook.input = hook.cell.input;
+        break;
+      case "future":
+        hook.factory = hook.cell.factory;
+        hook.snapshot = hook.cell.snapshot;
+        hook.transitionVersion = undefined;
+        break;
+      case "usePort":
+        hook.target = hook.cell.target;
+        break;
+      default:
+        break;
     }
   }
 }
 
 function abortTransaction(transaction: EvaluationTransaction): void {
   if (transaction.phase === "evaluating") {
-    discardInputQueueSuffixes(transaction.inputQueueBaselines);
-    discardStateQueueSuffixes(transaction.stateQueueBaselines);
+    if (transaction.inputQueueBaselines !== undefined) {
+      discardInputQueueSuffixes(transaction.inputQueueBaselines);
+    }
+    if (transaction.stateQueueBaselines !== undefined) {
+      discardStateQueueSuffixes(transaction.stateQueueBaselines);
+    }
   }
-  for (const draft of transaction.order) {
+  let orderIndex = 0;
+  while (true) {
+    const draft = transactionDraftAt(transaction, orderIndex++);
+    if (draft === undefined) break;
+    if (transaction.phase === "evaluating") releaseDraftContent(draft.hooks);
     for (const hook of draft.hooks) {
       if (hook.kind === "connect" && hook.cell.record.status === "provisional") {
         invalidateConnection(hook.cell.record, "invalid");
       }
     }
   }
-  for (const lease of transaction.provisionalSnapshots) {
-    if (lease.status !== "provisional") continue;
-    lease.status = "released";
-    abortSnapshotOwner(lease.family);
+  if (transaction.provisionalSnapshots !== undefined) {
+    for (const lease of transaction.provisionalSnapshots) {
+      if (lease.status !== "provisional") continue;
+      lease.status = "released";
+      abortSnapshotOwner(lease.family);
+    }
+    transaction.provisionalSnapshots.clear();
   }
-  transaction.provisionalSnapshots.clear();
-  for (const resource of transaction.provisionalResources) disposeResourceCell(resource);
-  transaction.provisionalResources.clear();
-  for (const future of transaction.provisionalFutures) disposeFutureCell(future);
-  transaction.provisionalFutures.clear();
-  for (const machine of transaction.provisionalMachines) disposeMachineCell(machine);
-  transaction.provisionalMachines.clear();
-  for (const instance of transaction.newInstances) {
-    if (instance.status !== "constructing" && instance.status !== "active") continue;
-    try {
-      disposeInstance(instance, false, transaction.deferredFinalizations);
-    } catch {
-      // Transaction abort preserves the error that caused the abort.
+  if (transaction.provisionalResources !== undefined) {
+    for (const resource of transaction.provisionalResources) disposeResourceCell(resource);
+    transaction.provisionalResources.clear();
+  }
+  if (transaction.provisionalFutures !== undefined) {
+    for (const future of transaction.provisionalFutures) disposeFutureCell(future);
+    transaction.provisionalFutures.clear();
+  }
+  if (transaction.provisionalMachines !== undefined) {
+    for (const machine of transaction.provisionalMachines) disposeMachineCell(machine);
+    transaction.provisionalMachines.clear();
+  }
+  if (transaction.newInstances !== undefined) {
+    for (const instance of transaction.newInstances) {
+      if (instance.status !== "constructing" && instance.status !== "active") continue;
+      try {
+        disposeInstance(instance, false, deferredFinalizationsOf(transaction));
+      } catch {
+        // Transaction abort preserves the error that caused the abort.
+      }
     }
   }
 }
 
 function finalizeEvaluationTransaction(transaction: EvaluationTransaction): void {
+  if (transaction.deferredFinalizations === undefined) return;
   for (const instance of transaction.deferredFinalizations) finalizeDisposedInstance(instance);
   transaction.deferredFinalizations.clear();
 }
 
+// Shared only before commit and after release. Never mutate these maps in place:
+// registration writes to draft maps and commit replaces the instance fields.
+const emptyModelMembers = new Map<string, never>();
+
 function createModelInstance(model: UnknownModel, input: unknown, transaction: EvaluationTransaction): RuntimeModelInstance {
-  const instance = {} as RuntimeModelInstance;
   const disposeFunction = () => disposeInstance(instance, true);
-  Object.assign(instance, {
+  const instance: RuntimeModelInstance = {
     id: nextModelId++,
     model,
     callbackProvenance: Object.freeze({}),
@@ -2407,39 +3662,60 @@ function createModelInstance(model: UnknownModel, input: unknown, transaction: E
     input,
     output: undefined,
     inputQueue: [],
-    observers: new Set<ModelObservationCell>(),
+    // Reserve both lazy Set fields so first use keeps the same instance shape.
+    observers: undefined,
     terminalError: undefined,
     hasTerminalError: false,
     hooks: [],
-    endpoints: new Map<string, EndpointRecord>(),
-    exports: new Map<string, unknown>(),
-    endpointCache: new Map<string, UnknownCallback>(),
+    endpoints: emptyModelMembers,
+    exports: emptyModelMembers,
+    committedPortLayout: undefined,
+    // Reserve the field so first registration preserves the instance shape.
+    endpointCache: undefined,
     disposeFunction,
     scheduled: false,
     independentActivationRequired: false,
     evaluating: false,
-    retainedOperationTargets: new Set<RetainedOperationTarget>(),
-  });
+    retainedOperationTargets: undefined,
+    outboundConnections: undefined,
+    inboundConnections: null,
+    transactionOwnerKey: undefined,
+    ref: undefined as unknown as AnyModelRef,
+    // Reserve the lazy field before the first usePort.
+    dependencyProxy: undefined,
+  };
   const ref = createRefProxy(instance);
-  const dependencyProxy = createDependencyProxy(instance);
-  Object.assign(instance, { ref, dependencyProxy });
+  (instance as { ref: AnyModelRef }).ref = ref;
+  if (__BEHAVON_INSPECTOR__) onInspectionModelCreated(instance, instance.id, model, input);
   notifyModelInstanceCreationForTests(ref as object);
-  transaction.newInstances.add(instance);
+  (transaction.newInstances ??= new Set()).add(instance);
   return instance;
 }
 
 function finalizeDisposedInstance(instance: RuntimeModelInstance): void {
+  if (__BEHAVON_INSPECTOR__) {
+    onInspectionModelFinalizing(instance, instance.id, instance.hasTerminalError, instance.terminalError);
+  }
   instance.status = "disposed";
+  if (instance.transactionOwnerKey !== undefined) instance.transactionOwnerKey.disposed = true;
   scrubRetainedOperationTargets(instance);
   instance.model = disposedModel;
   instance.input = undefined;
   instance.output = undefined;
   instance.inputQueue.splice(0, instance.inputQueue.length);
-  instance.observers.clear();
+  instance.observers?.clear();
+  if (__BEHAVON_INSPECTOR__) {
+    for (let index = 0; index < instance.hooks.length; index += 1) {
+      const hook = instance.hooks[index]!;
+      if (hook.kind === "future") hook.disposedHookIndex = index;
+    }
+  }
   instance.hooks = [];
-  instance.endpoints = new Map();
-  instance.exports = new Map();
-  instance.endpointCache.clear();
+  instance.endpoints = emptyModelMembers;
+  instance.exports = emptyModelMembers;
+  instance.committedPortLayout = undefined;
+  instance.endpointCache?.clear();
+  instance.outboundConnections?.clear();
   instance.scheduled = false;
   instance.independentActivationRequired = false;
   instance.evaluating = false;
@@ -2499,17 +3775,19 @@ function assertSignalExported(instance: RuntimeModelInstance, name: string): voi
 }
 
 function endpointView(instance: RuntimeModelInstance): Map<string, EndpointRecord> {
-  const provisional = currentContext?.transaction.drafts.get(instance);
-  return provisional?.endpoints ?? instance.endpoints;
+  const provisional = (currentContext === undefined ? undefined : draftOf(currentContext.transaction, instance));
+  if (provisional === undefined) return instance.endpoints;
+  return provisional.endpoints ?? materializePortDraft(provisional).endpoints;
 }
 
 function exportView(instance: RuntimeModelInstance): Map<string, unknown> {
-  const provisional = currentContext?.transaction.drafts.get(instance);
-  return provisional?.exports ?? instance.exports;
+  const provisional = (currentContext === undefined ? undefined : draftOf(currentContext.transaction, instance));
+  if (provisional === undefined) return instance.exports;
+  return provisional.exports ?? materializePortDraft(provisional).exports;
 }
 
 function requireLiveInstance(instance: RuntimeModelInstance, operation: string): void {
-  const provisional = currentContext?.transaction.drafts.has(instance) ?? false;
+  const provisional = currentContext !== undefined && draftOf(currentContext.transaction, instance) !== undefined;
   if ((instance.status !== "active" && !provisional) || instance.status === "disposing" || instance.status === "disposed") {
     throw new Error(`Behavon Model#${instance.id} is disposed during ${operation}`);
   }
@@ -2525,7 +3803,7 @@ function getEndpointHandle(
     throw new Error(`Behavon Model#${instance.id} has no endpoint '${name}'`);
   }
   const cacheKey = `${role}:${name}`;
-  const cached = instance.endpointCache.get(cacheKey);
+  const cached = instance.endpointCache?.get(cacheKey);
   if (cached !== undefined) return endpointHandleRecords.get(cached) as EndpointHandle;
   const callable: UnknownCallback = (...args: unknown[]) => {
     if (role === "signal") return dispatchSignal(instance, name, args);
@@ -2535,7 +3813,7 @@ function getEndpointHandle(
     return dispatchSignal(instance, name, args);
   };
   const handle = { model: instance, name, role, callable };
-  instance.endpointCache.set(cacheKey, callable);
+  (instance.endpointCache ??= new Map()).set(cacheKey, callable);
   endpointHandleRecords.set(callable, handle);
   return handle;
 }
@@ -2584,7 +3862,7 @@ function invokeManaged(version: CallbackVersion, receiver: unknown, args: unknow
     failure = error;
   } finally {
     dispatchDepth -= 1;
-    if (dispatchDepth === 0 && scheduledModels.size > 0) queueFlush();
+    if (dispatchDepth === 0 && hasScheduledModels()) queueFlush();
   }
   if (failed) throw failure;
   return result;
@@ -2598,6 +3876,8 @@ function constructManaged(
   let result: object | undefined;
   let failure: unknown;
   let failed = false;
+  const previousOwner = currentManagedOwner;
+  currentManagedOwner = version.owner;
   dispatchDepth += 1;
   try {
     result = invokeUserFunction(
@@ -2608,8 +3888,9 @@ function constructManaged(
     failed = true;
     failure = error;
   } finally {
+    currentManagedOwner = previousOwner;
     dispatchDepth -= 1;
-    if (dispatchDepth === 0 && scheduledModels.size > 0) queueFlush();
+    if (dispatchDepth === 0 && hasScheduledModels()) queueFlush();
   }
   if (failed) throw failure;
   return result as object;
@@ -2633,11 +3914,13 @@ function warnEvaluationOperation(
     | "useFuture command"
     | "useMachine command"
     | "useMachine read"
+    | "useRules"
     | "Signal"
     | "Slot",
   operation: string,
   key: string,
 ): void {
+  requireOutsideRules();
   if (!__BEHAVON_DEVELOPMENT__ || currentContext === undefined || typeof console === "undefined") return;
   const evaluator = currentContext.instance;
   const warned = evaluationOperationWarnings.get(evaluator) ?? new Set<string>();
@@ -2654,10 +3937,19 @@ function warnEvaluationOperation(
   }
 }
 
-function dispatchSignal(instance: RuntimeModelInstance, name: string, args: unknown[]): undefined {
+function dispatchSignal(
+  instance: RuntimeModelInstance,
+  name: string,
+  args: unknown[],
+  out?: { operationId?: OperationId },
+): undefined {
   let failure: unknown;
   let failed = false;
   dispatchDepth += 1;
+  const observing = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers();
+  let signalOpId = 0;
+  let signalStart = 0;
+  const parentOperationId = observing ? currentOperationId() : undefined;
   try {
     warnEvaluationOperation("Signal", `'${name}' on Model#${instance.id}`, `signal:${instance.id}:${name}`);
     requireLiveInstance(instance, `Signal '${name}' dispatch`);
@@ -2666,18 +3958,87 @@ function dispatchSignal(instance: RuntimeModelInstance, name: string, args: unkn
     if (endpoint.signals.length === 0) {
       throw new Error(`Behavon Model#${instance.id} endpoint '${name}' has no Signal registration`);
     }
-    const bodies = endpoint.signals.slice();
-    for (const body of bodies) invokeEndpointRaw(instance, body, `Signal '${name}' dispatch`, args);
-    dispatchConnections(instance, name, stripInboundMeta(args));
+    if (__BEHAVON_INSPECTOR__) recordEndpointInvocationsByKind(instance, "signal", name);
+    const strippedArgs = stripInboundMeta(args);
+    if (observing) {
+      signalOpId = allocateOperationId();
+      if (out !== undefined) out.operationId = signalOpId;
+      signalStart = inspectionNow();
+      emitInspectionEvent({
+        type: "signal-invoked",
+        modelId: instance.id,
+        signal: name,
+        args: strippedArgs,
+        operationId: signalOpId,
+        ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+        causes: attachContextCauses(),
+      });
+    }
+    const runSignal = (): void => {
+      if (endpoint.signals.length === 1) {
+        invokeEndpointRaw(instance, endpoint.signals[0], `Signal '${name}' dispatch`, args);
+      } else {
+        const bodies = endpoint.signals.slice();
+        for (const body of bodies) invokeEndpointRaw(instance, body, `Signal '${name}' dispatch`, args);
+      }
+      if (__BEHAVON_INSPECTOR__ && signalOpId !== 0) {
+        stageObservedSignal(instance, name, strippedArgs, signalOpId, parentOperationId);
+      } else stageSignal(instance, name, strippedArgs);
+      dispatchConnections(instance, name, strippedArgs);
+    };
+    if (signalOpId !== 0) withOperationFrame(signalOpId, instance.id, runSignal);
+    else runSignal();
   } catch (error: unknown) {
     failed = true;
     failure = error;
   } finally {
+    if (signalOpId !== 0) {
+      const durationMs = Math.max(0, inspectionNow() - signalStart);
+      if (failed) {
+        emitInspectionEvent({
+          type: "signal-thrown",
+          modelId: instance.id,
+          signal: name,
+          durationMs,
+          error: failure,
+          operationId: signalOpId,
+          ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+          causes: [],
+        });
+      } else {
+        emitInspectionEvent({
+          type: "signal-returned",
+          modelId: instance.id,
+          signal: name,
+          durationMs,
+          operationId: signalOpId,
+          ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+          causes: [],
+        });
+      }
+    }
     dispatchDepth -= 1;
-    if (dispatchDepth === 0 && scheduledModels.size > 0) queueFlush();
+    if (dispatchDepth === 0 && hasScheduledModels()) queueFlush();
   }
   if (failed) throw failure;
   return undefined;
+}
+
+// A Slot is called through a connection. Calling one directly is a misuse; the body still runs.
+function warnDirectSlotCall(instance: RuntimeModelInstance, name: string): void {
+  if (!__BEHAVON_DEVELOPMENT__ || typeof console === "undefined") return;
+  const warned = directSlotCallWarnings.get(instance) ?? new Set<string>();
+  if (warned.has(name)) return;
+  warned.add(name);
+  directSlotCallWarnings.set(instance, warned);
+  try {
+    console.warn(
+      `Behavon Slot '${name}' on Model#${instance.id} was called directly. ` +
+      "A Slot is called through Behavon.useConnect; to run its work inside the Model, call the callback passed to Behavon.useSlot.",
+    );
+  } catch {
+    // A development diagnostic must not replace the operation's runtime result.
+  }
 }
 
 function makeVirtualConnectionMeta(destination: RuntimeModelInstance, slot: string): ConnectionMeta {
@@ -2699,6 +4060,10 @@ function dispatchSlot(instance: RuntimeModelInstance, name: string, args: unknow
   let failure: unknown;
   let failed = false;
   dispatchDepth += 1;
+  const observing = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers();
+  let slotOpId = 0;
+  let slotStart = 0;
+  const parentOperationId = observing ? currentOperationId() : undefined;
   try {
     warnEvaluationOperation("Slot", `'${name}' on Model#${instance.id}`, `slot:${instance.id}:${name}`);
     requireLiveInstance(instance, `Slot '${name}' dispatch`);
@@ -2707,18 +4072,65 @@ function dispatchSlot(instance: RuntimeModelInstance, name: string, args: unknow
     if (endpoint.slots.length === 0) {
       throw new Error(`Behavon Model#${instance.id} endpoint '${name}' has no Slot registration`);
     }
+    if (__BEHAVON_INSPECTOR__) recordEndpointInvocationsByKind(instance, "slot", name);
+    warnDirectSlotCall(instance, name);
     const payload = stripInboundMeta(args);
     const meta = makeVirtualConnectionMeta(instance, name);
-    for (const slot of endpoint.slots.slice()) {
-      const result = invokeEndpointManaged(instance, slot, `Slot '${name}' dispatch`, [...payload, meta]);
-      observeConnectedPromise(result);
+    if (observing) {
+      slotOpId = allocateOperationId();
+      slotStart = inspectionNow();
+      emitInspectionEvent({
+        type: "slot-delivered",
+        modelId: instance.id,
+        slot: name,
+        args: payload,
+        delivery: "direct",
+        operationId: slotOpId,
+        ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+        causes: attachContextCauses(),
+      });
     }
+    const runDirectSlots = (): void => {
+      for (const slot of endpoint.slots.slice()) {
+        const result = invokeEndpointManaged(instance, slot, `Slot '${name}' dispatch`, [...payload, meta]);
+        observeConnectedPromise(result);
+      }
+    };
+    if (slotOpId !== 0) withOperationFrame(slotOpId, instance.id, runDirectSlots);
+    else runDirectSlots();
   } catch (error: unknown) {
     failed = true;
     failure = error;
   } finally {
+    if (slotOpId !== 0) {
+      const durationMs = Math.max(0, inspectionNow() - slotStart);
+      if (failed) {
+        emitInspectionEvent({
+          type: "slot-thrown",
+          modelId: instance.id,
+          slot: name,
+          delivery: "direct",
+          durationMs,
+          error: failure,
+          operationId: slotOpId,
+          ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+          causes: [],
+        });
+      } else {
+        emitInspectionEvent({
+          type: "slot-returned",
+          modelId: instance.id,
+          slot: name,
+          delivery: "direct",
+          durationMs,
+          operationId: slotOpId,
+          ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+          causes: [],
+        });
+      }
+    }
     dispatchDepth -= 1;
-    if (dispatchDepth === 0 && scheduledModels.size > 0) queueFlush();
+    if (dispatchDepth === 0 && hasScheduledModels()) queueFlush();
   }
   if (failed) throw failure;
   return undefined;
@@ -2740,8 +4152,29 @@ function makeConnectionMeta(record: ConnectionRecord): ConnectionMeta {
 
 function observeConnectedPromise(result: unknown): void {
   if ((typeof result !== "object" || result === null) && typeof result !== "function") return;
-  const observed = new Promise<unknown>((resolve) => {
-    resolve(result);
+  // Read then once, as Promise resolution would. A non-thenable needs no Promise at all.
+  let then: unknown;
+  let readFailed = false;
+  let readError: unknown;
+  try {
+    then = (result as { then?: unknown }).then;
+  } catch (error: unknown) {
+    readFailed = true;
+    readError = error;
+  }
+  if (!readFailed && typeof then !== "function") return;
+  const observed = new Promise<unknown>((resolve, reject) => {
+    if (readFailed) {
+      reject(readError);
+      return;
+    }
+    queueMicrotask(() => {
+      try {
+        Reflect.apply(then as (...args: unknown[]) => unknown, result, [resolve, reject]);
+      } catch (error: unknown) {
+        reject(error);
+      }
+    });
   });
   void observed.then(
     () => undefined,
@@ -2751,13 +4184,77 @@ function observeConnectedPromise(result: unknown): void {
   );
 }
 
+/** Runs one Listener delivery of an observed Signal call, under an operation of its own. */
+function deliverObservedListener(
+  record: ConnectionRecord,
+  listener: CallbackVersion,
+  sourceModel: RuntimeModelInstance,
+  signal: string,
+  payload: unknown[],
+  signalOpId: OperationId | undefined,
+): void {
+  const operationId = allocateOperationId();
+  const startTime = inspectionNow();
+  const reason = currentInspectionReason();
+  const base = {
+    modelId: record.owner.id,
+    callbackName: listener.callback.name || "anonymous",
+    connectionId: record.id,
+    operationId,
+    ...(signalOpId !== undefined ? { parentOperationId: signalOpId } : {}),
+  };
+  emitInspectionEvent({
+    ...base,
+    type: "listener-delivered",
+    args: payload,
+    sourceModelId: sourceModel.id,
+    signal,
+    causes: signalOpId !== undefined
+      ? [{
+          kind: "signal-delivery",
+          operationId: signalOpId,
+          sourceModelId: sourceModel.id,
+          signal,
+          connectionId: record.id,
+          ...(reason !== undefined ? { reason } : {}),
+        }]
+      : attachContextCauses(),
+  });
+  try {
+    withOperationFrame(operationId, record.owner.id, () => {
+      observeConnectedPromise(invokeEndpointManaged(record.owner, listener, "useListen", payload));
+    });
+  } catch (error: unknown) {
+    const durationMs = Math.max(0, inspectionNow() - startTime);
+    emitInspectionEvent({ ...base, type: "listener-thrown", durationMs, error, causes: [] });
+    throw error;
+  }
+  const durationMs = Math.max(0, inspectionNow() - startTime);
+  emitInspectionEvent({ ...base, type: "listener-returned", durationMs, causes: [] });
+}
+
 function dispatchConnections(sourceModel: RuntimeModelInstance, signal: string, payload: unknown[]): void {
-  const records = [...activeConnections]
-    .filter((record) =>
-      record.status === "active" && record.source?.model === sourceModel && record.source.name === signal)
-    .sort((left, right) => left.order - right.order);
-  for (const record of records) {
+  if (activeConnections.size === 0) return;
+  const bucket = sourceModel.outboundConnections?.get(signal);
+  const records = bucket === undefined || bucket.length === 0
+    ? undefined
+    : bucket.length === 1 ? bucket : bucket.slice();
+  if (records === undefined) return;
+  const observing = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers();
+  const signalOpId = observing ? currentOperationId() : undefined;
+  // A sole recipient may append a new listener during delivery.
+  const count = records.length;
+  for (let index = 0; index < count; index++) {
+    const record = records[index];
     if (record.status !== "active") continue;
+    if (record.listener) {
+      if (record.owner.status === "active") {
+        if (__BEHAVON_INSPECTOR__ && observing) {
+          deliverObservedListener(record, record.listener, sourceModel, signal, payload, signalOpId);
+        } else observeConnectedPromise(invokeEndpointManaged(record.owner, record.listener, "useListen", payload));
+      }
+      continue;
+    }
     const source = record.source as EndpointHandle;
     requireLiveInstance(source.model, `connection source '${source.name}'`);
     const meta = makeConnectionMeta(record);
@@ -2772,28 +4269,110 @@ function dispatchConnections(sourceModel: RuntimeModelInstance, signal: string, 
       continue;
     }
     const slots = endpoint.slots.slice();
-    for (const slot of slots) {
-      const result = invokeEndpointManaged(
-        destination.model,
-        slot,
-        `connection destination '${destination.name}'`,
-        [...payload, meta],
-      );
-      observeConnectedPromise(result);
+    if (slots.length > 0 && __BEHAVON_INSPECTOR__) {
+      recordEndpointInvocationsByKind(destination.model, "slot", destination.name);
     }
+    if (!observing) {
+      for (const slot of slots) {
+        const result = invokeEndpointManaged(
+          destination.model,
+          slot,
+          `connection destination '${destination.name}'`,
+          [...payload, meta],
+        );
+        observeConnectedPromise(result);
+      }
+      continue;
+    }
+    const slotOpId = allocateOperationId();
+    const slotStart = inspectionNow();
+    const reason = currentInspectionReason();
+    const causes: ExecutionCause[] = signalOpId !== undefined
+      ? [{
+          kind: "signal-delivery",
+          operationId: signalOpId,
+          sourceModelId: sourceModel.id,
+          signal,
+          connectionId: record.id,
+          ...(reason !== undefined ? { reason } : {}),
+        }]
+      : attachContextCauses();
+    emitInspectionEvent({
+      type: "slot-delivered",
+      modelId: destination.model.id,
+      slot: destination.name,
+      args: payload,
+      delivery: "connected",
+      connectionId: record.id,
+      sourceModelId: sourceModel.id,
+      signal,
+      operationId: slotOpId,
+      ...(signalOpId !== undefined ? { parentOperationId: signalOpId } : {}),
+      causes,
+    });
+    let slotFailed = false;
+    let slotError: unknown;
+    try {
+      withOperationFrame(slotOpId, destination.model.id, () => {
+        for (const slot of slots) {
+          const result = invokeEndpointManaged(
+            destination.model,
+            slot,
+            `connection destination '${destination.name}'`,
+            [...payload, meta],
+          );
+          observeConnectedPromise(result);
+        }
+      });
+    } catch (error: unknown) {
+      slotFailed = true;
+      slotError = error;
+    }
+    const durationMs = Math.max(0, inspectionNow() - slotStart);
+    if (slotFailed) {
+      emitInspectionEvent({
+        type: "slot-thrown",
+        modelId: destination.model.id,
+        slot: destination.name,
+        delivery: "connected",
+        connectionId: record.id,
+        durationMs,
+        error: slotError,
+        operationId: slotOpId,
+        ...(signalOpId !== undefined ? { parentOperationId: signalOpId } : {}),
+        causes: [],
+      });
+      throw slotError;
+    }
+    emitInspectionEvent({
+      type: "slot-returned",
+      modelId: destination.model.id,
+      slot: destination.name,
+      delivery: "connected",
+      connectionId: record.id,
+      durationMs,
+      operationId: slotOpId,
+      ...(signalOpId !== undefined ? { parentOperationId: signalOpId } : {}),
+      causes: [],
+    });
   }
+}
+
+// A checkpoint is only read. An empty one needs no copy of its own.
+function checkpointSet<Value>(source: ReadonlySet<Value> | undefined): ReadonlySet<Value> {
+  return source === undefined || source.size === 0 ? emptySet : new Set(source);
 }
 
 function captureEvaluationAttempt(transaction: EvaluationTransaction): EvaluationAttemptCheckpoint {
   return {
-    orderLength: transaction.order.length,
-    newInstances: new Set(transaction.newInstances),
-    provisionalSnapshots: new Set(transaction.provisionalSnapshots),
-    provisionalResources: new Set(transaction.provisionalResources),
-    provisionalFutures: new Set(transaction.provisionalFutures),
-    provisionalMachines: new Set(transaction.provisionalMachines),
-    inputQueueBaselines: new Map(transaction.inputQueueBaselines),
-    stateQueueBaselines: new Map(transaction.stateQueueBaselines),
+    orderLength: transaction.order !== undefined
+      ? transaction.order.length
+      : transaction.soleDraft !== undefined ? 1 : 0,
+    newInstances: checkpointSet(transaction.newInstances),
+    provisionalSnapshots: checkpointSet(transaction.provisionalSnapshots),
+    provisionalResources: checkpointSet(transaction.provisionalResources),
+    provisionalFutures: checkpointSet(transaction.provisionalFutures),
+    provisionalMachines: checkpointSet(transaction.provisionalMachines),
     failureOwner: transaction.failureOwner,
   };
 }
@@ -2802,14 +4381,21 @@ function discardEvaluationAttempt(
   transaction: EvaluationTransaction,
   checkpoint: EvaluationAttemptCheckpoint,
   retainedHooks: ReadonlySet<HookCell>,
+  // The Model about to be evaluated again. Its next attempt reads this attempt's drafts.
+  retrying: RuntimeModelInstance | undefined,
 ): void {
-  const discardedDrafts = transaction.order.slice(checkpoint.orderLength);
+  const discardedDrafts = transaction.order !== undefined
+    ? transaction.order.slice(checkpoint.orderLength)
+    : checkpoint.orderLength === 0 && transaction.soleDraft !== undefined
+      ? [transaction.soleDraft]
+      : [];
   const retainedSnapshotLeases = new Set<SnapshotLease>();
   for (const hook of retainedHooks) {
     if (hook.kind === "snapshot") retainedSnapshotLeases.add(hook.lease);
   }
 
   for (const draft of discardedDrafts) {
+    if (draft.instance !== retrying) releaseDraftContent(draft.hooks);
     for (const hook of draft.hooks) {
       if (
         hook.kind === "connect" &&
@@ -2819,13 +4405,13 @@ function discardEvaluationAttempt(
         invalidateConnection(hook.cell.record, "invalid");
       }
     }
-    transaction.drafts.delete(draft.instance);
+    deleteDraft(transaction, draft.instance);
   }
-  transaction.order.splice(checkpoint.orderLength);
+  if (transaction.order !== undefined) transaction.order.splice(checkpoint.orderLength);
 
-  for (const lease of [...transaction.provisionalSnapshots]) {
+  for (const lease of [...(transaction.provisionalSnapshots ?? emptySet)]) {
     if (checkpoint.provisionalSnapshots.has(lease) || retainedSnapshotLeases.has(lease)) continue;
-    transaction.provisionalSnapshots.delete(lease);
+    transaction.provisionalSnapshots?.delete(lease);
     if (lease.status !== "provisional") continue;
     lease.status = "released";
     abortSnapshotOwner(lease.family);
@@ -2835,15 +4421,15 @@ function discardEvaluationAttempt(
   for (const hook of retainedHooks) {
     if (hook.kind === "resource") retainedResources.add(hook);
   }
-  for (const resource of [...transaction.provisionalResources]) {
+  for (const resource of [...(transaction.provisionalResources ?? emptySet)]) {
     if (checkpoint.provisionalResources.has(resource) || retainedResources.has(resource)) continue;
-    transaction.provisionalResources.delete(resource);
+    transaction.provisionalResources?.delete(resource);
     disposeResourceCell(resource);
   }
 
-  for (const machine of [...transaction.provisionalMachines]) {
+  for (const machine of [...(transaction.provisionalMachines ?? emptySet)]) {
     if (checkpoint.provisionalMachines.has(machine) || retainedHooks.has(machine)) continue;
-    transaction.provisionalMachines.delete(machine);
+    transaction.provisionalMachines?.delete(machine);
     disposeMachineCell(machine);
   }
 
@@ -2851,18 +4437,18 @@ function discardEvaluationAttempt(
   for (const hook of retainedHooks) {
     if (hook.kind === "future") retainedFutures.add(hook);
   }
-  for (const future of [...transaction.provisionalFutures]) {
+  for (const future of [...(transaction.provisionalFutures ?? emptySet)]) {
     if (checkpoint.provisionalFutures.has(future) || retainedFutures.has(future)) continue;
-    transaction.provisionalFutures.delete(future);
+    transaction.provisionalFutures?.delete(future);
     disposeFutureCell(future);
   }
 
-  for (const candidate of [...transaction.newInstances]) {
+  for (const candidate of [...(transaction.newInstances ?? emptySet)]) {
     if (checkpoint.newInstances.has(candidate)) continue;
-    transaction.newInstances.delete(candidate);
+    transaction.newInstances?.delete(candidate);
     if (candidate.status !== "constructing" && candidate.status !== "active") continue;
     try {
-      disposeInstance(candidate, false, transaction.deferredFinalizations);
+      disposeInstance(candidate, false, deferredFinalizationsOf(transaction));
     } catch {
       // A discarded candidate cannot replace the evaluation result with disposal failure.
     }
@@ -2870,51 +4456,57 @@ function discardEvaluationAttempt(
 }
 
 function prepareModel(instance: RuntimeModelInstance, input: unknown, transaction: EvaluationTransaction): ModelDraft {
-  const existing = transaction.drafts.get(instance);
+  const existing = draftOf(transaction, instance);
   if (existing !== undefined) return existing;
   if (instance.status === "disposed" || instance.status === "disposing") {
     throw new Error(`Behavon Model#${instance.id} is disposed during evaluation`);
   }
 
   const previousContext = currentContext;
+  const previousLastCreatedVersion = lastCreatedVersion;
+  lastCreatedVersion = undefined;
   const constructing = instance.status === "constructing";
   let baseHooks: readonly HookCell[] = instance.hooks;
-  let provisionalHooks: ReadonlySet<HookCell> = new Set();
+  let provisionalHooks: ReadonlySet<HookCell> = emptySet;
   let previousAttemptHooks: readonly DraftHook[] | undefined;
-  let stateProgress: ReadonlyMap<MutableStateSubject, StateProgress> = new Map();
+  let stateProgress: ReadonlyMap<MutableStateSubject, StateProgress> = emptyMap;
   let inputProgress = input;
   let inputConsumed = 0;
-  const inputQueueBaselines = transaction.inputQueueBaselines;
-  if (!inputQueueBaselines.has(instance.inputQueue)) {
-    inputQueueBaselines.set(instance.inputQueue, instance.inputQueue.length);
-  }
-
-  for (const hook of instance.hooks) {
-    if (
-      (hook.kind === "state" || hook.kind === "reducer" || hook.kind === "arrayState") &&
-      !transaction.stateQueueBaselines.has(hook)
-    ) {
-      transaction.stateQueueBaselines.set(hook, mutableObserver.queuedUpdateCount(hook));
-    }
-  }
   let expectedHookCount = constructing ? undefined : instance.hooks.length;
   instance.evaluating = true;
+  let attemptCauses: ExecutionCause[] = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers()
+    ? drainPendingCauses(instance, constructing)
+    : [];
+  let activeAttemptDraft: ModelDraft | undefined;
+  let activeAttemptCounted = false;
   try {
     for (let attempt = 1; attempt <= renderPhaseEvaluationLimit; attempt += 1) {
       const checkpoint = captureEvaluationAttempt(transaction);
+      const layout = constructing ? undefined : instance.committedPortLayout;
       const draft: ModelDraft = {
         instance,
         input: inputProgress,
         inputConsumed,
         output: instance.output,
         hooks: [],
-        endpoints: new Map(),
-        exports: new Map(),
+        endpoints: layout === undefined ? new Map() : undefined,
+        exports: layout === undefined ? new Map() : undefined,
         port: undefined,
-        portMembers: new Set(),
+        portMembers: layout === undefined ? new Set() : undefined,
+        portLayout: layout,
+        portCursor: 0,
+        hasEndpointChanges: false,
+        hasModelHooks: false,
+        updateState: "none",
+        soleChangedEntry: undefined,
+        soleChangedCallback: undefined,
       };
-      transaction.drafts.set(instance, draft);
-      transaction.order.push(draft);
+      activeAttemptDraft = draft;
+      activeAttemptCounted = false;
+      recordTransactionDraft(transaction, instance, draft);
+      const captureHookSites = __BEHAVON_INSPECTOR__
+        && isHookSiteTrackingEnabled()
+        && shouldCaptureModelHookSites(instance.model, expectedHookCount);
       const context: EvaluationContext = {
         instance,
         draft,
@@ -2927,15 +4519,41 @@ function prepareModel(instance: RuntimeModelInstance, input: unknown, transactio
         renderPhaseUpdateRequested: false,
         renderPhaseUpdateCause: undefined,
         hookIndex: 0,
+        ...(captureHookSites ? { captureHookSites: true } : {}),
       };
       currentContext = context;
       const consumedInput = instance.inputQueue.length;
-      draft.input = applyUpdates(
-        inputProgress,
-        instance.inputQueue.slice(inputConsumed, consumedInput),
-        "useModel input functional updater",
-      );
+      if (__BEHAVON_INSPECTOR__ && hasInspectionSubscribers()) {
+        const evalOpId = allocateOperationId();
+        const attemptStart = inspectionNow();
+        setDraftEvalOperation(draft, evalOpId, attempt, attemptStart);
+        const modelName = getInstanceInspectionMeta(instance)?.modelName ?? (instance.model.name || "AnonymousModel");
+        const parentOperationId = currentOperationId();
+        emitInspectionEvent({
+          type: "evaluation-started",
+          modelId: instance.id,
+          modelName,
+          attempt,
+          input: inputProgress,
+          operationId: evalOpId,
+          ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+          causes: attemptCauses,
+        });
+      }
+      // No queued input update: the input stays as it is and no copy is needed.
+      draft.input = consumedInput === inputConsumed
+        ? inputProgress
+        : applyQueuedUpdates(
+            inputProgress,
+            instance.inputQueue,
+            inputConsumed,
+            consumedInput,
+            "useModel input functional updater",
+          );
       draft.inputConsumed = consumedInput;
+      if (consumedInput > 0) {
+        draft.updateState = Object.is(draft.input, instance.input) ? "same" : "changed";
+      }
       draft.output = instance.model(draft.input);
       assertPortDeclarationComplete(draft);
       if (expectedHookCount !== undefined && context.hookIndex !== expectedHookCount) {
@@ -2943,10 +4561,18 @@ function prepareModel(instance: RuntimeModelInstance, input: unknown, transactio
           `Behavon hook count changed in Model#${instance.id}: expected ${expectedHookCount}, received ${context.hookIndex}`,
         );
       }
+      if (__BEHAVON_INSPECTOR__) {
+        recordEvaluationCount(instance);
+        activeAttemptCounted = true;
+      }
       if (!context.renderPhaseUpdateRequested) return draft;
 
       const attemptHooks = draft.hooks.map((hook) => hook.cell);
       const canRetry = attempt < renderPhaseEvaluationLimit;
+      if (__BEHAVON_INSPECTOR__ && canRetry) {
+        completeDraftEvaluation(draft, "retry");
+        attemptCauses = drainRenderPhaseCauses(instance);
+      }
       const retainedHooks = constructing && canRetry
         ? new Set<HookCell>(attemptHooks)
         : new Set<HookCell>();
@@ -2959,12 +4585,13 @@ function prepareModel(instance: RuntimeModelInstance, input: unknown, transactio
             value: hook.value,
             consumed: hook.consumed,
             touched: hook.touched,
+            marks: hook.marks,
           });
         }
       }
       inputProgress = draft.input;
       inputConsumed = draft.inputConsumed;
-      discardEvaluationAttempt(transaction, checkpoint, retainedHooks);
+      discardEvaluationAttempt(transaction, checkpoint, retainedHooks, canRetry ? instance : undefined);
       if (!canRetry) {
         throw new Error(
           `Behavon Model#${instance.id} exceeded ${renderPhaseEvaluationLimit} render-phase evaluation attempts`,
@@ -2982,27 +4609,45 @@ function prepareModel(instance: RuntimeModelInstance, input: unknown, transactio
     }
     throw new Error(`Behavon Model#${instance.id} exceeded the render-phase evaluation limit`);
   } catch (error: unknown) {
+    if (__BEHAVON_INSPECTOR__) {
+      if (!activeAttemptCounted) recordEvaluationCount(instance);
+      if (activeAttemptDraft !== undefined) completeDraftEvaluation(activeAttemptDraft, "error", error);
+      drainRenderPhaseCauses(instance);
+    }
     if (transaction.failureOwner === undefined) transaction.failureOwner = instance;
     throw error;
   } finally {
     currentContext = previousContext;
+    lastCreatedVersion = previousLastCreatedVersion;
     instance.evaluating = false;
   }
 }
 
-function assertTransactionOwnersCommittable(transaction: EvaluationTransaction): void {
-  for (const draft of transaction.order) {
-    assertModelDraftCommittable(transaction, draft);
-    for (const hook of draft.hooks) {
-      if (hook.kind === "model" && (
-        hook.target.status === "disposing" || hook.target.status === "disposed"
-      )) {
-        transaction.failureOwner = draft.instance;
-        throw new Error(
-          `Behavon.useModel target Model#${hook.target.id} was disposed during evaluation`,
-        );
-      }
+function assertDraftCommittable(
+  transaction: EvaluationTransaction,
+  draft: ModelDraft,
+): void {
+  assertModelDraftCommittable(transaction, draft);
+  if (!draft.hasModelHooks) return;
+  for (const hook of draft.hooks) {
+    if (hook.kind === "model" && (
+      hook.target.status === "disposing" || hook.target.status === "disposed"
+    )) {
+      transaction.failureOwner = draft.instance;
+      throw new Error(
+        `Behavon.useModel target Model#${hook.target.id} was disposed during evaluation`,
+      );
     }
+  }
+}
+
+function assertTransactionOwnersCommittable(transaction: EvaluationTransaction): void {
+  if (transaction.order === undefined) {
+    if (transaction.soleDraft !== undefined) assertDraftCommittable(transaction, transaction.soleDraft);
+    return;
+  }
+  for (const draft of transaction.order) {
+    assertDraftCommittable(transaction, draft);
   }
 }
 
@@ -3030,113 +4675,174 @@ function assertProvisionalSnapshotCommittable(
   }
 }
 
+interface PendingSnapshotNotification { readonly before: unknown; operationId: number; ownerId: number; }
+// transaction.commit 이 진행되는 동안만 true 다. 그동안의 발행은 값만 바꾸고 알림을 아래 목록에 적는다.
+let deferringSnapshotNotifications = false;
+// 노드마다 한 칸. before 는 그 노드가 처음 미뤄졌을 때의 값, operationId 는 마지막 발행의 Inspector operation 이다.
+const pendingSnapshotNotifications = new Map<SnapshotNodeRecord, PendingSnapshotNotification>();
+function deliverSnapshotNotification(node: SnapshotNodeRecord, operationId: number, ownerId: number): void {
+  if (operationId !== 0) withOperationFrame(operationId, ownerId, () => notifySnapshotNode(node));
+  else notifySnapshotNode(node);
+}
+function notifySnapshotOrDefer(node: SnapshotNodeRecord, before: unknown, operationId: number, ownerId: number): void {
+  if (!deferringSnapshotNotifications) {
+    invokeUserFunction("useSnapshot subscriber notification", () => deliverSnapshotNotification(node, operationId, ownerId));
+    return;
+  }
+  const pending = pendingSnapshotNotifications.get(node);
+  if (pending === undefined) pendingSnapshotNotifications.set(node, { before, operationId, ownerId });
+  else { pending.operationId = operationId; pending.ownerId = ownerId; }
+}
+// commit 을 실행하고, 끝난 뒤(정상이든 오류든) 미뤄 둔 알림을 노드마다 한 번 보낸다.
+// 이미 미루는 중이면(바깥 commit 의 Effect 안에서 불린 commit) 바깥 commit 에 맡긴다.
+function runCommitWithDeferredSnapshotNotifications(commit: () => void): void {
+  if (deferringSnapshotNotifications) { commit(); return; }
+  deferringSnapshotNotifications = true;
+  let errors: unknown[] | undefined;
+  try { commit(); } catch (error: unknown) { errors = [error]; } finally { deferringSnapshotNotifications = false; }
+  // 목록은 하나를 함께 쓴다. 알림 도중 listener 가 다른 commit 을 끝내면 그 commit 이 남은 칸까지 보내고,
+  // 이 반복은 남은 것이 없어 끝난다. 그래서 한 노드가 같은 값으로 두 번 불리지 않는다.
+  for (const [node, pending] of pendingSnapshotNotifications) {
+    pendingSnapshotNotifications.delete(node);
+    if (Object.is(node.current, pending.before)) continue;
+    try { deliverSnapshotNotification(node, pending.operationId, pending.ownerId); }
+    catch (error: unknown) { (errors ??= []).push(error); }
+  }
+  if (errors === undefined) return;
+  if (errors.length === 1) throw errors[0];
+  const flattened: unknown[] = [];
+  for (const error of errors) {
+    if (error instanceof AggregateError) flattened.push(...error.errors);
+    else flattened.push(error);
+  }
+  throw projectCommitPhaseErrors(flattened);
+}
 function commitTransaction(
   transaction: EvaluationTransaction,
   afterActivation?: () => void,
+  // True only when the caller ran the owner check itself and nothing ran since.
+  ownersChecked = false,
 ): void {
-  assertTransactionOwnersCommittable(transaction);
-  for (const lease of transaction.provisionalSnapshots) {
-    if (lease.status === "provisional") assertProvisionalSnapshotCommittable(transaction, lease);
+  if (!ownersChecked) assertTransactionOwnersCommittable(transaction);
+  if (transaction.provisionalSnapshots !== undefined) {
+    for (const lease of transaction.provisionalSnapshots) {
+      if (lease.status === "provisional") assertProvisionalSnapshotCommittable(transaction, lease);
+    }
   }
+  if (__BEHAVON_INSPECTOR__) completeTransactionEvaluations(transaction, "commit");
 
-  const changedEffects: EffectActivation[] = [];
-  const cleanupSources: CommitPhaseCleanupSource[] = [];
-  const observersToSchedule = new Set<RuntimeModelInstance>();
-  const futureTransitions: Array<readonly [FutureCell, FutureTransition]> = [];
-  const endedModelRelations: Array<readonly [ModelInputOperationTarget, ModelObservationCell]> = [];
+  const observing = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers();
+  let changedEffects: EffectActivation[] | undefined;
+  let cleanupSources: CommitPhaseCleanupSource[] | undefined;
+  let observersToSchedule: Set<RuntimeModelInstance> | undefined;
+  let futureTransitions: Array<readonly [FutureCell, FutureTransition]> | undefined;
+  let endedModelRelations: Array<readonly [ModelInputOperationTarget, ModelObservationCell]> | undefined;
+  const recordedOutputCauses = observing ? new Set<string>() : undefined;
+  let ruleChanges: Array<readonly [ModelDraft, RuleBindingsChange]> | undefined;
+  const commitOpByOwner = observing ? new Map<RuntimeModelInstance, number>() : undefined;
+  // Set while committing each draft's hooks. The later passes walk the same
+  // drafts again only for a kind of hook that this pass has seen.
+  let hasModelHooks = false;
+  let hasConnectHooks = false;
+  let hasSetupHooks = false;
 
-  for (const draft of transaction.order) {
+  let orderIndex = 0;
+  while (true) {
+    const draft = transactionDraftAt(transaction, orderIndex++);
+    if (draft === undefined) break;
     const instance = draft.instance;
     const previousOutput = instance.output;
-    const committedHooks: HookCell[] = [];
+    // The committed cells in Hook order. A new array is built only from the first
+    // position where they differ from the array the instance already holds.
+    const previousHooks = instance.hooks;
+    let committedHooks: HookCell[] | undefined;
+    let committedCount = 0;
     for (const hook of draft.hooks) {
       switch (hook.kind) {
         case "state":
           mutableObserver.commit(hook.cell, hook.value, hook.consumed);
-          committedHooks.push(hook.cell);
           break;
         case "reducer":
           mutableObserver.commit(hook.cell, hook.value, hook.consumed);
-          committedHooks.push(hook.cell);
           break;
         case "arrayState":
           mutableObserver.commit(hook.cell, hook.value, hook.consumed);
           hook.cell.hasCommitted = true;
-          committedHooks.push(hook.cell);
           break;
         case "mutable":
-          committedHooks.push(hook.cell);
           break;
         case "memo":
+          if (hook.commitRules !== undefined) {
+            const change = hook.commitRules(observing);
+            // The Model has no commit operation yet. The event goes out with the connection changes.
+            if (__BEHAVON_INSPECTOR__ && change !== undefined) (ruleChanges ??= []).push([draft, change]);
+          }
+          delete hook.commitRules;
           hook.cell.value = hook.value;
           hook.cell.dependencies = hook.dependencies;
-          committedHooks.push(hook.cell);
           break;
         case "callback":
           hook.cell.version = hook.version;
           hook.cell.dependencies = hook.dependencies;
-          committedHooks.push(hook.cell);
           break;
         case "effect":
           if (hook.changed && hook.cell.cleanup !== undefined) {
-            cleanupSources.push({ kind: "effect", cell: hook.cell, lease: hook.cell.cleanup });
+            (cleanupSources ??= []).push({ kind: "effect", cell: hook.cell, lease: hook.cell.cleanup });
           }
           hook.cell.effect = hook.effect;
           hook.cell.dependencies = hook.dependencies;
-          committedHooks.push(hook.cell);
           if (hook.changed) {
+            hasSetupHooks = true;
             const attempt: EffectActivationAttempt = {
               generation: hook.cell.nextAttemptGeneration,
               status: "pending",
             };
             hook.cell.nextAttemptGeneration += 1;
             hook.cell.attempt = attempt;
-            changedEffects.push({ cell: hook.cell, attempt });
+            (changedEffects ??= []).push({ cell: hook.cell, attempt });
           }
           break;
         case "externalStore":
           if (hook.subscriptionChanged && hook.cell.subscription !== undefined) {
-            cleanupSources.push({
+            (cleanupSources ??= []).push({
               kind: "externalStore",
               cell: hook.cell,
               lease: hook.cell.subscription,
             });
           }
+          if (hook.subscriptionChanged) hasSetupHooks = true;
           hook.cell.subscribe = hook.subscribe;
           hook.cell.getSnapshot = hook.getSnapshot;
           hook.cell.value = hook.value;
-          committedHooks.push(hook.cell);
           break;
         case "resource":
           hook.cell.input = hook.input;
-          transaction.provisionalResources.delete(hook.cell);
-          committedHooks.push(hook.cell);
+          transaction.provisionalResources?.delete(hook.cell);
           break;
         case "machine":
-          transaction.provisionalMachines.delete(hook.cell);
-          committedHooks.push(hook.cell);
+          transaction.provisionalMachines?.delete(hook.cell);
           break;
         case "future": {
           hook.cell.factory = hook.factory;
-          transaction.provisionalFutures.delete(hook.cell);
+          transaction.provisionalFutures?.delete(hook.cell);
           hook.cell.snapshot = hook.snapshot;
-          committedHooks.push(hook.cell);
           const transition = hook.cell.transition;
           if (transition !== undefined && transition.version === hook.transitionVersion) {
-            futureTransitions.push([hook.cell, transition]);
+            (futureTransitions ??= []).push([hook.cell, transition]);
           }
           break;
         }
         case "model": {
+          hasModelHooks = true;
           const relation = hook.relation;
           if (relation.status === "pending") {
             const previous = hook.cell.relation;
             if (previous !== relation) {
               // The previous relation stays usable until this commit's cleanups have run.
-              if (hook.cell.target.observers.delete(hook.cell)) {
+              if (hook.cell.target.observers?.delete(hook.cell)) {
                 holdReleasedModelTarget(hook.cell.target, hook.cell);
               }
-              endedModelRelations.push([previous, hook.cell]);
+              (endedModelRelations ??= []).push([previous, hook.cell]);
               hook.cell.relation = relation;
             }
             hook.cell.target = hook.target;
@@ -3144,124 +4850,365 @@ function commitTransaction(
             relation.status = "active";
           }
           hook.cell.output = hook.output;
-          hook.target.observers.add(hook.cell);
+          (hook.target.observers ??= new Set()).add(hook.cell);
           if (heldModelTargets.get(hook.target) === hook.cell) heldModelTargets.delete(hook.target);
-          committedHooks.push(hook.cell);
           break;
         }
         case "usePort":
           hook.cell.target = hook.target;
-          committedHooks.push(hook.cell);
           break;
-        case "connect":
-          hook.cell.record.source = hook.source;
-          hook.cell.record.destination = hook.destination;
-          committedHooks.push(hook.cell);
+        case "connect": {
+          hasConnectHooks = true;
+          const record = hook.cell.record;
+          if (hook.listener) record.listener = hook.listener;
+          const previousSource = record.source;
+          const previousDestination = record.destination;
+          const retargetedSource = record.status === "active" && (
+            previousSource?.model !== hook.source.model || previousSource.name !== hook.source.name
+          );
+          const retargetedDestination = hook.destination !== null && record.status === "active" && (
+            previousDestination?.model !== hook.destination.model || previousDestination.name !== hook.destination.name
+          );
+          if ((retargetedSource || retargetedDestination) && previousSource !== null && previousDestination !== null) {
+            hook.retargetedFrom = { source: previousSource, destination: previousDestination };
+          }
+          if (retargetedSource) removeIndexedConnection(previousSource, record);
+          const movedDestination = record.status === "active" && previousDestination?.model !== hook.destination?.model;
+          if (movedDestination) unlinkInboundConnection(previousDestination, record);
+          record.source = hook.source;
+          record.destination = hook.destination;
+          if (retargetedSource) addIndexedConnection(record);
+          if (movedDestination) linkInboundConnection(record);
           break;
+        }
         case "snapshot":
           if (hook.cell.lease.status === "provisional") {
             commitSnapshotOwner(hook.family);
             hook.cell.lease.status = "active";
-            transaction.provisionalSnapshots.delete(hook.cell.lease);
+            transaction.provisionalSnapshots?.delete(hook.cell.lease);
           }
           hook.cell.root = hook.root;
           hook.cell.family = hook.family;
-          committedHooks.push(hook.cell);
           break;
         case "signal":
         case "slot":
           hook.cell.name = hook.name;
           hook.cell.callback = hook.callback;
-          committedHooks.push(hook.cell);
+          hook.cell.draft = hook;
           break;
         case "export":
-          committedHooks.push(hook.cell);
           break;
       }
+      if (committedHooks !== undefined) committedHooks.push(hook.cell);
+      else if (previousHooks[committedCount] !== hook.cell) {
+        committedHooks = previousHooks.slice(0, committedCount);
+        committedHooks.push(hook.cell);
+      }
+      committedCount += 1;
+    }
+    if (committedHooks === undefined && committedCount !== previousHooks.length) {
+      committedHooks = previousHooks.slice(0, committedCount);
     }
     instance.input = draft.input;
     instance.inputQueue.splice(0, draft.inputConsumed);
     instance.output = draft.output;
-    instance.hooks = committedHooks;
-    instance.endpoints = draft.endpoints;
-    instance.exports = draft.exports;
+    instance.hooks = committedHooks ?? previousHooks;
+    const fastLayout = draft.portLayout;
+    if (fastLayout !== undefined) {
+      if (draft.hasEndpointChanges) commitFastPathEndpoints(instance, draft, fastLayout);
+    } else {
+      instance.endpoints = draft.endpoints as Map<string, EndpointRecord>;
+      instance.exports = draft.exports as Map<string, unknown>;
+      instance.committedPortLayout = buildCommittedPortLayout(draft);
+    }
     instance.status = "active";
-    if (!Object.is(previousOutput, draft.output)) {
+    if (__BEHAVON_INSPECTOR__) recordCommitCount(instance);
+    const outputChanged = !Object.is(previousOutput, draft.output);
+    let commitOpId = 0;
+    if (observing) {
+      commitOpId = allocateOperationId();
+      setDraftCommitOperation(draft, commitOpId);
+      commitOpByOwner?.set(instance, commitOpId);
+      const evalInfo = getDraftEvalOperation(draft);
+      const parentOperationId = currentOperationId();
+      const modelName = getInstanceInspectionMeta(instance)?.modelName ?? (instance.model.name || "AnonymousModel");
+      const reason = currentInspectionReason();
+      const causes: ExecutionCause[] = evalInfo !== undefined
+        ? [{
+            kind: "evaluation",
+            operationId: evalInfo.operationId,
+            modelId: instance.id,
+            attempt: evalInfo.attempt,
+            ...(reason !== undefined ? { reason } : {}),
+          }]
+        : [];
+      emitInspectionEvent({
+        type: "model-committed",
+        modelId: instance.id,
+        modelName,
+        evaluationOperationId: evalInfo?.operationId ?? commitOpId,
+        input: draft.input,
+        previousOutput,
+        output: draft.output,
+        outputChanged,
+        operationId: commitOpId,
+        ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+        causes,
+      });
+    }
+    if (outputChanged && instance.observers !== undefined) {
       for (const observer of instance.observers) {
-        if (observer.owner.status === "active") observersToSchedule.add(observer.owner);
+        if (observer.owner.status === "active") {
+          (observersToSchedule ??= new Set()).add(observer.owner);
+          if (observing) {
+            const pairKey = `${observer.owner.id}:${instance.id}`;
+            recordedOutputCauses?.add(pairKey);
+            const hookIdx = observer.owner.hooks.indexOf(observer);
+            const reason = currentInspectionReason();
+            pushPendingCause(observer.owner, {
+              kind: "model-output",
+              operationId: commitOpId,
+              sourceModelId: instance.id,
+              ...(hookIdx >= 0 ? { hookIndex: hookIdx } : {}),
+              previousOutput,
+              nextOutput: draft.output,
+              ...(reason !== undefined ? { reason } : {}),
+            });
+          }
+        }
       }
     }
   }
   transaction.phase = "committed";
 
-  for (const draft of transaction.order) {
-    for (const hook of draft.hooks) {
-      if (
-        hook.kind === "model" &&
-        hook.target.status === "active" &&
-        !Object.is(hook.output, hook.target.output)
-      ) observersToSchedule.add(hook.cell.owner);
+  if (hasModelHooks) {
+    let modelOrderIndex = 0;
+    while (true) {
+      const draft = transactionDraftAt(transaction, modelOrderIndex++);
+      if (draft === undefined) break;
+      for (const hook of draft.hooks) {
+        if (
+          hook.kind === "model" &&
+          hook.target.status === "active" &&
+          !Object.is(hook.output, hook.target.output)
+        ) {
+          (observersToSchedule ??= new Set()).add(hook.cell.owner);
+          if (observing) {
+            const pairKey = `${hook.cell.owner.id}:${hook.target.id}`;
+            if (!recordedOutputCauses?.has(pairKey)) {
+              recordedOutputCauses?.add(pairKey);
+              const targetCommitOpId = commitOpByOwner?.get(hook.target) ?? currentOrAllocatedOperationId();
+              const hookIdx = hook.cell.owner.hooks.indexOf(hook.cell);
+              const reason = currentInspectionReason();
+              pushPendingCause(hook.cell.owner, {
+                kind: "model-output",
+                operationId: targetCommitOpId,
+                sourceModelId: hook.target.id,
+                ...(hookIdx >= 0 ? { hookIndex: hookIdx } : {}),
+                previousOutput: hook.output,
+                nextOutput: hook.target.output,
+                ...(reason !== undefined ? { reason } : {}),
+              });
+            }
+          }
+        }
+      }
     }
   }
-  for (const observer of observersToSchedule) scheduleModel(observer, true);
+  if (observersToSchedule !== undefined) {
+    for (const observer of observersToSchedule) scheduleModel(observer, true);
+  }
 
-  for (const draft of transaction.order) {
-    for (const hook of draft.hooks) {
-      if (hook.kind !== "connect") continue;
-      const record = hook.cell.record;
-      if (
-        record.status === "provisional"
-      ) {
-        record.status = "active";
-        activeConnections.add(record);
+  if (__BEHAVON_INSPECTOR__ && ruleChanges !== undefined) {
+    for (const [draft, change] of ruleChanges) {
+      emitInspectionEvent({
+        type: "rule-bindings-changed",
+        modelId: draft.instance.id,
+        ...change,
+        operationId: getDraftCommitOperation(draft) ?? allocateOperationId(),
+        causes: [],
+      });
+    }
+  }
+
+  if (hasConnectHooks) {
+    let connectOrderIndex = 0;
+    while (true) {
+      const draft = transactionDraftAt(transaction, connectOrderIndex++);
+      if (draft === undefined) break;
+      for (const hook of draft.hooks) {
+        if (hook.kind !== "connect") continue;
+        const record = hook.cell.record;
+        if (
+          record.status === "provisional"
+        ) {
+          record.status = "active";
+          activeConnections.add(record);
+          record.activationOrder = nextConnectionActivationOrder++;
+          addIndexedConnection(record);
+          linkInboundConnection(record);
+          if (observing && record.source !== null && record.destination !== null) {
+            const ownerCommitOpId = getDraftCommitOperation(draft);
+            const connOpId = allocateOperationId();
+            emitInspectionEvent({
+              type: "connection-changed",
+              modelId: record.owner.id,
+              connectionId: record.id,
+              ownerModelId: record.owner.id,
+              sourceModelId: record.source.model.id,
+              signal: record.source.name,
+              destinationModelId: record.destination.model.id,
+              slot: record.destination.name,
+              change: "connected",
+              status: record.status,
+              operationId: connOpId,
+              ...(ownerCommitOpId !== undefined ? { parentOperationId: ownerCommitOpId } : {}),
+              causes: [],
+            });
+          }
+        } else if (
+          observing &&
+          hook.retargetedFrom !== undefined &&
+          record.status === "active" &&
+          record.source !== null &&
+          record.destination !== null
+        ) {
+          const ownerCommitOpId = getDraftCommitOperation(draft);
+          const disconnectOpId = allocateOperationId();
+          emitInspectionEvent({
+            type: "connection-changed",
+            modelId: record.owner.id,
+            connectionId: record.id,
+            ownerModelId: record.owner.id,
+            sourceModelId: hook.retargetedFrom.source.model.id,
+            signal: hook.retargetedFrom.source.name,
+            destinationModelId: hook.retargetedFrom.destination.model.id,
+            slot: hook.retargetedFrom.destination.name,
+            change: "disconnected",
+            status: record.status,
+            operationId: disconnectOpId,
+            ...(ownerCommitOpId !== undefined ? { parentOperationId: ownerCommitOpId } : {}),
+            causes: [],
+          });
+          const connectOpId = allocateOperationId();
+          emitInspectionEvent({
+            type: "connection-changed",
+            modelId: record.owner.id,
+            connectionId: record.id,
+            ownerModelId: record.owner.id,
+            sourceModelId: record.source.model.id,
+            signal: record.source.name,
+            destinationModelId: record.destination.model.id,
+            slot: record.destination.name,
+            change: "connected",
+            status: record.status,
+            operationId: connectOpId,
+            ...(ownerCommitOpId !== undefined ? { parentOperationId: ownerCommitOpId } : {}),
+            causes: [],
+          });
+        }
       }
     }
   }
 
   afterActivation?.();
 
-  const pass: CommitPhasePass = { cleanups: [], setups: [], failures: [], finalizations: [] };
-  for (const source of cleanupSources) {
-    if (source.kind === "effect") {
-      pass.cleanups.push({
-        owner: source.cell.owner,
-        run: () => consumeEffectCleanup(source.cell, source.lease),
-      });
-    } else {
-      pass.cleanups.push({
-        owner: source.cell.owner,
-        run: () => consumeExternalStoreLease(source.cell, source.lease),
-      });
-    }
-  }
-  for (const draft of transaction.order) {
-    for (const hook of draft.hooks) {
-      if (hook.kind === "externalStore" && hook.subscriptionChanged) {
-        pass.setups.push({ owner: hook.cell.owner, run: () => activateExternalStore(hook.cell, true) });
-      } else if (hook.kind === "effect" && hook.changed) {
-        const activation = changedEffects.find((candidate) => candidate.cell === hook.cell);
-        if (activation !== undefined) {
-          pass.setups.push({
-            owner: hook.cell.owner,
-            run: () => activateEffect(hook.cell, activation.attempt),
+  let pass: CommitPhasePass | undefined;
+  if (cleanupSources !== undefined || hasSetupHooks) {
+    pass = { cleanups: undefined, setups: undefined, failures: undefined, finalizations: undefined };
+    if (cleanupSources !== undefined) {
+      const cleanups: CommitPhaseOperation[] = [];
+      for (const source of cleanupSources) {
+        if (source.kind === "effect") {
+          const parentCommitOpId = commitOpByOwner?.get(source.cell.owner);
+          cleanups.push({
+            owner: source.cell.owner,
+            run: () => consumeEffectCleanup(source.cell, source.lease, parentCommitOpId),
+          });
+        } else {
+          cleanups.push({
+            owner: source.cell.owner,
+            run: () => consumeExternalStoreLease(source.cell, source.lease),
           });
         }
       }
+      pass.cleanups = cleanups;
+    }
+    // Replay the same draft/hook order as the commit pass. Keep its captured
+    // attempts even if a nested commit replaces a cell's current attempt.
+    if (hasSetupHooks) {
+      const setups: CommitPhaseOperation[] = [];
+      let effectIndex = 0;
+      let setupOrderIndex = 0;
+      while (true) {
+        const draft = transactionDraftAt(transaction, setupOrderIndex++);
+        if (draft === undefined) break;
+        for (const hook of draft.hooks) {
+          if (hook.kind === "externalStore" && hook.subscriptionChanged) {
+            setups.push({ owner: hook.cell.owner, run: () => activateExternalStore(hook.cell, true) });
+          } else if (hook.kind === "effect" && hook.changed) {
+            const activation = (changedEffects as EffectActivation[])[effectIndex++];
+            const parentCommitOpId = commitOpByOwner?.get(activation.cell.owner);
+            setups.push({
+              owner: activation.cell.owner,
+              run: () => activateEffect(activation.cell, activation.attempt, parentCommitOpId),
+            });
+          }
+        }
+      }
+      pass.setups = setups;
     }
   }
-  try {
-    runCommitPhasePass(pass);
-  } finally {
-    for (const [relation, cell] of endedModelRelations) endModelRelation(relation, cell);
+  let commitErrors: unknown[] | undefined;
+  if (pass !== undefined || endedModelRelations !== undefined || futureTransitions !== undefined) {
+    try {
+      if (pass !== undefined) runCommitPhasePass(pass);
+    } catch (error: unknown) {
+      (commitErrors ??= []).push(error);
+    } finally {
+      if (endedModelRelations !== undefined) {
+        for (const [relation, cell] of endedModelRelations) endModelRelation(relation, cell);
+      }
+      if (futureTransitions !== undefined) {
+        for (const [cell, transition] of futureTransitions) {
+          try {
+            publishFutureTransition(cell, transition);
+          } catch (error: unknown) {
+            (commitErrors ??= []).push(error);
+          }
+        }
+      }
+      if (transaction.newInstances !== undefined) {
+        for (const instance of transaction.newInstances) {
+          if (!isScheduledModel(instance)) instance.scheduled = false;
+        }
+      }
+      if (hasScheduledModels() && dispatchDepth === 0 && !flushing) queueFlush();
+    }
+  } else {
+    if (transaction.newInstances !== undefined) {
+      for (const instance of transaction.newInstances) {
+        if (!isScheduledModel(instance)) instance.scheduled = false;
+      }
+    }
+    if (hasScheduledModels() && dispatchDepth === 0 && !flushing) queueFlush();
   }
-
-  for (const [cell, transition] of futureTransitions) publishFutureTransition(cell, transition);
-
-  for (const instance of transaction.newInstances) instance.scheduled = false;
-  if (scheduledModels.size > 0 && dispatchDepth === 0 && !flushing) queueFlush();
+  if (commitErrors !== undefined && commitErrors.length > 0) {
+    if (commitErrors.length === 1) throw commitErrors[0];
+    const flattened: unknown[] = [];
+    for (const error of commitErrors) {
+      if (error instanceof AggregateError) flattened.push(...error.errors);
+      else flattened.push(error);
+    }
+    throw projectCommitPhaseErrors(flattened);
+  }
 }
 
-function activateEffect(cell: EffectCell, attempt: EffectActivationAttempt): void {
+function activateEffect(
+  cell: EffectCell,
+  attempt: EffectActivationAttempt,
+  causeCommitOpId?: number,
+): void {
   if (!isCurrentEffectAttempt(cell, attempt)) {
     attempt.status = "skipped";
     return;
@@ -3271,13 +5218,48 @@ function activateEffect(cell: EffectCell, attempt: EffectActivationAttempt): voi
     attempt.status = "skipped";
     return;
   }
+
+  if (__BEHAVON_INSPECTOR__) recordEffectExecution(cell);
+  const observing = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers();
+  const effectOpId = observing ? allocateOperationId() : 0;
+  const effectStart = observing ? inspectionNow() : 0;
+  const parentOperationId = observing ? (causeCommitOpId ?? currentOperationId()) : undefined;
+  const hookIndex = observing ? findInspectionHookIndex(cell.owner, cell) : -1;
 
   let cleanup: void | (() => void);
   try {
-    cleanup = invokeUserFunction("useEffect setup", cell.effect);
+    cleanup = effectOpId !== 0
+      ? withOperationFrame(effectOpId, cell.owner.id, () => invokeUserFunction("useEffect setup", cell.effect))
+      : invokeUserFunction("useEffect setup", cell.effect);
   } catch (error: unknown) {
     attempt.status = "setupFailed";
+    if (effectOpId !== 0) {
+      emitInspectionEvent({
+        type: "effect-executed",
+        modelId: cell.owner.id,
+        hookIndex,
+        phase: "setup",
+        durationMs: Math.max(0, inspectionNow() - effectStart),
+        error,
+        operationId: effectOpId,
+        ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+        causes: [],
+      });
+    }
     throw error;
+  }
+
+  if (effectOpId !== 0) {
+    emitInspectionEvent({
+      type: "effect-executed",
+      modelId: cell.owner.id,
+      hookIndex,
+      phase: "setup",
+      durationMs: Math.max(0, inspectionNow() - effectStart),
+      operationId: effectOpId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: [],
+    });
   }
 
   attempt.status = "applied";
@@ -3292,16 +5274,56 @@ function activateEffect(cell: EffectCell, attempt: EffectActivationAttempt): voi
     status: "active",
   };
   if (!isCurrentEffectAttempt(cell, attempt)) {
-    consumeEffectCleanup(cell, lease);
+    consumeEffectCleanup(cell, lease, causeCommitOpId);
     return;
   }
   cell.cleanup = lease;
 }
 
-function consumeEffectCleanup(cell: EffectCell, lease: EffectCleanupLease): void {
+function consumeEffectCleanup(
+  cell: EffectCell,
+  lease: EffectCleanupLease,
+  causeCommitOpId?: number,
+): void {
   if (lease.status === "released") return;
+  const observing = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers();
+  const hookIndex = observing ? findInspectionHookIndex(cell.owner, cell) : -1;
   releaseEffectCleanupLease(cell, lease);
-  invokeUserFunction("useEffect cleanup", lease.cleanup);
+  if (!observing) {
+    invokeUserFunction("useEffect cleanup", lease.cleanup);
+    return;
+  }
+  const cleanupOpId = allocateOperationId();
+  const cleanupStart = inspectionNow();
+  const parentOperationId = causeCommitOpId ?? currentOperationId();
+  try {
+    withOperationFrame(cleanupOpId, cell.owner.id, () => {
+      invokeUserFunction("useEffect cleanup", lease.cleanup);
+    });
+  } catch (error: unknown) {
+    emitInspectionEvent({
+      type: "effect-executed",
+      modelId: cell.owner.id,
+      hookIndex,
+      phase: "cleanup",
+      durationMs: Math.max(0, inspectionNow() - cleanupStart),
+      error,
+      operationId: cleanupOpId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: [],
+    });
+    throw error;
+  }
+  emitInspectionEvent({
+    type: "effect-executed",
+    modelId: cell.owner.id,
+    hookIndex,
+    phase: "cleanup",
+    durationMs: Math.max(0, inspectionNow() - cleanupStart),
+    operationId: cleanupOpId,
+    ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+    causes: [],
+  });
 }
 
 function releaseEffectCleanupLease(cell: EffectCell, lease: EffectCleanupLease): void {
@@ -3334,7 +5356,25 @@ function activateExternalStore(cell: ExternalStoreCell, changed: boolean): void 
     } catch {
       // A changed-check failure requests an authoritative evaluation read.
     }
-    if (changedSnapshot) scheduleModel(operationTarget.owner, true);
+    if (changedSnapshot) {
+      if (__BEHAVON_INSPECTOR__ && hasInspectionSubscribers()) {
+        const hookIndex = findInspectionHookIndex(operationTarget.owner, activeCell);
+        const snapshotPath = getSnapshotNodeBySubscribe(activeCell.subscribe)?.path;
+        const externalSource = currentExternalCauseDescriptor();
+        const activeOpId = currentOperationId() ?? collectExternalUpstreamOperationIds(externalSource)[0];
+        const reason = currentInspectionReason();
+        pushPendingCause(operationTarget.owner, {
+          kind: "external-store",
+          ...(activeOpId !== undefined ? { operationId: activeOpId } : {}),
+          modelId: operationTarget.owner.id,
+          hookIndex,
+          ...(snapshotPath !== undefined ? { snapshotPath } : {}),
+          ...(externalSource !== undefined ? { externalSource } : {}),
+          ...(reason !== undefined ? { reason } : {}),
+        });
+      }
+      scheduleModel(operationTarget.owner, true);
+    }
   };
   registerRetainedOperationForTests(listener, operationTarget);
   const unsubscribe = invokeUserFunction(
@@ -3363,7 +5403,24 @@ function activateExternalStore(cell: ExternalStoreCell, changed: boolean): void 
   }
   subscription.status = "active";
   cell.generation = generation;
-  if (changedSnapshot) scheduleModel(cell.owner, true);
+  if (changedSnapshot) {
+    if (__BEHAVON_INSPECTOR__ && hasInspectionSubscribers()) {
+      const hookIndex = findInspectionHookIndex(cell.owner, cell);
+      const snapshotPath = getSnapshotNodeBySubscribe(cell.subscribe)?.path;
+      const externalSource = currentExternalCauseDescriptor();
+      const reason = currentInspectionReason();
+      pushPendingCause(cell.owner, {
+        kind: "external-store",
+        operationId: currentOrAllocatedOperationId(),
+        modelId: cell.owner.id,
+        hookIndex,
+        ...(snapshotPath !== undefined ? { snapshotPath } : {}),
+        ...(externalSource !== undefined ? { externalSource } : {}),
+        ...(reason !== undefined ? { reason } : {}),
+      });
+    }
+    scheduleModel(cell.owner, true);
+  }
 }
 
 function consumeExternalStoreLease(cell: ExternalStoreCell, subscription: ExternalStoreLease): void {
@@ -3387,20 +5444,37 @@ function releaseModelObservations(instance: RuntimeModelInstance): ModelObservat
   const released: ModelObservationCell[] = [];
   for (const hook of instance.hooks) {
     if (hook.kind !== "model") continue;
-    if (hook.target.observers.delete(hook)) holdReleasedModelTarget(hook.target, hook);
+    if (hook.target.observers?.delete(hook)) holdReleasedModelTarget(hook.target, hook);
     released.push(hook);
   }
   return released;
 }
 
 function invalidateModelObservers(instance: RuntimeModelInstance): void {
+  if (instance.observers === undefined) {
+    heldModelTargets.delete(instance);
+    return;
+  }
   const observers = [...instance.observers];
   instance.observers.clear();
   heldModelTargets.delete(instance);
+  const observing = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers();
+  const opId = observing ? currentOrAllocatedOperationId() : 0;
+  const reason = observing ? currentInspectionReason() : undefined;
   for (const observer of observers) {
     // The target is gone, so nothing is left for the relation's setter to reach.
     endModelRelation(observer.relation, observer);
-    if (observer.owner.status === "active") scheduleModel(observer.owner, true);
+    if (observer.owner.status === "active") {
+      if (observing) {
+        pushPendingCause(observer.owner, {
+          kind: "model-disposed",
+          operationId: opId,
+          sourceModelId: instance.id,
+          ...(reason !== undefined ? { reason } : {}),
+        });
+      }
+      scheduleModel(observer.owner, true);
+    }
   }
 }
 
@@ -3410,23 +5484,28 @@ function runCommitPhaseOperation(operation: CommitPhaseOperation, pass: CommitPh
   try {
     operation.run();
   } catch (error: unknown) {
-    pass.failures.push({ owner: operation.owner, error });
+    (pass.failures ??= []).push({ owner: operation.owner, error });
   } finally {
     currentCommitPhasePass = previousPass;
   }
 }
 
 function runCommitPhasePass(pass: CommitPhasePass): void {
-  for (const operation of pass.cleanups) runCommitPhaseOperation(operation, pass);
-  for (const operation of pass.setups) runCommitPhaseOperation(operation, pass);
+  if (pass.cleanups !== undefined) {
+    for (const operation of pass.cleanups) runCommitPhaseOperation(operation, pass);
+  }
+  if (pass.setups !== undefined) {
+    for (const operation of pass.setups) runCommitPhaseOperation(operation, pass);
+  }
   try {
-    routeCommitPhaseFailures(pass.failures);
+    if (pass.failures !== undefined) routeCommitPhaseFailures(pass.failures);
   } finally {
     finalizeCommitPhaseInstances(pass);
   }
 }
 
 function finalizeCommitPhaseInstances(pass: CommitPhasePass): void {
+  if (pass.finalizations === undefined || pass.finalizations.length === 0) return;
   for (const instance of new Set(pass.finalizations)) finalizeDisposedInstance(instance);
   pass.finalizations.splice(0);
 }
@@ -3435,22 +5514,19 @@ function collectCommitPhaseDisposal(instance: RuntimeModelInstance, pass: Commit
   if (instance.status === "disposed" || instance.status === "disposing") return;
   rollbackTransactionRootsOwnedBy(instance);
   instance.status = "disposing";
-  scheduledModels.delete(instance);
+  removeScheduledModel(instance);
   instance.scheduled = false;
   instance.independentActivationRequired = false;
   const releasedObservations = releaseModelObservations(instance);
   invalidateModelObservers(instance);
 
-  for (const record of [...activeConnections]) {
-    if (record.owner === instance) invalidateConnection(record, "ownerDisposed");
-    else if (record.source?.model === instance || record.destination?.model === instance) {
-      invalidateConnection(record, "invalid");
-    }
-  }
+  invalidateModelConnections(instance);
 
+  const effects: { cell: EffectCell; cleanup: EffectCleanupLease }[] = [];
   const resources: ResourceCell[] = [];
   const futures: FutureCell[] = [];
   const machines: MachineCell[] = [];
+  const snapshots: SnapshotCell[] = [];
   for (const hook of instance.hooks) {
     if (hook.kind === "externalStore") {
       hook.generation = hook.nextGeneration;
@@ -3458,7 +5534,7 @@ function collectCommitPhaseDisposal(instance: RuntimeModelInstance, pass: Commit
       const subscription = hook.subscription;
       hook.subscription = undefined;
       if (subscription !== undefined && subscription.status !== "released") {
-        pass.cleanups.push({
+        (pass.cleanups ??= []).push({
           owner: instance,
           run: () => consumeExternalStoreLease(hook, subscription),
         });
@@ -3471,32 +5547,57 @@ function collectCommitPhaseDisposal(instance: RuntimeModelInstance, pass: Commit
     } else if (hook.kind === "machine") {
       machines.push(hook);
     } else if (hook.kind === "effect" && hook.cleanup !== undefined) {
-      const cleanup = hook.cleanup;
-      pass.cleanups.push({
-        owner: instance,
-        run: () => consumeEffectCleanup(hook, cleanup),
-      });
+      effects.push({ cell: hook, cleanup: hook.cleanup });
     } else if (hook.kind === "snapshot" && hook.lease.status === "active") {
-      hook.lease.status = "released";
-      releaseSnapshotOwner(hook.family);
+      snapshots.push(hook);
     }
   }
 
+  for (const { cell, cleanup } of effects) {
+    (pass.cleanups ??= []).push({
+      owner: instance,
+      run: () => consumeEffectCleanup(cell, cleanup),
+    });
+  }
   for (const resource of resources) {
-    pass.cleanups.push({ owner: instance, run: () => disposeResourceCell(resource) });
+    (pass.cleanups ??= []).push({
+      owner: instance,
+      run: () => {
+        emitResourceOwnerDisposeAbort(resource);
+        disposeResourceCell(resource);
+      },
+    });
   }
   for (const future of futures) {
-    pass.cleanups.push({ owner: instance, run: () => disposeFutureCell(future) });
+    (pass.cleanups ??= []).push({
+      owner: instance,
+      run: () => {
+        emitFutureOwnerDisposeCancellations(future);
+        disposeFutureCell(future);
+      },
+    });
   }
   for (const machine of machines) {
-    pass.cleanups.push({ owner: instance, run: () => disposeMachineCell(machine) });
+    (pass.cleanups ??= []).push({ owner: instance, run: () => disposeMachineCell(machine) });
   }
-  // Last cleanup of this instance: its useModel setters stop working once its own cleanup has run.
-  pass.cleanups.push({ owner: instance, run: () => endModelRelations(releasedObservations) });
+  // Release snapshots, end useModel relations, and transition to "disposed" after all cleanups complete.
+  (pass.cleanups ??= []).push({
+    owner: instance,
+    run: () => {
+      for (const hook of snapshots) {
+        if (hook.lease.status === "active") {
+          hook.lease.status = "released";
+          releaseSnapshotOwner(hook.family);
+        }
+      }
+      endModelRelations(releasedObservations);
+      instance.endpoints = emptyModelMembers;
+      instance.committedPortLayout = undefined;
+      instance.status = "disposed";
+    },
+  });
 
-  instance.endpoints = new Map();
-  instance.status = "disposed";
-  pass.finalizations.push(instance);
+  (pass.finalizations ??= []).push(instance);
 }
 
 interface CommitPhaseFailureGroup {
@@ -3530,17 +5631,21 @@ function routeCommitPhaseFailures(failures: readonly CommitPhaseFailure[]): void
     if (group.processed) continue;
     group.processed = true;
     const disposalPass: CommitPhasePass = {
-      cleanups: [],
-      setups: [],
-      failures: [],
-      finalizations: [],
+      cleanups: undefined,
+      setups: undefined,
+      failures: undefined,
+      finalizations: undefined,
     };
     group.root.terminalError = projectCommitPhaseErrors(group.errors);
     group.root.hasTerminalError = true;
     try {
       collectCommitPhaseDisposal(group.root, disposalPass);
-      for (const operation of disposalPass.cleanups) runCommitPhaseOperation(operation, disposalPass);
-      for (const failure of disposalPass.failures) group.errors.push(failure.error);
+      if (disposalPass.cleanups !== undefined) {
+        for (const operation of disposalPass.cleanups) runCommitPhaseOperation(operation, disposalPass);
+      }
+      if (disposalPass.failures !== undefined) {
+        for (const failure of disposalPass.failures) group.errors.push(failure.error);
+      }
     } finally {
       finalizeCommitPhaseInstances(disposalPass);
     }
@@ -3558,9 +5663,50 @@ function routeCommitPhaseFailures(failures: readonly CommitPhaseFailure[]): void
   if (hasRootFailure) throw rootFailure;
 }
 
-function invalidateConnection(record: ConnectionRecord, status: ConnectionRecord["status"]): void {
-  if (record.status === "active") activeConnections.delete(record);
+// `stale`, when given, collects the source bucket of the connection instead of taking the connection
+// out of it; the caller sweeps the collected buckets.
+function invalidateConnection(
+  record: ConnectionRecord,
+  status: ConnectionRecord["status"],
+  stale?: Map<ConnectionRecord[], EndpointHandle>,
+): void {
+  const wasActive = record.status === "active";
+  if (wasActive) {
+    activeConnections.delete(record);
+    if (stale === undefined) removeIndexedConnection(record.source, record);
+    else {
+      const source = record.source;
+      const bucket = source?.model.outboundConnections?.get(source.name);
+      if (source !== null && bucket !== undefined) stale.set(bucket, source);
+    }
+    unlinkInboundConnection(record.destination, record);
+  }
   if (record.status === "provisional" || record.status === "active") record.status = status;
+  if (
+    wasActive &&
+    __BEHAVON_INSPECTOR__ &&
+    hasInspectionSubscribers() &&
+    record.source !== null &&
+    record.destination !== null
+  ) {
+    const parentOperationId = currentOperationId();
+    const opId = allocateOperationId();
+    emitInspectionEvent({
+      type: "connection-changed",
+      modelId: record.owner.id,
+      connectionId: record.id,
+      ownerModelId: record.owner.id,
+      sourceModelId: record.source.model.id,
+      signal: record.source.name,
+      destinationModelId: record.destination.model.id,
+      slot: record.destination.name,
+      change: "disconnected",
+      status: record.status,
+      operationId: opId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+  }
 }
 
 function disposeInstance(
@@ -3568,6 +5714,7 @@ function disposeInstance(
   publicCall: boolean,
   deferredFinalizations?: Set<RuntimeModelInstance>,
 ): void {
+  if (publicCall) requireOutsideRules();
   if (instance.status === "disposed" || instance.status === "disposing") {
     if (publicCall) throw new Error(`Behavon Model#${instance.id} dispose() called more than once`);
     return;
@@ -3576,36 +5723,27 @@ function disposeInstance(
   instance.status = "disposing";
   const transactionFinalizations = deferredFinalizations ?? (
     currentContext?.transaction.phase === "evaluating"
-      ? currentContext.transaction.deferredFinalizations
+      ? deferredFinalizationsOf(currentContext.transaction)
       : undefined
   );
-  scheduledModels.delete(instance);
+  removeScheduledModel(instance);
   instance.scheduled = false;
   instance.independentActivationRequired = false;
   const releasedObservations = releaseModelObservations(instance);
   invalidateModelObservers(instance);
 
-  for (const record of [...activeConnections]) {
-    if (record.owner === instance) invalidateConnection(record, "ownerDisposed");
-    else if (
-      record.source?.model === instance ||
-      record.destination?.model === instance
-    ) invalidateConnection(record, "invalid");
-  }
+  invalidateModelConnections(instance);
 
-  let firstError: unknown;
-  let failed = false;
+  const cleanupErrors: unknown[] = [];
   const capture = (operation: () => void): void => {
     try {
       operation();
     } catch (error: unknown) {
-      if (!failed) {
-        failed = true;
-        firstError = error;
-      }
+      cleanupErrors.push(error);
     }
   };
 
+  const externalStoreUnsubscribes: ExternalStoreLease[] = [];
   const resources: ResourceCell[] = [];
   const futures: FutureCell[] = [];
   const machines: MachineCell[] = [];
@@ -3617,7 +5755,7 @@ function disposeInstance(
       hook.subscription = undefined;
       if (subscription !== undefined && subscription.status !== "released") {
         subscription.status = "released";
-        capture(() => invokeUserFunction("useSyncExternalStore unsubscribe", subscription.unsubscribe));
+        externalStoreUnsubscribes.push(subscription);
       }
     } else if (hook.kind === "resource") {
       hook.operationTarget.cleanupWindow = true;
@@ -3629,13 +5767,27 @@ function disposeInstance(
     }
   }
 
+  for (const subscription of externalStoreUnsubscribes) {
+    capture(() => invokeUserFunction("useSyncExternalStore unsubscribe", subscription.unsubscribe));
+  }
+
   for (const hook of instance.hooks) {
     if (hook.kind === "effect" && hook.cleanup !== undefined) {
       capture(() => consumeEffectCleanup(hook, hook.cleanup as EffectCleanupLease));
     }
   }
-  for (const resource of resources) capture(() => disposeResourceCell(resource));
-  for (const future of futures) capture(() => disposeFutureCell(future));
+  for (const resource of resources) {
+    capture(() => {
+      emitResourceOwnerDisposeAbort(resource);
+      disposeResourceCell(resource);
+    });
+  }
+  for (const future of futures) {
+    capture(() => {
+      emitFutureOwnerDisposeCancellations(future);
+      disposeFutureCell(future);
+    });
+  }
   for (const machine of machines) capture(() => disposeMachineCell(machine));
   for (const hook of instance.hooks) {
     if (hook.kind === "snapshot" && hook.lease.status === "active") {
@@ -3646,80 +5798,145 @@ function disposeInstance(
   // The instance's own cleanup has run: its useModel setters stop working from here.
   endModelRelations(releasedObservations);
 
-  instance.endpoints = new Map();
+  instance.endpoints = emptyModelMembers;
+  instance.committedPortLayout = undefined;
   instance.status = "disposed";
   if (transactionFinalizations !== undefined) transactionFinalizations.add(instance);
-  else if (currentCommitPhasePass !== undefined) currentCommitPhasePass.finalizations.push(instance);
+  else if (currentCommitPhasePass !== undefined) (currentCommitPhasePass.finalizations ??= []).push(instance);
   else finalizeDisposedInstance(instance);
-  if (failed) throw firstError;
+  if (cleanupErrors.length === 1) throw cleanupErrors[0];
+  if (cleanupErrors.length > 1) throw new AggregateError(cleanupErrors, "Multiple Behavon disposal cleanup errors");
 }
 
 function transactionStart(
   id: TransactionId,
   lockTargets: readonly StateId<unknown>[],
 ): void {
+  requireOutsideRules();
   if (currentContext !== undefined) {
     throw new Error("Behavon.transaction.start cannot run while evaluating a Model");
   }
-  const identity = requireTransactionIdentity(id, "start");
-  const owner = requireTransactionOwner("start");
-  const ownerScopes = transactionScopes.get(identity) ?? new WeakMap<RuntimeModelInstance, RuntimeTransactionScope>();
-  if (ownerScopes.has(owner)) {
+  startTransactionScope(requireTransactionIdentity(id, "start"), lockTargets, "start");
+}
+
+function startTransactionScope(
+  identity: object,
+  lockTargets: readonly StateId<unknown>[],
+  apiName: "start" | "atomic",
+): RuntimeTransactionScope {
+  const owner = requireTransactionOwner(apiName);
+  if (findOwnedTransactionEntry(identity, owner) !== undefined) {
     throw new Error("Behavon.transaction.start cannot reuse a TransactionId in the same Model instance");
   }
   if (!Array.isArray(lockTargets)) {
-    throw new Error("Behavon.transaction.start requires an array of StateIds");
+    throw new Error(`Behavon.transaction.${apiName} requires an array of StateIds`);
   }
-  const cells = new Set<StateCell>();
+  let labels: object[] | undefined;
+  let cells: StateCell[] | undefined;
+  let cellSet: Set<StateCell> | undefined;
+  const stateApi = apiName === "start" ? "transaction.start" : "transaction.atomic";
   for (const target of lockTargets) {
-    const label = requireStateIdentity(target, "transaction.start");
-    const subject = mutableObserver.labeledSubject(owner, label);
+    const label = requireStateIdentity(target, stateApi);
+    const subject = mutableObserver.labeledSubject(owner, label) as StateCell | undefined;
     if (subject === undefined) {
-      throw new Error("Behavon.transaction.start StateId is not registered by this Model instance");
+      throw new Error(`Behavon.transaction.${apiName} StateId is not registered by this Model instance`);
     }
-    cells.add(subject as StateCell);
+    if (cells === undefined || labels === undefined) {
+      labels = [label];
+      cells = [subject];
+      continue;
+    }
+    if (cellSet !== undefined ? cellSet.has(subject) : cells.includes(subject)) continue;
+    labels.push(label);
+    cells.push(subject);
+    if (cellSet !== undefined) cellSet.add(subject);
+    else if (cells.length > smallLockListLength) cellSet = new Set(cells);
   }
 
   const parent = currentTransactionScope;
   if (parent !== undefined && parent.root.status !== "started") {
-    throw new Error("Behavon.transaction.start cannot join a completed root transaction");
+    throw new Error(`Behavon.transaction.${apiName} cannot join a completed root transaction`);
   }
   const root: RuntimeTransactionRoot = parent?.root ?? {
     status: "started",
     outer: undefined,
-    scopes: new Set(),
-    lockCounts: new Map(),
+    scopes: [],
+    cells: undefined,
+    writes: undefined,
+    deferred: undefined,
   };
-  for (const cell of cells) {
-    const lockRoot = mutableObserver.lockRoot(cell);
-    if (lockRoot !== undefined && lockRoot !== root) {
-      throw new Error("Behavon.transaction.start cannot relock a StateId held by another root transaction");
+  if (cells !== undefined) {
+    for (const cell of cells) {
+      const lockRoot = mutableObserver.lockRoot(cell);
+      if (lockRoot !== undefined && lockRoot !== root) {
+        throw new Error(`Behavon.transaction.${apiName} cannot relock a StateId held by another root transaction`);
+      }
     }
   }
 
   const scope: RuntimeTransactionScope = {
     identity,
     owner,
+    ownerKey: owner.transactionOwnerKey ??= createTransactionOwnerKey(),
     root,
-    locks: cells,
+    lockLabels: labels ?? noLockLabels,
+    locks: cells ?? noLockedCells,
+    lockSet: cellSet,
     status: "started",
+    wrote: false,
   };
   if (root.outer === undefined) root.outer = scope;
-  root.scopes.add(scope);
-  for (const cell of cells) {
-    mutableObserver.lock(cell, root);
-    root.lockCounts.set(cell, (root.lockCounts.get(cell) ?? 0) + 1);
+  root.scopes.push(scope);
+  if (cells !== undefined) {
+    for (const cell of cells) {
+      if (mutableObserver.lock(cell, root)) (root.cells ??= []).push(cell);
+    }
   }
-  ownerScopes.set(owner, scope);
-  transactionScopes.set(identity, ownerScopes);
-  registerTransactionScope(scope);
+  storeOwnedTransactionScope(scope);
+  scope.ownerKey.open.push(scope);
+  if (__BEHAVON_INSPECTOR__ && hasInspectionSubscribers()) {
+    const parentOperationId = currentOperationId();
+    const opId = allocateOperationId();
+    const startTime = inspectionNow();
+    setTransactionRootOperation(root, opId, startTime);
+    const lockedStates: LockedStateDescriptor[] = scope.locks.map((cell) => {
+      const hookIndex = findInspectionHookIndex(owner, cell);
+      const stateIdPath = cell.label !== undefined ? getStateIdentityPath(cell.label) : undefined;
+      return Object.freeze({
+        modelId: owner.id,
+        hookIndex,
+        ...(stateIdPath !== undefined ? { stateIdPath } : {}),
+      });
+    });
+    emitInspectionEvent({
+      type: "transaction-started",
+      modelId: owner.id,
+      transactionKey: getTransactionScopeKey(scope),
+      rootTransactionKey: getTransactionRootKey(root),
+      nested: scope !== root.outer,
+      lockedStates: Object.freeze(lockedStates),
+      operationId: opId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+  }
+  return scope;
 }
 
 function transactionRun<Value>(id: TransactionId, body: (access: TransactionAccess) => Value): Value {
+  requireOutsideRules();
   if (currentContext !== undefined) {
     throw new Error("Behavon.transaction.run cannot run while evaluating a Model");
   }
   const scope = requireOwnedTransactionScope(id, "run");
+  return runTransactionScope(scope, body, "run");
+}
+
+function runTransactionScope<Value>(
+  scope: RuntimeTransactionScope,
+  body: (access: TransactionAccess) => Value,
+  apiName: "run" | "atomic",
+): Value {
   if (scope.status !== "started" || scope.root.status !== "started") {
     throw new Error("Behavon.transaction.run requires an active TransactionId");
   }
@@ -3733,136 +5950,346 @@ function transactionRun<Value>(id: TransactionId, body: (access: TransactionAcce
     throw new Error("Behavon.transaction.run cannot overlap a different root transaction");
   }
   const previous = currentTransactionScope;
-  const access = createTransactionAccess(scope);
+  const access: TransactionRunAccess = { scope, open: true };
   currentTransactionScope = scope;
   try {
-    const result = invokeUserFunction("transaction.run body", () => body(access.api));
+    const api = createTransactionAccess(access);
+    const result = invokeUserFunction("transaction.run body", () => body(api));
     if (isThenable(result)) {
-      rollbackTransactionScope(scope);
-      throw new Error("Behavon.transaction.run requires a synchronous body");
+      const thenableError = new Error(`Behavon.transaction.${apiName} requires a synchronous body`);
+      rollbackTransactionScope(scope, "exception", thenableError);
+      throw thenableError;
     }
     return result;
   } catch (error: unknown) {
-    if (scope.root.status === "started") rollbackTransactionScope(scope);
+    if (scope.root.status === "started") rollbackTransactionScope(scope, "exception", error);
     throw error;
   } finally {
-    access.close();
+    access.open = false;
     currentTransactionScope = previous;
   }
 }
 
-// get and set reach only the states this scope locked, and only while its run body executes.
-function createTransactionAccess(scope: RuntimeTransactionScope): { readonly api: TransactionAccess; close(): void } {
-  let open = true;
-  const lockedCell = (id: StateId<unknown>, api: "get" | "set"): StateCell => {
-    if (!open) throw new Error(`Behavon transaction ${api} can be used only while its run body executes`);
-    const label = requireStateIdentity(id, `transaction ${api}`);
-    const cell = mutableObserver.labeledSubject(scope.owner, label) as StateCell | undefined;
-    if (cell === undefined || !scope.locks.has(cell)) {
-      throw new Error(`Behavon transaction ${api} requires a StateId locked by this transaction.start`);
-    }
-    return cell;
-  };
-  // Same order as commit: the committed value, updates already queued, then this root's staged changes.
-  const current = (cell: StateCell): unknown => {
-    const includedScopes = [...scope.root.scopes].filter((candidate) => candidate.status !== "rolledback");
-    const queued = mutableObserver.queuedUpdates<StateUpdate<unknown>>(cell, 0, mutableObserver.queuedUpdateCount(cell));
-    const staged = mutableObserver.stagedUpdates(scope.root, includedScopes, cell) as readonly StateUpdate<unknown>[];
-    return applyUpdates(mutableObserver.value(cell), [...queued, ...staged], "useState functional updater");
-  };
-  const api: TransactionAccess = Object.freeze({
-    get<State>(id: StateId<State>): State {
-      return current(lockedCell(id, "get")) as State;
-    },
-    set<State>(id: StateId<State>, next: StateUpdate<State>): void {
-      const cell = lockedCell(id, "set");
-      const value = typeof next === "function"
-        ? invokeUserFunction("transaction set updater", () => (next as (previous: State) => State)(current(cell) as State))
-        : next;
-      // Staged as an updater so that a function value is kept as a value at commit.
-      mutableObserver.stage(scope.root, scope, cell, () => value);
-    },
-  });
-  return { api, close: () => { open = false; } };
+// What one run call shares with the get and set it hands to its body. open turns false when that run
+// returns, so an access object kept from an earlier run stays closed.
+interface TransactionRunAccess {
+  readonly scope: RuntimeTransactionScope;
+  open: boolean;
 }
 
+// get and set reach only the states this scope locked, and only while its run body executes on an active transaction.
+function createTransactionAccess(access: TransactionRunAccess): TransactionAccess {
+  return Object.freeze({
+    get<State>(id: StateId<State>): State {
+      const cell = lockedTransactionCell(access, id as StateId<unknown>, "get");
+      return mutableObserver.transactionValue(access.scope.root, cell, applyQueuedStateUpdates) as State;
+    },
+    set<State>(id: StateId<State>, next: StateUpdate<State>): void {
+      setTransactionState(access, id as StateId<unknown>, next as StateUpdate<unknown>);
+    },
+  });
+}
+
+function lockedTransactionCell(access: TransactionRunAccess, id: StateId<unknown>, api: "get" | "set"): StateCell {
+  const scope = access.scope;
+  if (!access.open || scope.status !== "started" || scope.root.status !== "started") {
+    throw new Error(`Behavon transaction ${api} can be used only while its run body executes`);
+  }
+  // A StateId found in the scope's own short lock list was validated by start and names its state.
+  if (scope.lockSet === undefined) {
+    const index = scope.lockLabels.indexOf(id as unknown as object);
+    if (index >= 0) return scope.locks[index]!;
+  }
+  const label = requireStateIdentity(id, `transaction ${api}`);
+  const cell = mutableObserver.labeledSubject(scope.owner, label) as StateCell | undefined;
+  if (cell === undefined || !scopeLocksCell(scope, cell)) {
+    throw new Error(`Behavon transaction ${api} requires a StateId locked by this transaction.start`);
+  }
+  return cell;
+}
+
+// The value before the root's own writes: the committed value with the updates queued before the lock.
+function applyQueuedStateUpdates(value: unknown, queue: readonly unknown[], start: number, end: number): unknown {
+  return applyQueuedUpdates(value, queue as readonly StateUpdate<unknown>[], start, end, "useState functional updater");
+}
+
+function setTransactionState(access: TransactionRunAccess, id: StateId<unknown>, next: StateUpdate<unknown>): void {
+  const cell = lockedTransactionCell(access, id, "set");
+  const scope = access.scope;
+  const root = scope.root;
+  const observing = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers();
+  const previousValue = observing || typeof next === "function"
+    ? mutableObserver.transactionValue(root, cell, applyQueuedStateUpdates)
+    : undefined;
+  // The function runs at once, so the journal holds values and a function value stays a value at commit.
+  const value = typeof next !== "function"
+    ? next
+    : currentContext === undefined
+      ? (next as (previous: unknown) => unknown)(previousValue)
+      : invokeUserFunction("transaction set updater", () => (next as (previous: unknown) => unknown)(previousValue));
+  mutableObserver.write(root, scope, cell, value);
+  if (observing) {
+    recordTransactionStagedValue(root, cell, previousValue, value);
+    const hookIndex = findInspectionHookIndex(scope.owner, cell);
+    const stateIdPath = cell.label !== undefined ? getStateIdentityPath(cell.label) : undefined;
+    const parentOperationId = currentOperationId();
+    const opId = allocateOperationId();
+    emitInspectionEvent({
+      type: "transaction-staged",
+      modelId: scope.owner.id,
+      transactionKey: getTransactionScopeKey(scope),
+      rootTransactionKey: getTransactionRootKey(root),
+      hookIndex,
+      ...(stateIdPath !== undefined ? { stateIdPath } : {}),
+      previousValue,
+      nextValue: value,
+      operationId: opId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+  }
+}
+
+// Queued as an updater so that a function value is kept as a value at commit.
+function constantStateUpdate(value: unknown): () => unknown {
+  return () => value;
+}
+
+// Prepares each owner after the owners it observes. An owner is part of the commit while its key's
+// commitState is not 0; every owner has a key because only its own transaction.start could lock its states.
 function prepareTransactionalOwners(
-  owners: ReadonlySet<RuntimeModelInstance>,
+  owners: readonly RuntimeModelInstance[],
   evaluation: EvaluationTransaction,
 ): void {
-  const prepared = new Set<RuntimeModelInstance>();
-  const visiting = new Set<RuntimeModelInstance>();
-  const prepare = (owner: RuntimeModelInstance): void => {
-    if (prepared.has(owner)) return;
-    if (visiting.has(owner)) {
-      throw new Error("Behavon transaction cannot commit a cyclic Model observation graph");
-    }
-    visiting.add(owner);
-    for (const target of observationTargets(owner, evaluation)) {
-      if (owners.has(target)) prepare(target);
-    }
-    visiting.delete(owner);
+  if (owners.length === 1) {
+    const owner = owners[0]!;
     prepareModel(owner, owner.input, evaluation);
-    prepared.add(owner);
-  };
-  for (const owner of owners) prepare(owner);
+    return;
+  }
+  for (const owner of owners) (owner.transactionOwnerKey as TransactionOwnerKey).commitState = 1;
+  try {
+    for (const owner of owners) prepareTransactionalOwner(owner, evaluation);
+  } finally {
+    for (const owner of owners) (owner.transactionOwnerKey as TransactionOwnerKey).commitState = 0;
+  }
+}
+
+function prepareTransactionalOwner(owner: RuntimeModelInstance, evaluation: EvaluationTransaction): void {
+  const key = owner.transactionOwnerKey as TransactionOwnerKey;
+  if (key.commitState === 3) return;
+  if (key.commitState === 2) {
+    throw new Error("Behavon transaction cannot commit a cyclic Model observation graph");
+  }
+  key.commitState = 2;
+  for (const target of observationTargets(owner, evaluation)) {
+    const targetKey = target.transactionOwnerKey;
+    if (targetKey !== undefined && targetKey.commitState !== 0) prepareTransactionalOwner(target, evaluation);
+  }
+  key.commitState = 1;
+  prepareModel(owner, owner.input, evaluation);
+  key.commitState = 3;
 }
 
 function commitRuntimeTransactionRoot(root: RuntimeTransactionRoot): void {
-  const includedScopes = [...root.scopes].filter((scope) => scope.status !== "rolledback");
-  const entries = mutableObserver.transactionEntries(root, includedScopes);
-  if (entries.length === 0) {
+  // Scopes rolled back on their own are left out; their writes are already gone from the journal.
+  let includedScopes: readonly RuntimeTransactionScope[] = root.scopes;
+  for (const scope of includedScopes) {
+    if (scope.status !== "rolledback") continue;
+    includedScopes = root.scopes.filter((candidate) => candidate.status !== "rolledback");
+    break;
+  }
+  const writes = root.writes;
+  const observing = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers();
+  const rootInfo = observing ? getTransactionRootOperation(root) : undefined;
+  const rootKey = observing ? getTransactionRootKey(root) : 0;
+  const outerKey = observing && root.outer !== undefined ? getTransactionScopeKey(root.outer) : rootKey;
+  const outerModelId = root.outer?.owner.id ?? 0;
+
+  if (writes === undefined) {
+    if (observing) consumeTransactionStagedValues(root);
     for (const scope of includedScopes) scope.status = "committed";
-    completeTransactionRoot(root);
+    const txCommitOpId = observing ? allocateOperationId() : 0;
+    const parentOperationId = observing ? currentOperationId() : undefined;
+    if (observing) {
+      withOperationFrame(txCommitOpId, outerModelId, () => completeTransactionRoot(root));
+      const durationMs = rootInfo?.startTime !== undefined
+        ? Math.max(0, inspectionNow() - rootInfo.startTime)
+        : 0;
+      emitInspectionEvent({
+        type: "transaction-committed",
+        modelId: outerModelId,
+        transactionKey: outerKey,
+        rootTransactionKey: rootKey,
+        nested: false,
+        participantModelIds: Object.freeze(
+          [...new Set(includedScopes.map((scope) => scope.owner.id))],
+        ),
+        changes: Object.freeze([]),
+        durationMs,
+        operationId: txCommitOpId,
+        ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+        causes: rootInfo?.operationId !== undefined
+          ? [{
+              kind: "transaction",
+              operationId: rootInfo.operationId,
+              transactionKey: outerKey,
+              rootTransactionKey: rootKey,
+              role: "commit",
+            }]
+          : attachContextCauses(),
+      });
+    } else {
+      completeTransactionRoot(root);
+    }
     return;
   }
 
-  const owners = new Set<RuntimeModelInstance>();
-  const baselines = new Map<StateCell, number>();
-  for (const [subject, updates] of entries) {
-    const cell = subject as StateCell;
-    const inspection = mutableObserver.inspect(cell);
-    const owner = inspection.owner as RuntimeModelInstance;
-    if (owner.status !== "active") {
-      rollbackTransactionRoot(root);
-      throw new Error("Behavon transaction cannot commit state owned by a disposed Model");
+  // One pass over the journal. States and owners are taken in the order of their first write, and every
+  // write is queued behind the updates the state already had, in the order the writes were made.
+  const owners: RuntimeModelInstance[] = [];
+  let ownerSet: Set<RuntimeModelInstance> | undefined;
+  const cells: StateCell[] = [];
+  const baselines: number[] = [];
+  const stagedValues = observing ? consumeTransactionStagedValues(root) : undefined;
+  const recordedChanges: TransactionStateChange[] = [];
+  for (const write of writes) {
+    const cell = write.subject as StateCell;
+    if (mutableObserver.beginQueueing(root, cell)) {
+      const owner = mutableObserver.owner(cell) as RuntimeModelInstance;
+      if (owner.status !== "active") {
+        for (let index = 0; index < cells.length; index += 1) {
+          mutableObserver.discardSuffix(cells[index]!, baselines[index]!);
+        }
+        rollbackTransactionRoot(root, "owner-disposed");
+        throw new Error("Behavon transaction cannot commit state owned by a disposed Model");
+      }
+      if (owner !== owners[owners.length - 1] && !(ownerSet !== undefined ? ownerSet.has(owner) : owners.includes(owner))) {
+        owners.push(owner);
+        if (ownerSet !== undefined) ownerSet.add(owner);
+        else if (owners.length > smallLockListLength) ownerSet = new Set(owners);
+      }
+      cells.push(cell);
+      baselines.push(mutableObserver.queuedUpdateCount(cell));
+      if (observing) {
+        const staged = stagedValues?.get(cell);
+        const hookIndex = findInspectionHookIndex(owner, cell);
+        const stateIdPath = cell.label !== undefined ? getStateIdentityPath(cell.label) : undefined;
+        if (staged !== undefined) {
+          recordedChanges.push(Object.freeze({
+            modelId: owner.id,
+            hookIndex,
+            ...(stateIdPath !== undefined ? { stateIdPath } : {}),
+            previousValue: staged.previousValue,
+            nextValue: staged.nextValue,
+          }));
+        }
+      }
     }
-    owners.add(owner);
-    baselines.set(cell, mutableObserver.queuedUpdateCount(cell));
-    for (const update of updates) mutableObserver.enqueue(cell, update);
+    mutableObserver.enqueue(cell, constantStateUpdate(write.value));
   }
+  const txCommitOpId = observing ? allocateOperationId() : 0;
+  const parentOperationId = observing ? currentOperationId() : undefined;
+  const reason = observing ? currentInspectionReason() : undefined;
+  // The commit evaluates every owner itself. If it fails, the survivors still need the reevaluation
+  // they had been scheduled for before it: updates queued earlier stay in their queues.
+  let priorSchedules: Map<RuntimeModelInstance, boolean> | undefined;
   for (const owner of owners) {
-    scheduledModels.delete(owner);
+    if (owner.scheduled) (priorSchedules ??= new Map()).set(owner, owner.independentActivationRequired);
+    removeScheduledModel(owner);
     owner.scheduled = false;
     owner.independentActivationRequired = false;
+    if (observing) {
+      pushPendingCause(owner, {
+        kind: "transaction",
+        operationId: txCommitOpId,
+        transactionKey: outerKey,
+        rootTransactionKey: rootKey,
+        role: "commit",
+        ...(reason !== undefined ? { reason } : {}),
+      });
+    }
   }
 
   const evaluation = createTransaction();
-  try {
+  const executeCommit = (): void => {
     try {
-      prepareTransactionalOwners(owners, evaluation);
-      assertTransactionOwnersCommittable(evaluation);
-      commitTransaction(evaluation, () => {
-        for (const scope of includedScopes) scope.status = "committed";
-        completeTransactionRoot(root);
-      });
-    } catch (error: unknown) {
-      if (evaluation.phase === "committed") throw error;
-      abortTransaction(evaluation);
-      for (const [cell, baseline] of baselines) {
-        mutableObserver.discardSuffix(cell, baseline);
+      try {
+        prepareTransactionalOwners(owners, evaluation);
+        assertTransactionOwnersCommittable(evaluation);
+        commitTransaction(evaluation, () => {
+          for (const scope of includedScopes) scope.status = "committed";
+          completeTransactionRoot(root);
+        });
+      } catch (error: unknown) {
+        if (evaluation.phase === "committed") throw error;
+        if (__BEHAVON_INSPECTOR__) completeTransactionEvaluations(evaluation, "error", error);
+        abortTransaction(evaluation);
+        for (let index = 0; index < cells.length; index += 1) {
+          mutableObserver.discardSuffix(cells[index]!, baselines[index]!);
+        }
+        rollbackTransactionRoot(root, "exception", error);
+        const failureOwner = evaluation.failureOwner ?? owners[0];
+        if (failureOwner !== undefined) terminateModel(failureOwner, error);
+        if (priorSchedules !== undefined) {
+          for (const [owner, independentActivationRequired] of priorSchedules) {
+            if (owner.status === "active") scheduleModel(owner, independentActivationRequired);
+          }
+        }
+        throw error;
       }
-      rollbackTransactionRoot(root);
-      const failureOwner = evaluation.failureOwner ?? owners.values().next().value;
-      if (failureOwner !== undefined) terminateModel(failureOwner, error);
-      throw error;
+    } finally {
+      finalizeEvaluationTransaction(evaluation);
     }
-  } finally {
-    finalizeEvaluationTransaction(evaluation);
+  };
+
+  if (observing) {
+    let commitError: unknown;
+    let hasCommitError = false;
+    try {
+      withOperationFrame(txCommitOpId, outerModelId, () => runCommitWithDeferredSnapshotNotifications(executeCommit));
+    } catch (error: unknown) {
+      commitError = error;
+      hasCommitError = true;
+    }
+    if (!hasCommitError || evaluation.phase === "committed") {
+      const durationMs = rootInfo?.startTime !== undefined
+        ? Math.max(0, inspectionNow() - rootInfo.startTime)
+        : 0;
+      const participantIds = new Set<number>([
+        ...includedScopes.map((scope) => scope.owner.id),
+        ...owners.map((owner) => owner.id),
+      ]);
+      emitInspectionEvent({
+        type: "transaction-committed",
+        modelId: outerModelId,
+        transactionKey: outerKey,
+        rootTransactionKey: rootKey,
+        nested: false,
+        participantModelIds: Object.freeze([...participantIds]),
+        changes: Object.freeze(recordedChanges),
+        durationMs,
+        operationId: txCommitOpId,
+        ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+        causes: rootInfo?.operationId !== undefined
+          ? [{
+              kind: "transaction",
+              operationId: rootInfo.operationId,
+              transactionKey: outerKey,
+              rootTransactionKey: rootKey,
+              role: "commit",
+              ...(reason !== undefined ? { reason } : {}),
+            }]
+          : attachContextCauses(),
+      });
+    }
+    if (hasCommitError) throw commitError;
+  } else {
+    runCommitWithDeferredSnapshotNotifications(executeCommit);
   }
 }
 
 function transactionCommit(id: TransactionId): void {
+  requireOutsideRules();
   if (currentContext !== undefined) {
     throw new Error("Behavon.transaction.commit cannot run while evaluating a Model");
   }
@@ -3870,20 +6297,26 @@ function transactionCommit(id: TransactionId): void {
   if (scope.status !== "started" || scope.root.status !== "started") {
     throw new Error("Behavon.transaction.commit requires an active TransactionId");
   }
+  completeTransactionScope(scope, "commit");
+}
+
+function completeTransactionScope(scope: RuntimeTransactionScope, apiName: "commit" | "atomic"): void {
   if (scope !== scope.root.outer) {
     scope.status = "committed";
     return;
   }
-  const unfinished = [...scope.root.scopes].find(
-    (candidate) => candidate !== scope && candidate.status === "started",
-  );
-  if (unfinished !== undefined) {
-    throw new Error("Behavon.transaction.commit cannot complete a root with an active nested transaction");
+  for (const candidate of scope.root.scopes) {
+    if (candidate !== scope && candidate.status === "started") {
+      const error = new Error(`Behavon.transaction.${apiName} cannot complete a root with an active nested transaction`);
+      if (apiName === "atomic") rollbackTransactionRoot(scope.root, "exception", error);
+      throw error;
+    }
   }
   commitRuntimeTransactionRoot(scope.root);
 }
 
 function transactionRollback(id: TransactionId): void {
+  requireOutsideRules();
   if (currentContext !== undefined) {
     throw new Error("Behavon.transaction.rollback cannot run while evaluating a Model");
   }
@@ -3894,7 +6327,32 @@ function transactionRollback(id: TransactionId): void {
   rollbackTransactionScope(scope);
 }
 
+function transactionAtomic(
+  states: readonly StateId<unknown>[],
+  body: (access: TransactionAccess) => boolean,
+): boolean {
+  requireOutsideRules();
+  if (currentContext !== undefined) {
+    throw new Error("Behavon.transaction.atomic cannot run while evaluating a Model");
+  }
+  if (typeof body !== "function") {
+    throw new Error("Behavon.transaction.atomic requires a function body");
+  }
+  const scope = startTransactionScope(createTransactionIdentity(), states, "atomic");
+  const result = runTransactionScope(scope, body, "atomic");
+  if (result !== true) {
+    rollbackTransactionScope(scope);
+    return false;
+  }
+  if (scope.status !== "started" || scope.root.status !== "started") {
+    throw new Error("Behavon.transaction.atomic cannot commit a transaction that was rolled back while its body ran");
+  }
+  completeTransactionScope(scope, "atomic");
+  return true;
+}
+
 export const transaction = Object.freeze({
+  atomic: transactionAtomic,
   start: transactionStart,
   run<Body extends TransactionBody>(
     id: TransactionId,
@@ -3951,6 +6409,7 @@ function useStateInternal<State>(
       queue: [],
       setter,
       operationTarget,
+      draft: undefined,
     });
     mutableObserver.register(cell, context.instance);
     if (label !== undefined) mutableObserver.registerLabel(cell, context.instance, label);
@@ -3968,18 +6427,31 @@ function useStateInternal<State>(
     }
     if (label !== undefined) mutableObserver.registerLabel(cell, context.instance, label);
   }
-  recordStateQueueBaseline(context, cell);
-  const progress = context.stateProgress.get(cell) ?? {
-    value: mutableObserver.value(cell),
-    consumed: 0,
-  };
+  const progress = context.stateProgress.size === 0 ? undefined : context.stateProgress.get(cell);
+  const baseValue = progress === undefined ? mutableObserver.value(cell) : progress.value;
+  const baseConsumed = progress === undefined ? 0 : progress.consumed;
   const consumed = mutableObserver.queuedUpdateCount(cell);
-  const value = applyUpdates(
-    progress.value,
-    mutableObserver.queuedUpdates(cell, progress.consumed, consumed),
-    "useState functional updater",
-  );
-  context.draft.hooks.push({ kind: "state", cell, value, consumed });
+  // No update queued since the last attempt: the value stays and no copy is needed.
+  const value = consumed === baseConsumed
+    ? baseValue
+    : applyQueuedUpdates(
+        baseValue,
+        mutableObserver.queue<StateUpdate<unknown>>(cell),
+        baseConsumed,
+        consumed,
+        "useState functional updater",
+      );
+  if (consumed > 0 && context.draft.updateState !== "changed") {
+    const committedValue = progress === undefined ? baseValue : mutableObserver.value(cell);
+    context.draft.updateState = Object.is(value, committedValue) ? "same" : "changed";
+  }
+  let stateDraft = cell.draft;
+  if (stateDraft === undefined) cell.draft = stateDraft = { kind: "state", cell, value, consumed };
+  else {
+    stateDraft.value = value;
+    stateDraft.consumed = consumed;
+  }
+  context.draft.hooks.push(stateDraft);
   context.hookIndex += 1;
   return [value as State | undefined, cell.setter as StateSetter<State | undefined>];
 }
@@ -4029,6 +6501,7 @@ export function useReducer<State, InitialArg, ActionArgs extends ReducerActionAr
       queue: [],
       dispatch,
       operationTarget,
+      draft: undefined,
     });
     mutableObserver.register(cell, context.instance);
     operationTarget.cell = cell;
@@ -4036,29 +6509,46 @@ export function useReducer<State, InitialArg, ActionArgs extends ReducerActionAr
   } else {
     cell = existing;
   }
-  recordStateQueueBaseline(context, cell);
-  const progress = context.stateProgress.get(cell) ?? {
-    value: mutableObserver.value(cell),
-    consumed: 0,
-  };
+  const progress = context.stateProgress.size === 0 ? undefined : context.stateProgress.get(cell);
+  const baseValue = (progress === undefined ? mutableObserver.value(cell) : progress.value) as State;
+  let value = baseValue;
+  const baseConsumed = progress === undefined ? 0 : progress.consumed;
   const consumed = mutableObserver.queuedUpdateCount(cell);
-  let value = progress.value as State;
-  for (const action of mutableObserver.queuedUpdates<ReducerActionArgs>(
-    cell,
-    progress.consumed,
-    consumed,
-  )) {
-    value = invokeUserFunction(
-      "useReducer reducer",
-      () => reducer(value, ...action as ActionArgs),
-    );
+  // Read in place: see applyQueuedUpdates for why the range cannot change under the loop.
+  if (consumed !== baseConsumed) {
+    const actions = mutableObserver.queue<ReducerActionArgs>(cell);
+    for (let index = baseConsumed; index < consumed; index += 1) {
+      const action = actions[index] as ReducerActionArgs;
+      value = invokeUserFunction(
+        "useReducer reducer",
+        () => reducer(value, ...action as ActionArgs),
+      );
+    }
   }
-  context.draft.hooks.push({ kind: "reducer", cell, value, consumed });
+  if (consumed > 0 && context.draft.updateState !== "changed") {
+    const committedValue = progress === undefined ? baseValue : mutableObserver.value(cell);
+    context.draft.updateState = Object.is(value, committedValue) ? "same" : "changed";
+  }
+  let reducerDraft = cell.draft;
+  if (reducerDraft === undefined) cell.draft = reducerDraft = { kind: "reducer", cell, value, consumed };
+  else {
+    reducerDraft.value = value;
+    reducerDraft.consumed = consumed;
+  }
+  context.draft.hooks.push(reducerDraft);
   context.hookIndex += 1;
   return [value, cell.dispatch as ReducerDispatch<ActionArgs>];
 }
 
-export function useArrayState<State extends readonly unknown[]>(
+/**
+ * Returns `[state, setAt, dirty]`. Calls to `setAt` apply in order within a batch.
+ * A direct value replaces the selected path (`[]` replaces the entire array).
+ * Reading `state` again still reads the same snapshot. To accumulate changes,
+ * use `setAt([0], prev => prev + 1)` for each increment.
+ * Starting at 0, incrementing and then setting `state[0] + 5` gives 5.
+ * Reversing those calls gives 6.
+ */
+export function useArrayState<State extends ArrayStateContainer>(
   initial: State | (() => State),
 ): ArrayStateHandle<State> {
   const context = requireContext("useArrayState");
@@ -4068,7 +6558,7 @@ export function useArrayState<State extends readonly unknown[]>(
     const initialValue = typeof initial === "function"
       ? invokeUserFunction("useArrayState lazy initializer", initial as () => State)
       : initial;
-    if (!Array.isArray(initialValue)) {
+    if (!isArrayStateContainer(initialValue, true)) {
       throw new Error("Behavon.useArrayState initial state must be an array");
     }
     cell = {} as ArrayStateCell;
@@ -4085,9 +6575,15 @@ export function useArrayState<State extends readonly unknown[]>(
       const path = normalizeArrayStatePath(args[0]);
       invokeRetainedArrayStateUpdate(operationTarget, { path, update: args[1] });
     };
+    // Same route as setAt([], previous => next); the function takes and returns { array, dirty }.
+    (setAt as { unsafe?: (update: unknown) => void }).unsafe = (update: unknown): void => {
+      assertSetterEvaluationOwner("useArrayState", operationTarget.owner);
+      invokeRetainedArrayStateUpdate(operationTarget, { path: [], update, unsafe: true });
+    };
     Object.assign(cell, {
       kind: "arrayState" as const,
       owner: context.instance,
+      draft: undefined,
       value: initialValue,
       queue: [],
       setAt,
@@ -4100,30 +6596,43 @@ export function useArrayState<State extends readonly unknown[]>(
   } else {
     cell = existing;
   }
-  recordStateQueueBaseline(context, cell);
-  const committedState = mutableObserver.value<readonly unknown[]>(cell);
-  const progress = context.stateProgress.get(cell) ?? {
-    value: committedState,
-    consumed: 0,
-    touched: undefined,
-  };
+  const committedState = mutableObserver.value<ArrayStateContainer>(cell);
+  const progress = context.stateProgress.size === 0 ? undefined : context.stateProgress.get(cell);
   const consumed = mutableObserver.queuedUpdateCount(cell);
-  const entries = mutableObserver.queuedUpdates<ArrayStateQueueEntry>(cell, progress.consumed, consumed);
+  // Read in place: see applyQueuedUpdates for why the range cannot change under the loop.
   const applied = applyArrayStateUpdates(
     committedState,
-    progress.value as readonly unknown[],
-    progress.touched,
-    entries,
+    (progress === undefined ? committedState : progress.value) as ArrayStateContainer,
+    progress?.touched,
+    mutableObserver.queue<ArrayStateQueueEntry>(cell),
     cell.hasCommitted,
     (updater, previous) => invokeUserFunction("useArrayState functional updater", () => updater(previous)),
-  );
-  context.draft.hooks.push({
-    kind: "arrayState",
-    cell,
-    value: applied.value,
+    progress?.marks,
+    progress === undefined ? 0 : progress.consumed,
     consumed,
-    touched: applied.touched,
-  });
+  );
+  if (consumed > 0 && context.draft.updateState !== "changed") {
+    const same = Object.is(applied.value, committedState)
+      && (applied.marks === undefined || applied.marks.isEmpty);
+    context.draft.updateState = same ? "same" : "changed";
+  }
+  let arrayDraft = cell.draft;
+  if (arrayDraft === undefined) {
+    cell.draft = arrayDraft = {
+      kind: "arrayState",
+      cell,
+      value: applied.value,
+      consumed,
+      touched: applied.touched,
+      marks: applied.marks,
+    };
+  } else {
+    arrayDraft.value = applied.value;
+    arrayDraft.consumed = consumed;
+    arrayDraft.touched = applied.touched;
+    arrayDraft.marks = applied.marks;
+  }
+  context.draft.hooks.push(arrayDraft);
   context.hookIndex += 1;
   return [
     applied.value as ReadonlyArrays<State>,
@@ -4133,8 +6642,13 @@ export function useArrayState<State extends readonly unknown[]>(
 }
 
 export function useMutable<State>(initial: State): MutableHandle<State> {
-  const context = requireContext("useMutable");
+  return mutableSlot(initial, false);
+}
+
+function mutableSlot<State>(initial: State, selection: boolean): MutableHandle<State> {
+  const context = requireContext(selection ? "useSelection" : "useMutable");
   const existing = activeHook(context, "mutable") as MutableCell | undefined;
+  if (existing && !!existing.selection !== selection) throw new Error("Behavon hook order changed: useSelection/useMutable");
   let cell: MutableCell;
   if (existing === undefined) {
     cell = {} as MutableCell;
@@ -4154,39 +6668,69 @@ export function useMutable<State>(initial: State): MutableHandle<State> {
       value: initial,
       handle,
       operationTarget,
+      draft: undefined,
     });
     operationTarget.cell = cell;
+    if (selection) Object.assign(cell, { selection, value: createSelectionTool(context.instance.id, get) });
     registerRetainedOperationForTests(get, operationTarget);
     registerRetainedOperationForTests(set, operationTarget);
   } else cell = existing;
-  context.draft.hooks.push({ kind: "mutable", cell });
+  context.draft.hooks.push(cell.draft ??= { kind: "mutable", cell });
   context.hookIndex += 1;
   return cell.handle as MutableHandle<State>;
 }
+
+function createSelectionTool(owner: number, read: () => unknown) {
+  return selectionTool(owner, read, fn => {
+    requireOutsideRules();
+    if (currentContext) throw new Error("Selection edits require a callback or effect outside Model evaluation");
+    return invokeUserFunction("useSelection", fn);
+  });
+}
+
+export function useSelection<T, C = T, N extends object = object>(): SelectionTool<T, C, N> {
+  return mutableSlot<unknown>(undefined, true).get() as SelectionTool<T, C, N>;
+}
+
+// Only useRules passes this array, so its identity marks the Hook position as a rules one.
+const rulesDependencies: readonly unknown[] = Object.freeze([]);
 
 export function useMemo<Value>(factory: () => Value, dependencies: readonly unknown[]): Value {
   const context = requireContext("useMemo");
   const existing = activeHook(context, "memo") as MemoCell | undefined;
   const previousAttempt = context.previousAttemptHooks?.[context.hookIndex];
   const dependencyLength = dependencies.length;
+  const rules = dependencies === rulesDependencies;
+  if (existing !== undefined && existing.rules !== rules) throw new Error("Changed rules Hook");
   if (existing !== undefined) assertDependencyShape(context, "useMemo", existing.dependencyLength, dependencyLength);
+  let recomputed = false;
   const value = previousAttempt?.kind === "memo"
     ? sameDependencies(previousAttempt.dependencies, dependencies)
       ? previousAttempt.value
-      : invokeUserFunction("useMemo factory", factory)
+      : (recomputed = true, invokeUserFunction("useMemo factory", factory))
     : existing !== undefined &&
       !context.provisionalHooks.has(existing) &&
       sameDependencies(existing.dependencies, dependencies)
     ? existing.value
-    : invokeUserFunction("useMemo factory", factory);
-  const cell = existing ?? {
+    : (recomputed = true, invokeUserFunction("useMemo factory", factory));
+  const cell: MemoCell = existing ?? {
     kind: "memo" as const,
+    rules,
     owner: context.instance,
     value,
     dependencies,
     dependencyLength,
+    draft: undefined,
   };
-  context.draft.hooks.push({ kind: "memo", cell, value, dependencies });
+  if (__BEHAVON_INSPECTOR__ && recomputed) recordMemoComputation(cell);
+  // previousAttempt above may be this same object. It is read before this write.
+  let memoDraft = cell.draft;
+  if (memoDraft === undefined) cell.draft = memoDraft = { kind: "memo", cell, value, dependencies };
+  else {
+    memoDraft.value = value;
+    memoDraft.dependencies = dependencies;
+  }
+  context.draft.hooks.push(memoDraft);
   context.hookIndex += 1;
   return value as Value;
 }
@@ -4209,39 +6753,32 @@ export function useCallback<Callback extends Function>(
       sameDependencies(existing.dependencies, dependencies)
     ? existing.version
     : createCallbackVersion(context.instance, callback as unknown as UnknownCallback);
-  const cell = existing ?? {
+  const cell: CallbackCell = existing ?? {
     kind: "callback" as const,
     owner: context.instance,
     version,
     dependencies,
     dependencyLength,
+    draft: undefined,
   };
-  context.draft.hooks.push({
-    kind: "callback",
-    cell,
-    version,
-    dependencies,
-  });
+  // previousAttempt above may be this same object. It is read before this write.
+  let callbackDraft = cell.draft;
+  if (callbackDraft === undefined) cell.draft = callbackDraft = { kind: "callback", cell, version, dependencies };
+  else {
+    callbackDraft.version = version;
+    callbackDraft.dependencies = dependencies;
+  }
+  context.draft.hooks.push(callbackDraft);
   context.hookIndex += 1;
+  lastCreatedVersion = version;
   return version.callable as unknown as Callback;
 }
 
-function createManagedCallable(version: CallbackVersion): UnknownCallback {
-  return new Proxy(version.callback, {
-    apply(_target, receiver, args) {
-      return invokeManaged(version, receiver, args);
-    },
-    construct(_target, args, newTarget) {
-      return constructManaged(version, args, newTarget);
-    },
-  });
-}
-
 function createCallbackVersion(owner: RuntimeModelInstance, callback: UnknownCallback): CallbackVersion {
-  const version = { provenance: owner.callbackProvenance, owner, callback } as CallbackVersion;
-  const callable = createManagedCallable(version);
-  Object.assign(version, { callable });
-  managedCallbackRecords.set(callable, version);
+  const version = new CallbackVersion(owner, callback);
+  const callable = new Proxy(callback, version);
+  version.callable = callable;
+  new CallbackStamp(callable, version);
   return version;
 }
 
@@ -4312,12 +6849,12 @@ function emitFuture<Payload>(channel: FutureOccurrenceChannel<Payload>, name: st
 }
 
 function emitFutureDiagnostic(diagnostic: FutureDiagnostic): void {
-  try {
-    for (const listener of [...futureDiagnosticListeners]) {
+  for (const listener of [...futureDiagnosticListeners]) {
+    try {
       invokeUserFunction("useFuture diagnostic listener", () => listener(diagnostic));
+    } catch (error: unknown) {
+      reportUncaughtError(error);
     }
-  } catch (error: unknown) {
-    setTimeout(() => { throw error; }, 0);
   }
 }
 
@@ -4361,10 +6898,45 @@ function requestFutureTransition(
     snapshot,
   };
   cell.nextTransitionVersion += 1;
+  if (__BEHAVON_INSPECTOR__ && hasInspectionSubscribers()) {
+    const hookIndex = findInspectionHookIndex(cell.owner, cell);
+    const parentOperationId = currentOperationId();
+    const opId = allocateOperationId();
+    setFutureTransitionOperation(cell.transition, opId);
+    const runKey = getFutureRunKey(run);
+    const startedByOperationId = getFutureRunOriginOperation(run);
+    const reason = currentInspectionReason();
+    emitInspectionEvent({
+      type: "future-transition",
+      modelId: cell.owner.id,
+      hookIndex,
+      runKey,
+      concurrency: cell.concurrency,
+      transition: kind,
+      ...(startedByOperationId !== undefined ? { startedByOperationId } : {}),
+      input: run.input,
+      ...(kind === "fulfilled" ? { value } : {}),
+      ...(kind === "rejected" ? { error: value } : {}),
+      ...(run.cancellation !== undefined ? { cancellationKind: run.cancellation.kind } : {}),
+      operationId: opId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+    pushPendingCause(cell.owner, {
+      kind: "future",
+      operationId: opId,
+      ...(startedByOperationId !== undefined ? { startedByOperationId } : {}),
+      modelId: cell.owner.id,
+      hookIndex,
+      runKey,
+      transition: kind,
+      ...(reason !== undefined ? { reason } : {}),
+    });
+  }
   scheduleModel(cell.owner, true);
 }
 
-function reportLateFutureRejection(run: RuntimeFutureRun, error: unknown): void {
+function reportLateFutureRejection(cell: FutureCell, run: RuntimeFutureRun, error: unknown): void {
   const cancellation = run.cancellation;
   if (cancellation === undefined) return;
   if (
@@ -4372,6 +6944,28 @@ function reportLateFutureRejection(run: RuntimeFutureRun, error: unknown): void 
     (cancellation.cause !== undefined && error === cancellation.cause) ||
     (error instanceof DOMException && error.name === "AbortError")
   ) return;
+  if (__BEHAVON_INSPECTOR__ && hasInspectionSubscribers()) {
+    const liveHookIndex = findInspectionHookIndex(cell.owner, cell);
+    const hookIndex = liveHookIndex >= 0 ? liveHookIndex : cell.disposedHookIndex;
+    const parentOperationId = currentOperationId();
+    const opId = allocateOperationId();
+    const startedByOperationId = getFutureRunOriginOperation(run);
+    emitInspectionEvent({
+      type: "future-transition",
+      modelId: cell.owner.id,
+      hookIndex,
+      runKey: getFutureRunKey(run),
+      concurrency: cell.concurrency,
+      transition: "late-rejection",
+      ...(startedByOperationId !== undefined ? { startedByOperationId } : {}),
+      input: run.input,
+      error,
+      cancellationKind: cancellation.kind,
+      operationId: opId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+  }
   emitFutureDiagnostic(Object.freeze({
     type: "late-rejection", run: run.id, input: run.input, cancellation, error,
   }));
@@ -4392,7 +6986,7 @@ function normalizedFutureResult(value: unknown): Promise<unknown> {
 function finishFutureUnderlying(cell: FutureCell, run: RuntimeFutureRun, fulfilled: boolean, result: unknown): void {
   run.underlyingSettled = true;
   if (!run.valid || cell.disposed || cell.active !== run) {
-    if (!fulfilled) reportLateFutureRejection(run, result);
+    if (!fulfilled) reportLateFutureRejection(cell, run, result);
     return;
   }
   run.valid = false;
@@ -4408,9 +7002,19 @@ function invokeFutureFactory(cell: FutureCell, run: RuntimeFutureRun): void {
     signal: controller.signal,
     abort: (reason?: unknown) => cancelFutureRun(cell, run, "self", reason),
   });
+  const originOpId = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers()
+    ? getFutureRunOriginOperation(run)
+    : undefined;
+  if (originOpId !== undefined) {
+    registerSignalOriginOperation(controller.signal, originOpId, cell.owner.id);
+  }
   let value: unknown;
   try {
-    value = invokeUserFunction("useFuture factory", () => (run.factory as FutureFactory<unknown, unknown>)(run.input, context));
+    const runFactory = () =>
+      invokeUserFunction("useFuture factory", () => (run.factory as FutureFactory<unknown, unknown>)(run.input, context));
+    value = originOpId !== undefined
+      ? withOperationFrame(originOpId, cell.owner.id, runFactory)
+      : runFactory();
   } catch (error: unknown) {
     finishFutureUnderlying(cell, run, false, error);
     return;
@@ -4447,6 +7051,27 @@ function cancelFutureRun(
   run.valid = false;
   run.cancellation = cancellation;
   run.controller?.abort(cancellation);
+  if (__BEHAVON_INSPECTOR__ && hasInspectionSubscribers()) {
+    const hookIndex = findInspectionHookIndex(cell.owner, cell);
+    const parentOperationId = currentOperationId();
+    const opId = allocateOperationId();
+    const startedByOperationId = getFutureRunOriginOperation(run);
+    emitInspectionEvent({
+      type: "future-transition",
+      modelId: cell.owner.id,
+      hookIndex,
+      runKey: getFutureRunKey(run),
+      concurrency: cell.concurrency,
+      transition: "cancelled",
+      ...(startedByOperationId !== undefined ? { startedByOperationId } : {}),
+      input: run.input,
+      error: cancellation,
+      cancellationKind: kind,
+      operationId: opId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+  }
   if (run.phase === "queued") {
     run.phase = "terminal";
     run.completionSettled = true;
@@ -4463,15 +7088,25 @@ function publishFutureTransition(cell: FutureCell, transition: FutureTransition)
   cell.transition = undefined;
   const run = transition.run;
   if (transition.kind !== "pending") run.terminalPublicationStarted = true;
+  const transitionOpId = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers()
+    ? getFutureTransitionOperation(transition)
+    : undefined;
   let failure: unknown;
   let failed = false;
   try {
-    if (transition.kind === "pending") {
-      emitFuture(cell.pendingChannel, "pending", Object.freeze({ run: run.id, input: run.input }));
-    } else if (transition.kind === "fulfilled") {
-      emitFuture(cell.fulfilledChannel, "fulfilled", Object.freeze({ run: run.id, input: run.input, value: transition.value }));
+    const emitOccurrence = () => {
+      if (transition.kind === "pending") {
+        emitFuture(cell.pendingChannel, "pending", Object.freeze({ run: run.id, input: run.input }));
+      } else if (transition.kind === "fulfilled") {
+        emitFuture(cell.fulfilledChannel, "fulfilled", Object.freeze({ run: run.id, input: run.input, value: transition.value }));
+      } else {
+        emitFuture(cell.rejectedChannel, "rejected", Object.freeze({ run: run.id, input: run.input, reason: transition.value }));
+      }
+    };
+    if (transitionOpId !== undefined) {
+      withOperationFrame(transitionOpId, cell.owner.id, emitOccurrence);
     } else {
-      emitFuture(cell.rejectedChannel, "rejected", Object.freeze({ run: run.id, input: run.input, reason: transition.value }));
+      emitOccurrence();
     }
   } catch (error: unknown) {
     failed = true;
@@ -4518,6 +7153,25 @@ function warnFutureCommand(cell: FutureCell, operation: "start" | "abort"): void
 function futureStart(cell: FutureCell, input: unknown): Promise<unknown> {
   warnFutureCommand(cell, "start");
   const run = createFutureRun(input);
+  if (__BEHAVON_INSPECTOR__ && hasInspectionSubscribers()) {
+    const hookIndex = findInspectionHookIndex(cell.owner, cell);
+    const parentOperationId = currentOperationId();
+    const startOpId = allocateOperationId();
+    setFutureRunOriginOperation(run, startOpId);
+    emitInspectionEvent({
+      type: "future-transition",
+      modelId: cell.owner.id,
+      hookIndex,
+      runKey: getFutureRunKey(run),
+      concurrency: cell.concurrency,
+      transition: "started",
+      startedByOperationId: startOpId,
+      input,
+      operationId: startOpId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+  }
   if (cell.concurrency === "latest") {
     while (cell.queue.length > 0) cancelFutureRun(cell, cell.queue.shift() as RuntimeFutureRun, "superseded");
     if (cell.active !== undefined) {
@@ -4534,6 +7188,67 @@ function futureStart(cell: FutureCell, input: unknown): Promise<unknown> {
 function futureAbort(cell: FutureCell, reason: unknown): void {
   warnFutureCommand(cell, "abort");
   if (cell.active !== undefined) cancelFutureRun(cell, cell.active, "explicit", reason);
+}
+
+// Called where a Model's disposal ends its Futures, before disposeFutureCell: every run that the disposal
+// rejects with an "owner-dispose" cancellation is reported as cancelled. A run that was already cancelled,
+// settled, or started publishing its result is not cancelled by the disposal and is not reported.
+function emitFutureOwnerDisposeCancellations(cell: FutureCell): void {
+  if (!__BEHAVON_INSPECTOR__ || cell.disposed || !hasInspectionSubscribers()) return;
+  const runs: RuntimeFutureRun[] = [];
+  const active = cell.active;
+  if (active !== undefined && !active.completionSettled && !active.terminalPublicationStarted && active.cancellation === undefined) {
+    runs.push(active);
+  }
+  for (const queued of cell.queue) {
+    if (queued.cancellation === undefined) runs.push(queued);
+  }
+  if (runs.length === 0) return;
+  const hookIndex = findInspectionHookIndex(cell.owner, cell);
+  const parentOperationId = currentOperationId();
+  for (const run of runs) {
+    const opId = allocateOperationId();
+    const startedByOperationId = getFutureRunOriginOperation(run);
+    emitInspectionEvent({
+      type: "future-transition",
+      modelId: cell.owner.id,
+      hookIndex,
+      runKey: getFutureRunKey(run),
+      concurrency: cell.concurrency,
+      transition: "cancelled",
+      ...(startedByOperationId !== undefined ? { startedByOperationId } : {}),
+      input: run.input,
+      error: new FutureCancellationError("owner-dispose"),
+      cancellationKind: "owner-dispose",
+      operationId: opId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+  }
+}
+
+// Called where a Model's disposal ends its Resources, before disposeResourceCell: a resource that the disposal
+// aborts (open, opening, closing, or with queued operations) is reported as aborted.
+function emitResourceOwnerDisposeAbort(cell: ResourceCell): void {
+  if (!__BEHAVON_INSPECTOR__ || cell.disposed || !hasInspectionSubscribers()) return;
+  if (cell.snapshot.phase === "closed" && cell.operation === undefined && cell.queue.length === 0 && cell.resource === undefined) {
+    return;
+  }
+  const parentOperationId = currentOperationId();
+  const opId = allocateOperationId();
+  const initiatedByOperationId = cell.operation !== undefined ? getResourceOperationOrigin(cell.operation) : undefined;
+  emitInspectionEvent({
+    type: "resource-transition",
+    modelId: cell.owner.id,
+    hookIndex: findInspectionHookIndex(cell.owner, cell),
+    transition: "aborted",
+    ...(initiatedByOperationId !== undefined ? { initiatedByOperationId } : {}),
+    phase: "closed",
+    closedBy: "abort",
+    operationId: opId,
+    ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+    causes: attachContextCauses(),
+  });
 }
 
 function disposeFutureCell(cell: FutureCell): void {
@@ -4598,6 +7313,7 @@ function createFutureCell(
     snapshot: Object.freeze({ status: "idle" }), future, operationTarget,
     pendingChannel, fulfilledChannel, rejectedChannel,
     active: undefined, queue: [], transition: undefined, nextTransitionVersion: 1, disposed: false,
+    draft: undefined, disposedHookIndex: -1,
   });
   return cell;
 }
@@ -4616,12 +7332,21 @@ export function useFuture<Input, Value>(
     throw new Error("Behavon.useFuture concurrency changed at the same Hook position");
   }
   const cell = existing ?? createFutureCell(context.instance, factory as FutureFactory<unknown, unknown>, options.concurrency);
-  if (existing === undefined) context.transaction.provisionalFutures.add(cell);
-  context.draft.hooks.push({
-    kind: "future", cell, factory: factory as FutureFactory<unknown, unknown>,
-    snapshot: cell.transition === undefined ? cell.snapshot : futureTransitionSnapshot(cell.transition),
-    transitionVersion: cell.transition?.version,
-  });
+  if (existing === undefined) (context.transaction.provisionalFutures ??= new Set()).add(cell);
+  const futureSnapshot = cell.transition === undefined ? cell.snapshot : futureTransitionSnapshot(cell.transition);
+  let futureDraft = cell.draft;
+  if (futureDraft === undefined) {
+    cell.draft = futureDraft = {
+      kind: "future", cell, factory: factory as FutureFactory<unknown, unknown>,
+      snapshot: futureSnapshot,
+      transitionVersion: cell.transition?.version,
+    };
+  } else {
+    futureDraft.factory = factory as FutureFactory<unknown, unknown>;
+    futureDraft.snapshot = futureSnapshot;
+    futureDraft.transitionVersion = cell.transition?.version;
+  }
+  context.draft.hooks.push(futureDraft);
   context.hookIndex += 1;
   return cell.future as Future<Input, Value>;
 }
@@ -4672,9 +7397,66 @@ function emitResource(cell: ResourceCell, name: string, payload: unknown): void 
   }
 }
 
-function setResourceSnapshot(cell: ResourceCell, snapshot: ResourceSnapshot<any>): void {
+function setResourceSnapshot(
+  cell: ResourceCell,
+  snapshot: ResourceSnapshot<any>,
+  sourceOperation?: RuntimeResourceOperation,
+  error?: unknown,
+): OperationId | undefined {
   cell.snapshot = Object.freeze(snapshot);
+  let transitionOpId: OperationId | undefined;
+  if (__BEHAVON_INSPECTOR__ && hasInspectionSubscribers()) {
+    const hookIndex = findInspectionHookIndex(cell.owner, cell);
+    const parentOperationId = currentOperationId();
+    const opId = allocateOperationId();
+    transitionOpId = opId;
+    const activeOp = sourceOperation ?? cell.operation;
+    const initiatedByOperationId = getResourceOperationOrigin(activeOp);
+    const reason = currentInspectionReason();
+    const transition = snapshot.phase === "opening"
+      ? "opening"
+      : snapshot.phase === "open"
+        ? "opened"
+        : snapshot.phase === "closing"
+          ? "closing"
+          : snapshot.closedBy === "openFailed"
+            ? "open-failed"
+            : snapshot.closedBy === "closeFailed"
+              ? "close-failed"
+              : snapshot.closedBy === "abort"
+                ? "aborted"
+                : snapshot.closedBy === "lost"
+                  ? "lost"
+                  : "closed";
+    emitInspectionEvent({
+      type: "resource-transition",
+      modelId: cell.owner.id,
+      hookIndex,
+      transition,
+      ...(initiatedByOperationId !== undefined ? { initiatedByOperationId } : {}),
+      phase: snapshot.phase,
+      ...(snapshot.phase === "closed" ? { closedBy: snapshot.closedBy } : {}),
+      ...(snapshot.phase === "closed" && "reason" in snapshot && snapshot.reason !== undefined
+        ? { reason: snapshot.reason }
+        : {}),
+      ...(error !== undefined ? { error } : {}),
+      operationId: opId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+    pushPendingCause(cell.owner, {
+      kind: "resource",
+      operationId: opId,
+      ...(initiatedByOperationId !== undefined ? { initiatedByOperationId } : {}),
+      modelId: cell.owner.id,
+      hookIndex,
+      phase: snapshot.phase,
+      ...(snapshot.phase === "closed" ? { closedBy: snapshot.closedBy } : {}),
+      ...(reason !== undefined ? { reason } : {}),
+    });
+  }
   scheduleModel(cell.owner, true);
+  return transitionOpId;
 }
 
 function terminalizeResourceRequests(
@@ -4725,77 +7507,114 @@ function reportResourceCleanupError(
       error = new AggregateError([error, handlerError], "Behavon Resource cleanup diagnostic failed");
     }
   }
-  setTimeout(() => { throw error; }, 0);
+  reportUncaughtError(error);
 }
 
-function settleQueuedAfterClosed(
-  cell: ResourceCell,
-  queued: RuntimeResourceOperation | undefined,
-): void {
-  if (
-    queued === undefined ||
-    cell.disposed ||
-    cell.snapshot.phase !== "closed" ||
-    cell.operation !== undefined ||
-    cell.queued !== queued
-  ) return;
-  cell.queued = undefined;
-  if (queued.kind === "open") {
-    queued.priorSnapshot = cell.snapshot;
-    cell.token = queued.token;
-    cell.operation = queued;
-    setResourceSnapshot(cell, { phase: "opening" });
-    startResourceOpen(cell, queued);
-  } else {
-    terminalizeResourceRequests(queued, { status: "succeeded", outcome: "alreadyClosed" });
+function resourceTailOperation(cell: ResourceCell): RuntimeResourceOperation | undefined {
+  return cell.queue.length > 0 ? cell.queue[cell.queue.length - 1] : cell.operation;
+}
+
+// Starts waiting operations once nothing is in flight. A synchronous adapter finishes inside the start call and
+// re-enters here; the outer loop takes the next operation so the stack does not grow with the queue.
+function advanceResourceQueue(cell: ResourceCell): void {
+  if (cell.advancing) return;
+  cell.advancing = true;
+  let failed = false;
+  let failure: unknown;
+  try {
+    while (!cell.disposed && cell.operation === undefined && cell.queue.length > 0) {
+      const phase = cell.snapshot.phase;
+      if (phase !== "closed" && phase !== "open") break;
+      const next = cell.queue.shift()!;
+      try {
+        if (next.kind === "open") {
+          if (phase === "open") {
+            next.input = undefined;
+            terminalizeResourceRequests(next, { status: "succeeded", outcome: "alreadyOpen" });
+            continue;
+          }
+          next.priorSnapshot = cell.snapshot;
+          next.token = cell.token + 1;
+          cell.token = next.token;
+          cell.operation = next;
+          setResourceSnapshot(cell, { phase: "opening" });
+          startResourceOpen(cell, next);
+        } else {
+          if (phase === "closed") {
+            terminalizeResourceRequests(next, { status: "succeeded", outcome: "alreadyClosed" });
+            continue;
+          }
+          next.token = cell.token;
+          cell.operation = next;
+          startResourceClose(cell, next);
+        }
+      } catch (error: unknown) {
+        // A listener failure must not strand the operations still waiting.
+        if (failed) reportUncaughtError(error);
+        else {
+          failed = true;
+          failure = error;
+        }
+      }
+    }
+  } finally {
+    cell.advancing = false;
+  }
+  if (failed) throw failure;
+}
+
+function advanceResourceQueueAfterFailure(cell: ResourceCell): void {
+  try {
+    advanceResourceQueue(cell);
+  } catch (error: unknown) {
+    reportUncaughtError(error);
   }
 }
 
 function finishResourceOpen(cell: ResourceCell, operation: RuntimeResourceOperation, resource: unknown): void {
   if (cell.disposed || cell.operation !== operation || cell.token !== operation.token) {
+    const by = operation.invalidatedBy?.by ?? "dispose";
+    const reason = operation.invalidatedBy?.reason;
     try {
-      const cleanup = invokeUserFunction("useResource abort adapter", () => resourceDefinition(cell).abort({ resource, reason: undefined }));
-      if (isPromiseLike(cleanup)) Promise.resolve(cleanup).catch((error) => reportResourceCleanupError(cell, error, "dispose", undefined));
+      const cleanup = invokeUserFunction("useResource abort adapter", () => resourceDefinition(cell).abort({ resource, reason }));
+      if (isPromiseLike(cleanup)) Promise.resolve(cleanup).catch((error) => reportResourceCleanupError(cell, error, by, reason));
     } catch (error: unknown) {
-      reportResourceCleanupError(cell, error, "dispose", undefined);
+      reportResourceCleanupError(cell, error, by, reason);
     }
     return;
   }
   cell.resource = resource;
   cell.operation = undefined;
   cell.actionController = new AbortController();
-  setResourceSnapshot(cell, { phase: "open" });
+  const openedOpId = setResourceSnapshot(cell, { phase: "open" }, operation);
   terminalizeResourceRequests(operation, { status: "succeeded", outcome: "opened" });
   let emissionFailure: unknown;
   try {
-    emitResource(cell, "opened", Object.freeze({ operation: operation.id }));
+    const emitOpened = () => emitResource(cell, "opened", Object.freeze({ operation: operation.id }));
+    if (openedOpId !== undefined) withOperationFrame(openedOpId, cell.owner.id, emitOpened);
+    else emitOpened();
   } catch (error: unknown) {
     emissionFailure = error;
   }
-  if (
-    !cell.disposed &&
-    cell.token === operation.token &&
-    cell.snapshot.phase === "open" &&
-    cell.operation === undefined &&
-    cell.queued?.kind === "close"
-  ) startResourceClose(cell, cell.queued);
+  advanceResourceQueue(cell);
   if (emissionFailure !== undefined) throw emissionFailure;
 }
 
 function failResourceOpen(cell: ResourceCell, operation: RuntimeResourceOperation, error: unknown): void {
   if (cell.disposed || cell.operation !== operation || cell.token !== operation.token) return;
-  const queued = cell.queued;
   cell.operation = undefined;
   cell.actionController = undefined;
-  setResourceSnapshot(cell, { phase: "closed", closedBy: "openFailed", reason: operation.reason });
+  const failedOpId = setResourceSnapshot(cell, { phase: "closed", closedBy: "openFailed", reason: operation.reason }, operation, error);
   terminalizeResourceRequests(operation, { status: "failed", error });
   let emissionFailure: unknown;
   try {
-    emitResource(cell, "openFailed", Object.freeze({ operation: operation.id, error }));
+    const emitOpenFailed = () => emitResource(cell, "openFailed", Object.freeze({ operation: operation.id, error }));
+    if (failedOpId !== undefined) withOperationFrame(failedOpId, cell.owner.id, emitOpenFailed);
+    else emitOpenFailed();
   } catch (reason: unknown) {
     emissionFailure = reason;
   }
-  settleQueuedAfterClosed(cell, queued);
+  advanceResourceQueue(cell);
   if (emissionFailure !== undefined) throw emissionFailure;
 }
 
@@ -4810,23 +7629,29 @@ function startResourceOpen(cell: ResourceCell, operation: RuntimeResourceOperati
       operation.input = undefined;
       terminalizeResourceRequests(operation, { status: "superseded", by: "open" });
       setResourceSnapshot(cell, operation.priorSnapshot ?? { phase: "closed", closedBy: "initial" });
-      if (cell.queued?.kind === "close") {
-        terminalizeResourceRequests(cell.queued, { status: "succeeded", outcome: "alreadyClosed" });
-        cell.queued = undefined;
-      }
+      advanceResourceQueueAfterFailure(cell);
     }
     throw error;
   }
   if (cell.disposed || cell.operation !== operation || cell.token !== operation.token) return;
   const controller = new AbortController();
   cell.actionController = controller;
+  const openOriginOpId = __BEHAVON_INSPECTOR__ && hasInspectionSubscribers()
+    ? getResourceOperationOrigin(operation)
+    : undefined;
+  if (openOriginOpId !== undefined) {
+    registerSignalOriginOperation(controller.signal, openOriginOpId, cell.owner.id);
+  }
   let value: unknown;
   try {
-    value = invokeUserFunction("useResource open adapter", () => resourceDefinition(cell).open({
+    const runOpen = () => invokeUserFunction("useResource open adapter", () => resourceDefinition(cell).open({
       input: operation.input,
       signal: controller.signal,
       terminated: (reason: unknown) => resourceTerminated(cell, operation.token, reason),
     }));
+    value = openOriginOpId !== undefined
+      ? withOperationFrame(openOriginOpId, cell.owner.id, runOpen)
+      : runOpen();
     operation.input = undefined;
   } catch (error: unknown) {
     operation.input = undefined;
@@ -4844,11 +7669,11 @@ function startResourceOpen(cell: ResourceCell, operation: RuntimeResourceOperati
     Promise.resolve(value).then(
       (resource) => {
         try { finishResourceOpen(cell, operation, resource); }
-        catch (error: unknown) { setTimeout(() => { throw error; }, 0); }
+        catch (error: unknown) { reportUncaughtError(error); }
       },
       (error) => {
         try { failResourceOpen(cell, operation, error); }
-        catch (failure: unknown) { setTimeout(() => { throw failure; }, 0); }
+        catch (failure: unknown) { reportUncaughtError(failure); }
       },
     );
   } else finishResourceOpen(cell, operation, value);
@@ -4856,36 +7681,38 @@ function startResourceOpen(cell: ResourceCell, operation: RuntimeResourceOperati
 
 function finishResourceClose(cell: ResourceCell, operation: RuntimeResourceOperation): void {
   if (cell.disposed || cell.operation !== operation || cell.token !== operation.token) return;
-  const queued = cell.queued;
   cell.operation = undefined;
   cell.resource = undefined;
   cell.actionController = undefined;
   cell.activeActionsByToken.delete(operation.token);
-  setResourceSnapshot(cell, { phase: "closed", closedBy: "close", reason: operation.reason });
+  const closedOpId = setResourceSnapshot(cell, { phase: "closed", closedBy: "close", reason: operation.reason }, operation);
   terminalizeResourceRequests(operation, { status: "succeeded", outcome: "closed" });
   let emissionFailure: unknown;
   try {
-    emitResource(cell, "closed", Object.freeze({ operation: operation.id, reason: operation.reason }));
+    const emitClosed = () => emitResource(cell, "closed", Object.freeze({ operation: operation.id, reason: operation.reason }));
+    if (closedOpId !== undefined) withOperationFrame(closedOpId, cell.owner.id, emitClosed);
+    else emitClosed();
   } catch (error: unknown) {
     emissionFailure = error;
   }
-  settleQueuedAfterClosed(cell, queued);
+  advanceResourceQueue(cell);
   if (emissionFailure !== undefined) throw emissionFailure;
 }
 
 function failResourceClose(cell: ResourceCell, operation: RuntimeResourceOperation, error: unknown): void {
   if (cell.disposed || cell.operation !== operation || cell.token !== operation.token) return;
-  const queued = cell.queued;
   cell.operation = undefined;
   const resource = cell.resource;
   cell.resource = undefined;
   cell.actionController = undefined;
   cell.activeActionsByToken.delete(operation.token);
-  setResourceSnapshot(cell, { phase: "closed", closedBy: "closeFailed", reason: operation.reason });
+  const closeFailedOpId = setResourceSnapshot(cell, { phase: "closed", closedBy: "closeFailed", reason: operation.reason }, operation, error);
   terminalizeResourceRequests(operation, { status: "failed", error });
   let emissionFailure: unknown;
   try {
-    emitResource(cell, "closeFailed", Object.freeze({ operation: operation.id, error }));
+    const emitCloseFailed = () => emitResource(cell, "closeFailed", Object.freeze({ operation: operation.id, error }));
+    if (closeFailedOpId !== undefined) withOperationFrame(closeFailedOpId, cell.owner.id, emitCloseFailed);
+    else emitCloseFailed();
   } catch (reason: unknown) {
     emissionFailure = reason;
   }
@@ -4895,7 +7722,7 @@ function failResourceClose(cell: ResourceCell, operation: RuntimeResourceOperati
   } catch (reason: unknown) {
     reportResourceCleanupError(cell, reason, "closeFailed", operation.reason);
   }
-  settleQueuedAfterClosed(cell, queued);
+  advanceResourceQueue(cell);
   if (emissionFailure !== undefined) throw emissionFailure;
 }
 
@@ -4909,11 +7736,7 @@ function runResourceClose(cell: ResourceCell, operation: RuntimeResourceOperatio
       cell.operation = undefined;
       terminalizeResourceRequests(operation, { status: "superseded", by: "close" });
       setResourceSnapshot(cell, { phase: "open" });
-      if (cell.queued?.kind === "open") {
-        terminalizeResourceRequests(cell.queued, { status: "succeeded", outcome: "alreadyOpen" });
-        cell.queued.input = undefined;
-        cell.queued = undefined;
-      }
+      advanceResourceQueueAfterFailure(cell);
     }
     throw error;
   }
@@ -4940,22 +7763,18 @@ function runResourceClose(cell: ResourceCell, operation: RuntimeResourceOperatio
   if (asynchronous) Promise.resolve(value).then(
     () => {
       try { finishResourceClose(cell, operation); }
-      catch (error: unknown) { setTimeout(() => { throw error; }, 0); }
+      catch (error: unknown) { reportUncaughtError(error); }
     },
     (error) => {
       try { failResourceClose(cell, operation, error); }
-      catch (failure: unknown) { setTimeout(() => { throw failure; }, 0); }
+      catch (failure: unknown) { reportUncaughtError(failure); }
     },
   );
   else finishResourceClose(cell, operation);
 }
 
 function startResourceClose(cell: ResourceCell, operation: RuntimeResourceOperation): void {
-  if (cell.disposed || cell.token !== operation.token) return;
-  if (cell.queued === operation) {
-    cell.queued = undefined;
-    cell.operation = operation;
-  } else if (cell.operation !== operation) return;
+  if (cell.disposed || cell.operation !== operation || cell.token !== operation.token) return;
   setResourceSnapshot(cell, { phase: "closing" });
   if ((cell.activeActionsByToken.get(operation.token) ?? 0) > 0) {
     cell.closeWaitingForActions = true;
@@ -4971,19 +7790,33 @@ function resourceTerminated(cell: ResourceCell, token: number, reason: unknown):
     failResourceOpen(cell, operation, reason instanceof Error ? reason : new Error("Resource terminated while opening", { cause: reason }));
     return;
   }
-  if (cell.snapshot.phase === "closing" && operation?.kind === "close") {
+  const closeWaiting = cell.snapshot.phase === "closing" && operation?.kind === "close" && cell.closeWaitingForActions;
+  if (!closeWaiting && cell.snapshot.phase === "closing" && operation?.kind === "close") {
     finishResourceClose(cell, operation);
     return;
   }
-  if (cell.snapshot.phase !== "open") return;
+  if (!closeWaiting && cell.snapshot.phase !== "open") return;
+  // A close requested but not yet started can no longer run, and would hold every later command behind it.
+  const unstarted = cell.operation;
+  cell.operation = undefined;
   cell.token += 1;
   cell.resource = undefined;
   cell.actionController?.abort(reason);
   cell.actionController = undefined;
   cell.activeActionsByToken.delete(token);
   cell.closeWaitingForActions = false;
-  setResourceSnapshot(cell, { phase: "closed", closedBy: "lost", reason });
-  emitResource(cell, "lost", Object.freeze({ operation: createResourceIdentity<ResourceOperationId>(), reason }));
+  const lostOpId = setResourceSnapshot(cell, { phase: "closed", closedBy: "lost", reason });
+  terminalizeResourceRequests(unstarted, { status: "succeeded", outcome: "alreadyClosed" });
+  const emitLost = () => emitResource(cell, "lost", Object.freeze({ operation: createResourceIdentity<ResourceOperationId>(), reason }));
+  let emissionFailure: unknown;
+  try {
+    if (lostOpId !== undefined) withOperationFrame(lostOpId, cell.owner.id, emitLost);
+    else emitLost();
+  } catch (error: unknown) {
+    emissionFailure = error;
+  }
+  advanceResourceQueue(cell);
+  if (emissionFailure !== undefined) throw emissionFailure;
 }
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -4994,38 +7827,49 @@ function resourceCommandOpen(cell: ResourceCell): ResourceRequest {
   warnEvaluationOperation("useResource command", "'open'", `resource:${cell.owner.id}:open`);
   let operation: RuntimeResourceOperation;
   let execution: ResourceRequest["execution"];
-  if (cell.queued?.kind === "open") {
-    operation = cell.queued;
+  // The last operation in flight or waiting decides: the same kind is joined, the opposite kind is waited for.
+  const tail = resourceTailOperation(cell);
+  if (tail?.kind === "open") {
+    operation = tail;
     execution = "coalesced";
-  } else if (cell.snapshot.phase === "closed" && cell.queued?.kind === "close") {
-    terminalizeResourceRequests(cell.queued, { status: "succeeded", outcome: "alreadyClosed" });
-    cell.queued = undefined;
-    return resourceCommandOpen(cell);
-  } else if (cell.snapshot.phase === "open") {
+  } else if (tail === undefined && cell.snapshot.phase === "open") {
     const request = newResourceRequest("open", "alreadySatisfied", undefined, { status: "succeeded", outcome: "alreadyOpen" });
     emitResource(cell, "openRequested", Object.freeze({ request: request.publicRequest.id, operation: undefined }));
     return request.publicRequest;
-  } else if (cell.operation?.kind === "open" && cell.snapshot.phase === "opening") {
-    operation = cell.operation;
-    execution = "coalesced";
   } else {
-    const queued = cell.snapshot.phase === "closing";
+    const queued = tail !== undefined;
     const priorSnapshot = cell.snapshot;
     operation = {
       id: createResourceIdentity<ResourceOperationId>(),
       kind: "open",
-      token: queued ? cell.token + 1 : cell.token + 1,
+      token: cell.token + 1,
       reason: undefined,
       requests: [],
       input: cell.input,
       priorSnapshot,
     } as RuntimeResourceOperation & { input: unknown };
+    if (__BEHAVON_INSPECTOR__ && hasInspectionSubscribers()) {
+      const parentOperationId = currentOperationId();
+      const reqOpId = allocateOperationId();
+      setResourceOperationOrigin(operation, reqOpId);
+      emitInspectionEvent({
+        type: "resource-transition",
+        modelId: cell.owner.id,
+        hookIndex: findInspectionHookIndex(cell.owner, cell),
+        transition: "open-requested",
+        initiatedByOperationId: reqOpId,
+        phase: cell.snapshot.phase,
+        operationId: reqOpId,
+        ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+        causes: attachContextCauses(),
+      });
+    }
     execution = queued ? "queued" : "started";
-    if (queued) cell.queued = operation;
+    if (queued) cell.queue.push(operation);
     else {
       cell.token = operation.token;
       cell.operation = operation;
-      setResourceSnapshot(cell, { phase: "opening" });
+      setResourceSnapshot(cell, { phase: "opening" }, operation);
     }
   }
   const request = newResourceRequest("open", execution, operation);
@@ -5038,6 +7882,10 @@ function resourceCommandOpen(cell: ResourceCell): ResourceRequest {
       cell.token += 1;
       terminalizeResourceRequests(operation, { status: "superseded", by: "open" });
       setResourceSnapshot(cell, operation.priorSnapshot ?? { phase: "closed", closedBy: "initial" });
+      advanceResourceQueueAfterFailure(cell);
+    } else if (execution === "queued" && removeQueuedResourceOperation(cell, operation)) {
+      operation.input = undefined;
+      terminalizeResourceRequests(operation, { status: "superseded", by: "open" });
     }
     throw error;
   }
@@ -5045,26 +7893,48 @@ function resourceCommandOpen(cell: ResourceCell): ResourceRequest {
   return request.publicRequest;
 }
 
+function removeQueuedResourceOperation(cell: ResourceCell, operation: RuntimeResourceOperation): boolean {
+  const index = cell.queue.lastIndexOf(operation);
+  if (index < 0) return false;
+  cell.queue.splice(index, 1);
+  return true;
+}
+
 function resourceCommandClose(cell: ResourceCell, reason: unknown): ResourceRequest {
   warnEvaluationOperation("useResource command", "'close'", `resource:${cell.owner.id}:close`);
-  if (cell.snapshot.phase === "closed") {
+  const tail = resourceTailOperation(cell);
+  if (tail === undefined && cell.snapshot.phase === "closed") {
     const request = newResourceRequest("close", "alreadySatisfied", undefined, { status: "succeeded", outcome: "alreadyClosed" });
     emitResource(cell, "closeRequested", Object.freeze({ request: request.publicRequest.id, operation: undefined, reason }));
     return request.publicRequest;
   }
   let operation: RuntimeResourceOperation;
   let execution: ResourceRequest["execution"];
-  if (cell.operation?.kind === "close") {
-    operation = cell.operation;
-    execution = "coalesced";
-  } else if (cell.queued?.kind === "close") {
-    operation = cell.queued;
+  if (tail?.kind === "close") {
+    operation = tail;
     execution = "coalesced";
   } else {
     operation = { id: createResourceIdentity<ResourceOperationId>(), kind: "close", token: cell.token, reason, requests: [] };
-    const queued = cell.snapshot.phase === "opening";
+    if (__BEHAVON_INSPECTOR__ && hasInspectionSubscribers()) {
+      const parentOperationId = currentOperationId();
+      const reqOpId = allocateOperationId();
+      setResourceOperationOrigin(operation, reqOpId);
+      emitInspectionEvent({
+        type: "resource-transition",
+        modelId: cell.owner.id,
+        hookIndex: findInspectionHookIndex(cell.owner, cell),
+        transition: "close-requested",
+        initiatedByOperationId: reqOpId,
+        phase: cell.snapshot.phase,
+        ...(reason !== undefined ? { reason } : {}),
+        operationId: reqOpId,
+        ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+        causes: attachContextCauses(),
+      });
+    }
+    const queued = tail !== undefined;
     execution = queued ? "queued" : "started";
-    if (queued) cell.queued = operation;
+    if (queued) cell.queue.push(operation);
     else cell.operation = operation;
   }
   const request = newResourceRequest("close", execution, operation);
@@ -5075,8 +7945,8 @@ function resourceCommandClose(cell: ResourceCell, reason: unknown): ResourceRequ
     if (execution === "started" && cell.operation === operation) {
       cell.operation = undefined;
       terminalizeResourceRequests(operation, { status: "superseded", by: "close" });
-    } else if (execution === "queued" && cell.queued === operation) {
-      cell.queued = undefined;
+      advanceResourceQueueAfterFailure(cell);
+    } else if (execution === "queued" && removeQueuedResourceOperation(cell, operation)) {
       terminalizeResourceRequests(operation, { status: "superseded", by: "close" });
     }
     throw error;
@@ -5092,21 +7962,25 @@ function resourceCommandClose(cell: ResourceCell, reason: unknown): ResourceRequ
 
 function invalidateResource(cell: ResourceCell, reason: unknown, by: "abort" | "dispose"): void {
   const oldOperation = cell.operation;
-  const oldQueued = cell.queued;
+  const oldQueue = cell.queue.splice(0);
   const resource = cell.resource;
   const token = cell.token;
-  if (oldOperation !== undefined) oldOperation.input = undefined;
-  if (oldQueued !== undefined) oldQueued.input = undefined;
+  if (oldOperation !== undefined) {
+    oldOperation.input = undefined;
+    oldOperation.invalidatedBy = { by, reason };
+  }
   cell.token += 1;
   cell.operation = undefined;
-  cell.queued = undefined;
   cell.resource = undefined;
   cell.actionController?.abort(reason);
   cell.actionController = undefined;
   cell.activeActionsByToken.delete(token);
   cell.closeWaitingForActions = false;
   terminalizeResourceRequests(oldOperation, { status: "superseded", by });
-  terminalizeResourceRequests(oldQueued, { status: "superseded", by });
+  for (const queued of oldQueue) {
+    queued.input = undefined;
+    terminalizeResourceRequests(queued, { status: "superseded", by });
+  }
   try {
     const cleanup = invokeUserFunction("useResource abort adapter", () => resourceDefinition(cell).abort({ resource, reason }));
     if (isPromiseLike(cleanup)) Promise.resolve(cleanup).catch((error) => reportResourceCleanupError(cell, error, by, reason));
@@ -5117,7 +7991,7 @@ function invalidateResource(cell: ResourceCell, reason: unknown, by: "abort" | "
 
 function disposeResourceCell(cell: ResourceCell): void {
   if (cell.disposed) return;
-  if (cell.snapshot.phase !== "closed" || cell.operation !== undefined || cell.queued !== undefined || cell.resource !== undefined) {
+  if (cell.snapshot.phase !== "closed" || cell.operation !== undefined || cell.queue.length > 0 || cell.resource !== undefined) {
     invalidateResource(cell, undefined, "dispose");
   }
   cell.disposed = true;
@@ -5130,7 +8004,7 @@ function disposeResourceCell(cell: ResourceCell): void {
 
 function resourceCommandAbort(cell: ResourceCell, reason: unknown): ResourceRequest {
   warnEvaluationOperation("useResource command", "'abort'", `resource:${cell.owner.id}:abort`);
-  if (cell.snapshot.phase === "closed" && cell.queued === undefined) {
+  if (cell.snapshot.phase === "closed" && cell.queue.length === 0) {
     const outcome = cell.snapshot.closedBy === "abort" ? "alreadyAborted" : "alreadyClosed";
     const request = newResourceRequest("abort", "alreadySatisfied", undefined, { status: "succeeded", outcome });
     emitResource(cell, "abortRequested", Object.freeze({ request: request.publicRequest.id, operation: undefined, reason, phase: "closed" }));
@@ -5149,20 +8023,22 @@ function resourceCommandAbort(cell: ResourceCell, reason: unknown): ResourceRequ
   let terminalFailure: unknown;
   if (
     cell.token === token &&
-    ((cell.snapshot as ResourceSnapshot<any>).phase !== "closed" || cell.queued !== undefined)
+    ((cell.snapshot as ResourceSnapshot<any>).phase !== "closed" || cell.queue.length > 0)
   ) {
     if (phase === "closed") {
-      const queued = cell.queued;
       cell.token += 1;
-      cell.queued = undefined;
-      if (queued !== undefined) queued.input = undefined;
-      terminalizeResourceRequests(queued, { status: "superseded", by: "abort" });
+      for (const queued of cell.queue.splice(0)) {
+        queued.input = undefined;
+        terminalizeResourceRequests(queued, { status: "superseded", by: "abort" });
+      }
     } else {
       invalidateResource(cell, reason, "abort");
     }
-    setResourceSnapshot(cell, { phase: "closed", closedBy: "abort", reason });
+    const abortedOpId = setResourceSnapshot(cell, { phase: "closed", closedBy: "abort", reason });
     try {
-      emitResource(cell, "aborted", Object.freeze({ operation, reason, phase }));
+      const emitAborted = () => emitResource(cell, "aborted", Object.freeze({ operation, reason, phase }));
+      if (abortedOpId !== undefined) withOperationFrame(abortedOpId, cell.owner.id, emitAborted);
+      else emitAborted();
     } catch (error: unknown) {
       terminalFailure = error;
     }
@@ -5218,6 +8094,21 @@ function invokeResourceAction(cell: ResourceCell, name: string, args: unknown[])
   const resource = cell.resource;
   const actionController = cell.actionController;
   const action = resourceDefinition(cell).actions?.[name] as AnyResourceAction<unknown>;
+  if (__BEHAVON_INSPECTOR__ && hasInspectionSubscribers()) {
+    const parentOperationId = currentOperationId();
+    const actionOpId = allocateOperationId();
+    emitInspectionEvent({
+      type: "resource-transition",
+      modelId: cell.owner.id,
+      hookIndex: findInspectionHookIndex(cell.owner, cell),
+      transition: "action-invoked",
+      phase: cell.snapshot.phase,
+      actionName: name,
+      operationId: actionOpId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+  }
   reserveResourceAction(cell, token);
   let result: unknown;
   try {
@@ -5292,6 +8183,7 @@ function createResourceCell(
   Object.assign(cell, {
     kind: "resource" as const,
     owner,
+    draft: undefined,
     type,
     input,
     snapshot: Object.freeze({ phase: "closed", closedBy: "initial" }),
@@ -5301,7 +8193,8 @@ function createResourceCell(
     resource: undefined,
     token: 0,
     operation: undefined,
-    queued: undefined,
+    queue: [],
+    advancing: false,
     actionController: undefined,
     activeActionsByToken: new Map<number, number>(),
     closeWaitingForActions: false,
@@ -5325,8 +8218,11 @@ export function useResource<
     throw new Error("Behavon.useResource ResourceType changed at the same Hook position");
   }
   const cell = existing ?? createResourceCell(context.instance, type, input);
-  if (existing === undefined) context.transaction.provisionalResources.add(cell);
-  context.draft.hooks.push({ kind: "resource", cell, input });
+  if (existing === undefined) (context.transaction.provisionalResources ??= new Set()).add(cell);
+  let resourceDraft = cell.draft;
+  if (resourceDraft === undefined) cell.draft = resourceDraft = { kind: "resource", cell, input };
+  else resourceDraft.input = input;
+  context.draft.hooks.push(resourceDraft);
   context.hookIndex += 1;
   return [cell.snapshot as ResourceSnapshot<Reason>, cell.controller as ResourceController<Reason, Actions>];
 }
@@ -5370,26 +8266,47 @@ function createMachineCell(
   });
   // The public controller reaches the runtime only through the operation target, so a disposed Model's
   // controller does not keep the machine's state alive.
-  const inner = (operation: string, api: "useMachine command" | "useMachine read"): MachineController => {
+  const inner = (operation: string): MachineController => {
     const live = requireMachineTarget(operationTarget, `useMachine ${operation}`);
-    warnEvaluationOperation(api, `'${operation}'`, `machine:${live.owner.id}:${operation}`);
+    warnEvaluationOperation("useMachine read", `'${operation}'`, `machine:${live.owner.id}:${operation}`);
     return live.runtime.controller;
   };
+  // A command runs inside its own operation frame, so what it causes (the publication and the owner's
+  // reevaluation) traces back to it.
+  const command = <Result>(operation: string, run: (machine: MachineController) => Result): Result => {
+    const live = requireMachineTarget(operationTarget, `useMachine ${operation}`);
+    warnEvaluationOperation("useMachine command", `'${operation}'`, `machine:${live.owner.id}:${operation}`);
+    if (!(__BEHAVON_INSPECTOR__ && hasInspectionSubscribers())) return run(live.runtime.controller);
+    const parentOperationId = currentOperationId();
+    const cmdOpId = allocateOperationId();
+    emitInspectionEvent({
+      type: "machine-event",
+      modelId: live.owner.id,
+      hookIndex: findInspectionHookIndex(live.owner, live),
+      ...(definition.name !== undefined ? { machineName: definition.name } : {}),
+      eventKind: "command",
+      command: operation,
+      operationId: cmdOpId,
+      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+      causes: attachContextCauses(),
+    });
+    return withOperationFrame(cmdOpId, live.owner.id, () => run(live.runtime.controller));
+  };
   const controller: MachineController = {
-    get: () => inner("get", "useMachine read").get(),
-    step: (strategy) => inner("step", "useMachine command").step(strategy),
-    apply: (label, strategy) => inner("apply", "useMachine command").apply(label, strategy),
-    rewrite: (maxSteps, strategy) => inner("rewrite", "useMachine command").rewrite(maxSteps, strategy),
-    addRule: (rule) => inner("addRule", "useMachine command").addRule(rule),
-    delRule: (label) => inner("delRule", "useMachine command").delRule(label),
-    replaceRule: (label, rule) => inner("replaceRule", "useMachine command").replaceRule(label, rule),
-    replaceTerm: (next) => inner("replaceTerm", "useMachine command").replaceTerm(next),
-    publish: () => inner("publish", "useMachine command").publish(),
+    get: () => inner("get").get(),
+    step: (strategy) => command("step", (machine) => machine.step(strategy)),
+    apply: (label, strategy) => command("apply", (machine) => machine.apply(label, strategy)),
+    rewrite: (maxSteps, strategy) => command("rewrite", (machine) => machine.rewrite(maxSteps, strategy)),
+    addRule: (rule) => command("addRule", (machine) => machine.addRule(rule)),
+    delRule: (label) => command("delRule", (machine) => machine.delRule(label)),
+    replaceRule: (label, rule) => command("replaceRule", (machine) => machine.replaceRule(label, rule)),
+    replaceTerm: (next) => command("replaceTerm", (machine) => machine.replaceTerm(next)),
+    publish: () => command("publish", (machine) => machine.publish()),
     trace: Object.freeze({
       subscribe: (listener: (entry: MachineTraceEntry) => void) => (
-        inner("trace.subscribe", "useMachine read").trace.subscribe(listener)
+        inner("trace.subscribe").trace.subscribe(listener)
       ),
-      read: () => inner("trace.read", "useMachine read").trace.read(),
+      read: () => inner("trace.read").trace.read(),
     }),
   };
   for (const value of Object.values(controller)) {
@@ -5397,7 +8314,33 @@ function createMachineCell(
   }
   runtime.subscribe(() => {
     const live = operationTarget.cell;
-    if (live !== undefined && !live.disposed) scheduleModel(live.owner, true);
+    if (live !== undefined && !live.disposed) {
+      if (__BEHAVON_INSPECTOR__ && hasInspectionSubscribers()) {
+        const hookIndex = findInspectionHookIndex(live.owner, live);
+        const parentOperationId = currentOperationId();
+        const pubOpId = allocateOperationId();
+        const reason = currentInspectionReason();
+        emitInspectionEvent({
+          type: "machine-event",
+          modelId: live.owner.id,
+          hookIndex,
+          ...(definition.name !== undefined ? { machineName: definition.name } : {}),
+          eventKind: "published",
+          operationId: pubOpId,
+          ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+          causes: attachContextCauses(),
+        });
+        pushPendingCause(live.owner, {
+          kind: "machine",
+          operationId: pubOpId,
+          modelId: live.owner.id,
+          hookIndex,
+          ...(definition.name !== undefined ? { machineName: definition.name } : {}),
+          ...(reason !== undefined ? { reason } : {}),
+        });
+      }
+      scheduleModel(live.owner, true);
+    }
   });
   Object.assign(cell, {
     kind: "machine" as const,
@@ -5406,8 +8349,12 @@ function createMachineCell(
     runtime,
     controller: Object.freeze(controller),
     operationTarget,
+    draft: undefined,
     disposed: false,
   });
+  if (__BEHAVON_INSPECTOR__) {
+    registerMachineCellMeta(cell, definition.name, options?.trace !== undefined && options.trace !== false);
+  }
   return cell;
 }
 
@@ -5422,8 +8369,8 @@ export function useMachine<Input>(
     throw new Error("Behavon.useMachine MachineType changed at the same Hook position");
   }
   const cell = existing ?? createMachineCell(context.instance, type, input, options);
-  if (existing === undefined) context.transaction.provisionalMachines.add(cell);
-  context.draft.hooks.push({ kind: "machine", cell });
+  if (existing === undefined) (context.transaction.provisionalMachines ??= new Set()).add(cell);
+  context.draft.hooks.push(cell.draft ??= { kind: "machine", cell });
   context.hookIndex += 1;
   return [cell.runtime.getPublished(), cell.controller];
 }
@@ -5470,16 +8417,158 @@ export function useSyncExternalStore<Snapshot>(
   return value;
 }
 
+function materializePortDraft(draft: ModelDraft): {
+  readonly endpoints: Map<string, EndpointRecord>;
+  readonly exports: Map<string, unknown>;
+  readonly portMembers: Set<string>;
+} {
+  const layout = draft.portLayout;
+  if (layout === undefined) {
+    return {
+      endpoints: draft.endpoints as Map<string, EndpointRecord>,
+      exports: draft.exports as Map<string, unknown>,
+      portMembers: draft.portMembers as Set<string>,
+    };
+  }
+  const endpoints = new Map<string, EndpointRecord>();
+  const exportsMap = new Map<string, unknown>();
+  const portMembers = new Set<string>();
+  const cursor = draft.portCursor;
+  const entries = layout.entries;
+  let port: RuntimePortDescriptor | undefined;
+  for (let index = 0; index < cursor; index += 1) {
+    const entry = entries[index];
+    port = entry.descriptor;
+    portMembers.add(entry.name);
+    if (entry.role === "signal" || entry.role === "slot") {
+      const hook = draft.hooks[entry.hookIndex] as DeclarationDraft;
+      let endpoint = endpoints.get(entry.name);
+      if (endpoint === undefined) {
+        endpoint = { name: entry.name, order: endpoints.size, signals: noCallbackVersions, slots: noCallbackVersions };
+        endpoints.set(entry.name, endpoint);
+      }
+      if (entry.role === "signal") {
+        if (endpoint.signals === noCallbackVersions) endpoint.signals = [hook.callback];
+        else (endpoint.signals as CallbackVersion[]).push(hook.callback);
+      } else if (endpoint.slots === noCallbackVersions) {
+        endpoint.slots = [hook.callback];
+      } else {
+        (endpoint.slots as CallbackVersion[]).push(hook.callback);
+      }
+    } else {
+      const hook = draft.hooks[entry.hookIndex] as ExportDraft;
+      exportsMap.set(entry.name, hook.value[entry.name]);
+    }
+  }
+  draft.port = port;
+  draft.endpoints = endpoints;
+  draft.exports = exportsMap;
+  draft.portMembers = portMembers;
+  draft.portLayout = undefined;
+  return { endpoints, exports: exportsMap, portMembers };
+}
+
+function buildCommittedPortLayout(draft: ModelDraft): CommittedPortLayout | undefined {
+  const portDescriptor = draft.port;
+  const draftEndpoints = draft.endpoints;
+  if (portDescriptor === undefined || draftEndpoints === undefined) return undefined;
+  const endpoints = new Array<EndpointRecord>(draftEndpoints.size);
+  for (const record of draftEndpoints.values()) endpoints[record.order] = record;
+  const signalCounts = new Array<number>(endpoints.length).fill(0);
+  const slotCounts = new Array<number>(endpoints.length).fill(0);
+  const entries: PortLayoutEntry[] = [];
+  for (let hookIndex = 0; hookIndex < draft.hooks.length; hookIndex += 1) {
+    const hook = draft.hooks[hookIndex];
+    if (hook.kind === "signal" || hook.kind === "slot") {
+      const port = hook.cell.port;
+      if (port === undefined) return undefined;
+      const descriptor = portDescriptors.get(port);
+      const record = draftEndpoints.get(hook.name);
+      if (descriptor === undefined || record === undefined) return undefined;
+      const endpointIndex = record.order;
+      const handlerIndex = hook.kind === "signal" ? signalCounts[endpointIndex]++ : slotCounts[endpointIndex]++;
+      entries.push({
+        hookIndex,
+        port,
+        descriptor,
+        role: hook.kind,
+        isExport: false,
+        name: hook.name,
+        endpointIndex,
+        handlerIndex,
+        exportValue: undefined,
+        exportDraft: undefined,
+      });
+    } else if (hook.kind === "export") {
+      const port = hook.cell.port;
+      const portName = hook.cell.portName;
+      if (port === undefined || portName === undefined) return undefined;
+      const descriptor = portDescriptors.get(port);
+      const member = descriptor?.members.get(portName);
+      if (descriptor === undefined || member === undefined) return undefined;
+      entries.push({
+        hookIndex,
+        port,
+        descriptor,
+        role: member.kind === "signal" ? "exportSignal" : "exportSnapshot",
+        isExport: true,
+        name: portName,
+        endpointIndex: -1,
+        handlerIndex: -1,
+        exportValue: hook.value[portName],
+        exportDraft: hook,
+      });
+    }
+  }
+  return { descriptor: portDescriptor, entries, endpoints };
+}
+
+function commitChangedEndpointEntry(
+  instance: RuntimeModelInstance,
+  layout: CommittedPortLayout,
+  entry: PortLayoutEntry,
+  nextCallback: CallbackVersion,
+): void {
+  const endpointIndex = entry.endpointIndex;
+  const currentRecord = layout.endpoints[endpointIndex];
+  const currentList = entry.role === "signal" ? currentRecord.signals : currentRecord.slots;
+  if (currentList[entry.handlerIndex] === nextCallback) return;
+  const nextList = currentList.length === 1 ? [nextCallback] : currentList.slice();
+  if (currentList.length !== 1) nextList[entry.handlerIndex] = nextCallback;
+  // Never mutate the committed EndpointRecord or its callback array in place.
+  const updatedRecord: EndpointRecord = entry.role === "signal"
+    ? { name: currentRecord.name, order: currentRecord.order, signals: nextList, slots: currentRecord.slots }
+    : { name: currentRecord.name, order: currentRecord.order, signals: currentRecord.signals, slots: nextList };
+  layout.endpoints[endpointIndex] = updatedRecord;
+  instance.endpoints.set(currentRecord.name, updatedRecord);
+}
+
+function commitFastPathEndpoints(
+  instance: RuntimeModelInstance,
+  draft: ModelDraft,
+  layout: CommittedPortLayout,
+): void {
+  const soleEntry = draft.soleChangedEntry;
+  if (soleEntry !== undefined) {
+    commitChangedEndpointEntry(instance, layout, soleEntry, draft.soleChangedCallback as CallbackVersion);
+    return;
+  }
+  const entries = layout.entries;
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if (entry.isExport) continue;
+    const nextCallback = (draft.hooks[entry.hookIndex] as DeclarationDraft).callback;
+    commitChangedEndpointEntry(instance, layout, entry, nextCallback);
+  }
+}
+
+// Takes the descriptor that requirePortDescriptor returned, so each Hook looks its Port up once.
 function registerPortMember(
   context: EvaluationContext,
-  port: PortDescriptor<object>,
+  descriptor: RuntimePortDescriptor,
   name: string,
   expectedKind: RuntimePortMember["kind"],
 ): RuntimePortMember {
-  const descriptor = portDescriptors.get(port);
-  if (descriptor === undefined) {
-    throw new Error("Behavon Port-aware Hook requires a descriptor created by Behavon.createPort");
-  }
   const member = descriptor.members.get(name);
   if (member === undefined) {
     throw new Error(`Behavon Port has no declared member '${name}'`);
@@ -5493,24 +8582,41 @@ function registerPortMember(
     throw new Error("Behavon Model cannot register members from more than one Port declaration");
   }
   context.draft.port = descriptor;
-  context.draft.portMembers.add(name);
+  (context.draft.portMembers as Set<string>).add(name);
   return member;
 }
 
 function assertPortDeclarationComplete(draft: ModelDraft): void {
+  const layout = draft.portLayout;
+  if (layout !== undefined) {
+    if (draft.portCursor === layout.entries.length) return;
+    materializePortDraft(draft);
+  }
   const port = draft.port;
   if (port === undefined) return;
+  const portMembers = draft.portMembers as Set<string>;
+  const endpoints = draft.endpoints as Map<string, EndpointRecord>;
+  const exportsMap = draft.exports as Map<string, unknown>;
+  // Every name in these three collections came through registerPortMember with its declared
+  // kind. An endpoint record exists only with a body of that kind, and an export only once
+  // opened. So equal counts mean nothing is missing or extra. The walk below runs otherwise
+  // and names the first member that is.
+  if (
+    portMembers.size === port.members.size &&
+    endpoints.size === port.endpointMemberCount &&
+    exportsMap.size === port.exportMemberCount
+  ) return;
   for (const [name, member] of port.members) {
-    if (!draft.portMembers.has(name)) {
+    if (!portMembers.has(name)) {
       throw new Error(`Behavon Model did not register declared Port member '${name}'`);
     }
     if (member.kind === "snapshot") {
-      if (!draft.exports.has(name)) {
+      if (!exportsMap.has(name)) {
         throw new Error(`Behavon Model did not export declared Port snapshot '${name}'`);
       }
       continue;
     }
-    const endpoint = draft.endpoints.get(name);
+    const endpoint = endpoints.get(name);
     const matching = member.kind === "signal" ? endpoint?.signals.length : endpoint?.slots.length;
     const conflicting = member.kind === "signal" ? endpoint?.slots.length : endpoint?.signals.length;
     if ((matching ?? 0) === 0 || (conflicting ?? 0) > 0) {
@@ -5518,20 +8624,29 @@ function assertPortDeclarationComplete(draft: ModelDraft): void {
         `Behavon Model did not register Port member '${name}' exclusively as ${member.kind}`,
       );
     }
-    if (member.kind === "signal" && !draft.exports.has(name)) {
+    if (member.kind === "signal" && !exportsMap.has(name)) {
       throw new Error(`Behavon Model did not export declared Port Signal '${name}'`);
     }
   }
-  for (const name of draft.endpoints.keys()) {
+  for (const name of endpoints.keys()) {
     if (!port.members.has(name)) {
       throw new Error(`Behavon Model registered undeclared Port endpoint '${name}'`);
     }
   }
-  for (const name of draft.exports.keys()) {
+  for (const name of exportsMap.keys()) {
     if (!port.members.has(name)) {
       throw new Error(`Behavon Model registered undeclared Port export '${name}'`);
     }
   }
+}
+
+// Shared by every endpoint record for the role it has no body of. Frozen: never written.
+const noCallbackVersions: readonly CallbackVersion[] = Object.freeze([]);
+
+function resolveCallbackVersion(callback: UnknownCallback): CallbackVersion | undefined {
+  return lastCreatedVersion !== undefined && lastCreatedVersion.callable === callback
+    ? lastCreatedVersion
+    : CallbackStamp.get(callback);
 }
 
 function declareEndpoint(
@@ -5541,13 +8656,51 @@ function declareEndpoint(
   port: PortDescriptor<object>,
 ): EndpointHandle {
   const context = requireContext(role === "signal" ? "useSignal" : "useSlot");
-  requirePortDescriptor(port, role === "signal" ? "useSignal" : "useSlot");
+  const layout = context.draft.portLayout;
+  if (layout !== undefined) {
+    const entry = layout.entries[context.draft.portCursor];
+    if (
+      entry !== undefined &&
+      entry.hookIndex === context.hookIndex &&
+      entry.role === role &&
+      entry.port === port &&
+      entry.name === name
+    ) {
+      const callbackVersion = resolveCallbackVersion(callback);
+      if (callbackVersion !== undefined && callbackVersion.provenance === context.instance.callbackProvenance) {
+        const existing = context.baseHooks[context.hookIndex] as DeclarationCell;
+        if (callbackVersion !== existing.callback) {
+          if (!context.draft.hasEndpointChanges) {
+            context.draft.hasEndpointChanges = true;
+            context.draft.soleChangedEntry = entry;
+            context.draft.soleChangedCallback = callbackVersion;
+          } else {
+            context.draft.soleChangedEntry = undefined;
+            context.draft.soleChangedCallback = undefined;
+          }
+        }
+        const committedDraft = existing.draft;
+        const declaration: DeclarationDraft =
+          committedDraft !== undefined && committedDraft.name === name && committedDraft.callback === callbackVersion
+            ? committedDraft
+            : { kind: role, cell: existing, name, callback: callbackVersion };
+        context.draft.portCursor += 1;
+        context.draft.hooks.push(declaration);
+        context.hookIndex += 1;
+        return existing.handle;
+      }
+    }
+    materializePortDraft(context.draft);
+  }
+  const descriptor = requirePortDescriptor(port, role === "signal" ? "useSignal" : "useSlot");
   assertEndpointName(name);
-  registerPortMember(context, port, name, role);
-  if (context.draft.exports.has(name)) {
+  registerPortMember(context, descriptor, name, role);
+  const exportsMap = context.draft.exports as Map<string, unknown>;
+  const endpoints = context.draft.endpoints as Map<string, EndpointRecord>;
+  if (exportsMap.has(name)) {
     throw new Error(`Behavon public member '${name}' cannot be both an endpoint and an export`);
   }
-  const callbackVersion = managedCallbackRecords.get(callback);
+  const callbackVersion = resolveCallbackVersion(callback);
   if (callbackVersion === undefined || callbackVersion.provenance !== context.instance.callbackProvenance) {
     throw new Error(`Behavon.use${role === "signal" ? "Signal" : "Slot"} requires a managed callback from the same Model`);
   }
@@ -5558,13 +8711,16 @@ function declareEndpoint(
   if (existing !== undefined && existing.port !== port) {
     throw new Error(`Behavon public endpoint '${name}' changed its Port declaration`);
   }
-  let endpoint = context.draft.endpoints.get(name);
+  let endpoint = endpoints.get(name);
   if (endpoint === undefined) {
-    endpoint = { name, order: context.draft.endpoints.size, signals: [], slots: [] };
-    context.draft.endpoints.set(name, endpoint);
+    endpoint = { name, order: endpoints.size, signals: noCallbackVersions, slots: noCallbackVersions };
+    endpoints.set(name, endpoint);
   }
-  if (role === "signal") endpoint.signals.push(callbackVersion);
-  else endpoint.slots.push(callbackVersion);
+  if (role === "signal") {
+    if (endpoint.signals === noCallbackVersions) endpoint.signals = [callbackVersion];
+    else (endpoint.signals as CallbackVersion[]).push(callbackVersion);
+  } else if (endpoint.slots === noCallbackVersions) endpoint.slots = [callbackVersion];
+  else (endpoint.slots as CallbackVersion[]).push(callbackVersion);
   const handle = existing?.handle ?? getEndpointHandle(context.instance, name, role);
   const cell = existing ?? {
     kind: role,
@@ -5573,8 +8729,13 @@ function declareEndpoint(
     callback: callbackVersion,
     port,
     handle,
+    draft: undefined,
   } as DeclarationCell;
-  const declaration: DeclarationDraft = { kind: role, cell, name, callback: callbackVersion };
+  const committedDraft = cell.draft;
+  const declaration: DeclarationDraft =
+    committedDraft !== undefined && committedDraft.name === name && committedDraft.callback === callbackVersion
+      ? committedDraft
+      : { kind: role, cell, name, callback: callbackVersion };
   context.draft.hooks.push(declaration);
   context.hookIndex += 1;
   return handle;
@@ -5622,10 +8783,14 @@ export function useSlot(
 }
 
 // Signals, Slots, and exports exist only through a Port declared with createPort.
-function requirePortDescriptor(port: unknown, api: "useSignal" | "useSlot" | "useExport"): void {
-  if ((typeof port !== "object" && typeof port !== "function") || port === null || !portDescriptors.has(port as PortDescriptor<object>)) {
+function requirePortDescriptor(port: unknown, api: "useSignal" | "useSlot" | "useExport"): RuntimePortDescriptor {
+  const descriptor = (typeof port === "object" || typeof port === "function") && port !== null
+    ? portDescriptors.get(port as PortDescriptor<object>)
+    : undefined;
+  if (descriptor === undefined) {
     throw new Error(`Behavon.${api} requires a Port created by Behavon.createPort as its first argument`);
   }
+  return descriptor;
 }
 
 function createExportValue(
@@ -5681,14 +8846,31 @@ export function useExport(
   providedIdentity?: SnapshotRootId<unknown>,
 ): unknown {
   const context = requireContext("useExport");
-  requirePortDescriptor(port, "useExport");
+  const layout = context.draft.portLayout;
+  if (layout !== undefined) {
+    const entry = layout.entries[context.draft.portCursor];
+    if (
+      entry !== undefined &&
+      entry.isExport &&
+      entry.hookIndex === context.hookIndex &&
+      entry.port === port &&
+      entry.name === name
+    ) {
+      context.draft.portCursor += 1;
+      context.draft.hooks.push(entry.exportDraft as ExportDraft);
+      context.hookIndex += 1;
+      return entry.exportValue;
+    }
+    materializePortDraft(context.draft);
+  }
+  const descriptor = requirePortDescriptor(port, "useExport");
   if (typeof name !== "string") {
     throw new Error("Behavon.useExport requires a declared Port member name");
   }
-  if (portDescriptors.get(port)?.members.get(name)?.kind === "signal") {
-    return exportPortSignal(context, port, name);
+  if (descriptor.members.get(name)?.kind === "signal") {
+    return exportPortSignal(context, port, descriptor, name);
   }
-  const member = registerPortMember(context, port, name, "snapshot") as Extract<
+  const member = registerPortMember(context, descriptor, name, "snapshot") as Extract<
     RuntimePortMember,
     { kind: "snapshot" }
   >;
@@ -5696,43 +8878,63 @@ export function useExport(
   if (existing !== undefined && (existing.port !== port || existing.portName !== name)) {
     throw new Error("Behavon public export changed its Port declaration");
   }
-  const initialize = () => {
-    const identity = providedIdentity === undefined ? createId(member.descriptor) : providedIdentity;
-    requireSnapshotRootToken(identity, "useExport");
-    return { [name]: identity };
-  };
-  const cell = existing ?? {
-    kind: "export" as const,
-    owner: context.instance,
-    value: createExportValue(initialize),
-    port,
-    portName: name,
-  };
-  for (const [name, value] of Object.entries(cell.value)) {
-    if (context.draft.exports.has(name)) {
-      throw new Error(`Behavon duplicate public export '${name}'`);
+  let cell = existing;
+  if (cell === undefined) {
+    let value: Readonly<Record<string, unknown>>;
+    if (providedIdentity === undefined && member.marker) {
+      // Same record createExportValue would build: no user code runs and the token is core-made.
+      const record = Object.create(null) as Record<string, unknown>;
+      record[name] = createMarkerSnapshotIdentity();
+      value = Object.freeze(record);
+    } else {
+      value = createExportValue(() => {
+        const identity = providedIdentity === undefined ? createId(member.descriptor) : providedIdentity;
+        requireSnapshotRootToken(identity, "useExport");
+        return { [name]: identity };
+      });
     }
-    if (context.draft.endpoints.has(name)) {
-      throw new Error(`Behavon public member '${name}' cannot be both an endpoint and an export`);
-    }
-    context.draft.exports.set(name, value);
+    cell = {
+      kind: "export" as const,
+      owner: context.instance,
+      value,
+      port,
+      portName: name,
+      draft: undefined,
+    };
   }
-  context.draft.hooks.push({ kind: "export", cell, value: cell.value });
+  const exportsMap = context.draft.exports as Map<string, unknown>;
+  const endpoints = context.draft.endpoints as Map<string, EndpointRecord>;
+  if (exportsMap.has(name)) {
+    throw new Error(`Behavon duplicate public export '${name}'`);
+  }
+  if (endpoints.has(name)) {
+    throw new Error(`Behavon public member '${name}' cannot be both an endpoint and an export`);
+  }
+  const identity = cell.value[name];
+  exportsMap.set(name, identity);
+  context.draft.hooks.push(cell.draft ??= { kind: "export", cell, value: cell.value });
   context.hookIndex += 1;
-  return cell.value[name];
+  return identity;
 }
 
 // Opens a Port Signal implemented by useSignal: its handle becomes the public export of that name.
-function exportPortSignal(context: EvaluationContext, port: PortDescriptor<object>, name: string): unknown {
-  registerPortMember(context, port, name, "signal");
+function exportPortSignal(
+  context: EvaluationContext,
+  port: PortDescriptor<object>,
+  descriptor: RuntimePortDescriptor,
+  name: string,
+): unknown {
+  registerPortMember(context, descriptor, name, "signal");
   const existing = activeHook(context, "export") as ExportCell | undefined;
   if (existing !== undefined && (existing.port !== port || existing.portName !== name)) {
     throw new Error("Behavon public export changed its Port declaration");
   }
-  if ((context.draft.endpoints.get(name)?.signals.length ?? 0) === 0) {
+  const exportsMap = context.draft.exports as Map<string, unknown>;
+  const endpoints = context.draft.endpoints as Map<string, EndpointRecord>;
+  if ((endpoints.get(name)?.signals.length ?? 0) === 0) {
     throw new Error(`Behavon.useExport requires Signal '${name}' to be registered with useSignal first`);
   }
-  if (context.draft.exports.has(name)) {
+  if (exportsMap.has(name)) {
     throw new Error(`Behavon duplicate public export '${name}'`);
   }
   const cell = existing ?? {
@@ -5741,9 +8943,10 @@ function exportPortSignal(context: EvaluationContext, port: PortDescriptor<objec
     value: Object.freeze({ [name]: getEndpointHandle(context.instance, name).callable }),
     port,
     portName: name,
+    draft: undefined,
   };
-  context.draft.exports.set(name, cell.value[name]);
-  context.draft.hooks.push({ kind: "export", cell, value: cell.value });
+  exportsMap.set(name, cell.value[name]);
+  context.draft.hooks.push(cell.draft ??= { kind: "export", cell, value: cell.value });
   context.hookIndex += 1;
   return cell.value[name];
 }
@@ -5752,7 +8955,7 @@ function observationTargets(
   instance: RuntimeModelInstance,
   transaction: EvaluationTransaction,
 ): readonly RuntimeModelInstance[] {
-  const draft = transaction.drafts.get(instance);
+  const draft = draftOf(transaction, instance);
   const hooks = draft?.hooks ?? instance.hooks;
   const targets: RuntimeModelInstance[] = [];
   for (const hook of hooks) {
@@ -5798,18 +9001,22 @@ function assertExclusiveModelObservation(
         : `it is already observed by Model#${holder.id}`),
     );
   };
-  for (const observer of target.observers) {
-    if (observer !== existing) reject(observer.owner, false);
+  if (target.observers !== undefined) {
+    for (const observer of target.observers) {
+      if (observer !== existing) reject(observer.owner, false);
+    }
   }
   const held = heldModelTargets.get(target);
   if (held !== undefined && held !== existing) reject(held.owner, true);
   for (const hook of context.draft.hooks) {
     if (hook.kind === "model" && hook.target === target) reject(context.instance, false);
   }
-  for (const draft of context.transaction.order) {
-    if (draft.instance === context.instance) continue;
-    for (const hook of draft.hooks) {
-      if (hook.kind === "model" && hook.target === target) reject(draft.instance, false);
+  if (context.transaction.order !== undefined) {
+    for (const draft of context.transaction.order) {
+      if (draft.instance === context.instance) continue;
+      for (const hook of draft.hooks) {
+        if (hook.kind === "model" && hook.target === target) reject(draft.instance, false);
+      }
     }
   }
 }
@@ -5831,12 +9038,12 @@ export function useModel<Input, Output, Port extends object = object>(
   assertAcyclicModelObservation(context.instance, target, context.transaction);
   const existing = activeHook(context, "model") as ModelObservationCell | undefined;
   assertExclusiveModelObservation(context, target, existing);
-  const targetDraft = context.transaction.drafts.get(target);
+  const targetDraft = draftOf(context.transaction, target);
   const output = targetDraft !== undefined ? targetDraft.output : target.output;
   // The same target at the same Hook position is the same relation, so its setter keeps its identity.
   const relation = existing !== undefined && existing.target === target && existing.relation.status !== "ended"
     ? existing.relation
-    : createModelRelation();
+    : createModelRelation(context.instance.id);
   const cell = existing ?? {
     kind: "model" as const,
     owner: context.instance,
@@ -5844,6 +9051,7 @@ export function useModel<Input, Output, Port extends object = object>(
     output,
     relation,
   };
+  context.draft.hasModelHooks = true;
   context.draft.hooks.push({ kind: "model", cell, target, output, relation });
   context.hookIndex += 1;
   return [output as Output, relation.setter as StateSetter<Input>];
@@ -5856,10 +9064,13 @@ export function usePort(ref: InterfaceTarget): unknown {
   if (instance === undefined) throw new Error("Behavon.usePort requires a live Model instance");
   requireLiveInstance(instance, "dependency usePort");
   const existing = activeHook(context, "usePort") as UsePortCell | undefined;
-  const cell = existing ?? { kind: "usePort" as const, owner: context.instance, target: instance };
-  context.draft.hooks.push({ kind: "usePort", cell, target: instance });
+  const cell: UsePortCell = existing ?? { kind: "usePort" as const, owner: context.instance, target: instance, draft: undefined };
+  let portDraft = cell.draft;
+  if (portDraft === undefined) cell.draft = portDraft = { kind: "usePort", cell, target: instance };
+  else portDraft.target = instance;
+  context.draft.hooks.push(portDraft);
   context.hookIndex += 1;
-  return instance.dependencyProxy;
+  return instance.dependencyProxy ??= createDependencyProxy(instance);
 }
 
 function resolveEndpointArgument(value: unknown, position: "source" | "destination"): EndpointHandle {
@@ -5882,7 +9093,7 @@ function resolveEndpointArgument(value: unknown, position: "source" | "destinati
 function createConnectCell(
   owner: RuntimeModelInstance,
   source: EndpointHandle,
-  destination: EndpointHandle,
+  destination: EndpointHandle | null,
 ): ConnectCell {
   const publicIdentity = Object.freeze({}) as Connection;
   const record: ConnectionRecord = {
@@ -5893,14 +9104,85 @@ function createConnectCell(
     destination,
     status: "provisional",
     publicIdentity,
+    inboundPrevious: null,
+    inboundNext: null,
+    activationOrder: 0,
   };
   const disconnect = (): void => {
+    requireOutsideRules();
     if (record.status !== "active") {
       throw new Error(`Behavon connection#${record.id} is already disconnected or stale`);
     }
     invalidateConnection(record, "manual");
   };
   return { kind: "connect", owner, record, disconnect };
+}
+
+export { Fact };
+export function createRules<const S extends RuleSpec>(spec: S, ..._checks: RuleChecks<NoInfer<S>>): S {
+  if (currentContext) throw new Error("Declare rules outside Model evaluation");
+  validateRules(spec);
+  return Object.freeze(spec);
+}
+
+export function useRules<S extends RuleSpec>(
+  spec: S,
+  bindings: Bindings & { signals: Record<keyof S["signals"], Signal<any> | null> },
+  options?: { clock?: { now(): number } },
+): Controller<S> {
+  const context = requireContext("useRules");
+  const owner = context.instance;
+  const hookIndex = context.hookIndex;
+  const instance = useMemo(() => ruleInstance(spec, id => getSnapshot(id)(), () => {
+    requireLiveInstance(owner, "useRules");
+    warnEvaluationOperation("useRules", "query", "rules:" + owner.id);
+  }, __BEHAVON_INSPECTOR__ ? { modelId: owner.id, hookIndex } : undefined), rulesDependencies);
+  if (spec !== instance.spec) throw new Error("useRules definition changed");
+  const draft = context.draft.hooks[context.hookIndex - 1] as MemoDraft;
+  draft.commitRules = invokeUserFunction("rule preparation", () =>
+    instance.prepare(bindings, source => resolveEndpointArgument(source, "source"), options?.clock));
+  if (__BEHAVON_INSPECTOR__) skipNextHookSiteCapture = true;
+  useEffect(() => instance.clear, [instance]);
+  if (__BEHAVON_INSPECTOR__) skipNextHookSiteCapture = false;
+  return instance.controller as Controller<S>;
+}
+
+export function useListen<Args extends readonly unknown[]>(
+  source: Signal<Args>,
+  listener: (...args: NoInfer<[...Args]>) => unknown,
+): void {
+  const context = requireContext("useListen");
+  const handle = resolveEndpointArgument(source, "source");
+  const version = resolveCallbackVersion(listener as unknown as UnknownCallback);
+  if (!version || version.provenance !== context.instance.callbackProvenance) {
+    throw new Error("useListen requires a managed callback from the same Model");
+  }
+  const existing = activeHook(context, "connect") as ConnectCell | undefined;
+  if (existing && !existing.record.listener && existing.record.destination) throw new Error("Changed connection Hook");
+  const cell = !existing || existing.record.status === "invalid"
+    ? createConnectCell(context.instance, handle, null) : existing;
+  context.draft.hooks.push({ kind: "connect", cell, source: handle, destination: null, listener: version });
+  context.hookIndex++;
+}
+
+// Warns once per connecting Model and endpoint, so re-evaluation does not repeat it.
+function warnUnregisteredConnectionEndpoint(
+  owner: RuntimeModelInstance,
+  handle: { readonly model: RuntimeModelInstance; readonly name: string },
+  position: "source" | "destination",
+  registration: "Signal" | "Slot",
+): void {
+  if (!__BEHAVON_DEVELOPMENT__ || typeof console === "undefined") return;
+  const key = `${position}:${handle.model.id}:${handle.name}`;
+  const warned = unregisteredConnectionEndpointWarnings.get(owner) ?? new Set<string>();
+  if (warned.has(key)) return;
+  warned.add(key);
+  unregisteredConnectionEndpointWarnings.set(owner, warned);
+  try {
+    console.warn(`Behavon connection ${position} '${handle.name}' has no ${registration} registration`);
+  } catch {
+    // A development diagnostic must not replace the operation's runtime result.
+  }
 }
 
 export function useConnect<Args extends readonly unknown[]>(
@@ -5911,15 +9193,23 @@ export function useConnect<Args extends readonly unknown[]>(
   const sourceHandle = resolveEndpointArgument(source, "source");
   const destinationHandle = resolveEndpointArgument(destination, "destination");
   const sourceRecord = endpointView(sourceHandle.model).get(sourceHandle.name) as EndpointRecord;
-  if (sourceRecord.signals.length === 0 && typeof console !== "undefined") {
-    console.warn(`Behavon connection source '${sourceHandle.name}' has no Signal registration`);
+  if (sourceRecord.signals.length === 0) {
+    warnUnregisteredConnectionEndpoint(context.instance, sourceHandle, "source", "Signal");
   }
   const destinationRecord = endpointView(destinationHandle.model).get(destinationHandle.name) as EndpointRecord;
-  if (destinationRecord.slots.length === 0 && typeof console !== "undefined") {
-    console.warn(`Behavon connection destination '${destinationHandle.name}' has no Slot registration`);
+  if (destinationRecord.slots.length === 0) {
+    warnUnregisteredConnectionEndpoint(context.instance, destinationHandle, "destination", "Slot");
   }
   const existing = activeHook(context, "connect") as ConnectCell | undefined;
-  const cell = existing === undefined || existing.record.status === "invalid"
+  if (existing?.record.listener) throw new Error("Changed connection Hook");
+  const manualEndpointChanged =
+    existing !== undefined &&
+    existing.record.status === "manual" &&
+    (existing.record.source?.model !== sourceHandle.model ||
+      existing.record.source.name !== sourceHandle.name ||
+      existing.record.destination?.model !== destinationHandle.model ||
+      existing.record.destination.name !== destinationHandle.name);
+  const cell = existing === undefined || existing.record.status === "invalid" || manualEndpointChanged
     ? createConnectCell(context.instance, sourceHandle, destinationHandle)
     : existing;
   context.draft.hooks.push({
@@ -5976,7 +9266,7 @@ export function useSnapshot<Root extends SnapshotRootId<unknown>>(root: Root): r
         node = getFamilyNode(cell.family, targetOrUpdate as object);
         next = childUpdate;
       } else {
-        node = getFamilyNode(cell.family, cell.root);
+        node = (cell.node ??= getFamilyNode(cell.family, cell.root));
         next = targetOrUpdate;
       }
       if (!isLiveSnapshotNode(node)) return;
@@ -5986,18 +9276,35 @@ export function useSnapshot<Root extends SnapshotRootId<unknown>>(root: Root): r
         `snapshot:${cell.owner.id}:${node.path}`,
       );
       const previous = node.current;
-      const value = typeof next === "function"
+      const candidate = typeof next === "function"
         ? invokeUserFunction(
           "useSnapshot functional updater",
           () => (next as (current: unknown) => unknown)(previous),
         )
         : next;
+      if (typeof next === "function" && Object.is(candidate, previous)) return;
+      const value = selectionPublication(candidate, cell.owner.id);
       if (Object.is(previous, value)) return;
       if (publishSnapshot(node, value)) {
-        invokeUserFunction(
-          "useSnapshot subscriber notification",
-          () => notifySnapshotNode(node),
-        );
+        if (__BEHAVON_INSPECTOR__ && hasInspectionSubscribers()) {
+          const parentOperationId = currentOperationId();
+          const pubOpId = allocateOperationId();
+          emitInspectionEvent({
+            type: "snapshot-published",
+            modelId: cell.owner.id,
+            familyLabel: cell.family.label,
+            path: node.path,
+            previousValue: previous,
+            value,
+            subscriberCount: node.listenerCount,
+            operationId: pubOpId,
+            ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+            causes: attachContextCauses(),
+          });
+          notifySnapshotOrDefer(node, previous, pubOpId, cell.owner.id);
+        } else {
+          notifySnapshotOrDefer(node, previous, 0, cell.owner.id);
+        }
       }
     }) as SnapshotPublisher<SnapshotRootId<unknown>>;
     Object.assign(cell, {
@@ -6007,13 +9314,16 @@ export function useSnapshot<Root extends SnapshotRootId<unknown>>(root: Root): r
       family: lease.family,
       lease,
       publish,
+      node: undefined,
+      draft: undefined,
     });
-    if (sharedLease === undefined) context.transaction.provisionalSnapshots.add(lease);
+    if (sharedLease === undefined) (context.transaction.provisionalSnapshots ??= new Set()).add(lease);
   } else cell = existing;
   const family = cell.family;
-  context.draft.hooks.push({ kind: "snapshot", cell, root, family });
+  // The root cannot change at this position and the family is the cell's own.
+  context.draft.hooks.push(cell.draft ??= { kind: "snapshot", cell, root, family });
   context.hookIndex += 1;
-  const snapshot = getFamilyNode(family, root).current;
+  const snapshot = (cell.node ??= getFamilyNode(family, root)).current;
   return [snapshot as SnapshotValue<Root> | undefined, cell.publish as SnapshotPublisher<Root>];
 }
 
@@ -6025,6 +9335,7 @@ export function createModel<Input, Output, Port extends object = object>(
   model: Model<Input, Output, Port>,
   initialInput: NoInfer<Input>,
 ): ModelInstance<Input, Output, Port> {
+  requireOutsideRules();
   if (currentContext !== undefined) {
     throw new Error(
       `Behavon.createModel cannot create an ownerless Model while evaluating Model#${currentContext.instance.id}`,
@@ -6038,15 +9349,16 @@ export function createModel<Input, Output, Port extends object = object>(
       commitTransaction(transaction);
       return instance.ref as ModelInstance<Input, Output, Port>;
     } catch (error: unknown) {
+      if (__BEHAVON_INSPECTOR__) completeTransactionEvaluations(transaction, "error", error);
       abortTransaction(transaction);
-      for (const staged of transaction.newInstances) {
+      for (const staged of transaction.newInstances ?? emptySet) {
         if (staged.status === "active") {
           try {
-            disposeInstance(staged, false, transaction.deferredFinalizations);
+            disposeInstance(staged, false, deferredFinalizationsOf(transaction));
           } catch {
             // Construction rollback preserves the original error.
           }
-        } else transaction.deferredFinalizations.add(staged);
+        } else deferredFinalizationsOf(transaction).add(staged);
       }
       throw error;
     }
@@ -6090,6 +9402,591 @@ export function getInterface(
   };
 }
 
+function findInspectionHookIndex(owner: RuntimeModelInstance, cell: HookCell): number {
+  const committedIndex = owner.hooks.indexOf(cell);
+  if (committedIndex >= 0) return committedIndex;
+  if (currentContext?.instance === owner) {
+    return currentContext.draft.hooks.findIndex((draftHook) => draftHook.cell === cell);
+  }
+  return -1;
+}
+
+function recordEndpointInvocationsByKind(
+  instance: RuntimeModelInstance,
+  kind: "signal" | "slot",
+  name: string,
+): void {
+  const draft = (currentContext === undefined ? undefined : draftOf(currentContext.transaction, instance));
+  if (draft !== undefined) {
+    for (const hook of draft.hooks) {
+      if (hook.kind === kind && hook.name === name) recordEndpointInvocation(hook.cell);
+    }
+    return;
+  }
+  for (const hook of instance.hooks) {
+    if (hook.kind === kind && hook.name === name) recordEndpointInvocation(hook);
+  }
+}
+
+function completeDraftEvaluation(
+  draft: ModelDraft,
+  outcome: "commit" | "discard" | "retry" | "error",
+  error?: unknown,
+): void {
+  if (!__BEHAVON_INSPECTOR__ || !hasInspectionSubscribers()) return;
+  const info = getDraftEvalOperation(draft);
+  if (info === undefined || info.completed) return;
+  info.completed = true;
+  const instance = draft.instance;
+  const modelName = getInstanceInspectionMeta(instance)?.modelName ?? (instance.model.name || "AnonymousModel");
+  const parentOperationId = currentOperationId();
+  emitInspectionEvent({
+    type: "evaluation-completed",
+    modelId: instance.id,
+    modelName,
+    attempt: info.attempt,
+    outcome,
+    durationMs: Math.max(0, inspectionNow() - info.startTime),
+    ...(outcome === "commit" || outcome === "discard" ? { output: draft.output } : {}),
+    ...(error !== undefined ? { error } : {}),
+    operationId: info.operationId,
+    ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+    causes: [],
+  });
+}
+
+function completeTransactionEvaluations(
+  transaction: EvaluationTransaction,
+  outcome: "commit" | "discard" | "error",
+  error?: unknown,
+): void {
+  if (!__BEHAVON_INSPECTOR__ || !hasInspectionSubscribers()) return;
+  if (transaction.order === undefined) {
+    if (transaction.soleDraft !== undefined) {
+      completeDraftEvaluation(transaction.soleDraft, outcome, outcome === "error" ? error : undefined);
+    }
+    return;
+  }
+  for (const draft of transaction.order) {
+    completeDraftEvaluation(draft, outcome, outcome === "error" ? error : undefined);
+  }
+}
+
+function buildHookInspection(cell: HookCell, index: number): HookInspection {
+  switch (cell.kind) {
+    case "state": {
+      const stateInfo = mutableObserver.inspect(cell);
+      const stateIdPath = cell.label !== undefined ? getStateIdentityPath(cell.label) : undefined;
+      return Object.freeze({
+        index,
+        kind: cell.label === undefined ? "state" : "labelState",
+        value: cell.value,
+        queuedCount: stateInfo.queuedUpdates,
+        ...(stateIdPath !== undefined ? { stateIdPath } : {}),
+        locked: stateInfo.locked,
+      });
+    }
+    case "arrayState": {
+      const stateInfo = mutableObserver.inspect(cell);
+      return Object.freeze({
+        index,
+        kind: "arrayState",
+        value: cell.value,
+        queuedCount: stateInfo.queuedUpdates,
+        hasCommitted: cell.hasCommitted,
+      });
+    }
+    case "reducer": {
+      const stateInfo = mutableObserver.inspect(cell);
+      return Object.freeze({
+        index,
+        kind: "reducer",
+        value: cell.value,
+        queuedCount: stateInfo.queuedUpdates,
+      });
+    }
+    case "mutable":
+      return Object.freeze({
+        index,
+        kind: "mutable",
+        value: cell.value,
+      });
+    case "memo":
+      if (cell.rules) {
+        return Object.freeze({
+          index,
+          kind: "rules",
+          ...(getRulesReader(cell.value as object) as RulesReader).detail(),
+        });
+      }
+      return Object.freeze({
+        index,
+        kind: "memo",
+        value: cell.value,
+        dependencies: Object.freeze(Array.from(cell.dependencies)),
+        recomputeCount: getMemoRecomputeCount(cell),
+      });
+    case "callback":
+      return Object.freeze({
+        index,
+        kind: "callback",
+        callbackName: cell.version.callback.name || "anonymous",
+        dependencies: Object.freeze(Array.from(cell.dependencies)),
+      });
+    case "effect":
+      return Object.freeze({
+        index,
+        kind: "effect",
+        dependencies: cell.dependencies === undefined ? undefined : Object.freeze(Array.from(cell.dependencies)),
+        hasActiveCleanup: cell.cleanup !== undefined && cell.cleanup.status === "active",
+        executionCount: getEffectExecutionCount(cell),
+      });
+    case "externalStore": {
+      const snapshotNode = getSnapshotNodeBySubscribe(cell.subscribe);
+      return Object.freeze({
+        index,
+        kind: "externalStore",
+        value: cell.value,
+        subscribed: cell.subscription !== undefined && cell.subscription.status === "active",
+        generation: cell.generation,
+        ...(snapshotNode !== undefined ? { snapshotPath: snapshotNode.path } : {}),
+      });
+    }
+    case "model":
+      return Object.freeze({
+        index,
+        kind: "model",
+        targetModelId: cell.target.id,
+        cachedOutput: cell.output,
+        relationStatus: cell.relation.status,
+      });
+    case "usePort":
+      return Object.freeze({
+        index,
+        kind: "usePort",
+        targetModelId: cell.target.id,
+      });
+    case "signal":
+    case "slot":
+      return Object.freeze({
+        index,
+        kind: cell.kind,
+        name: cell.name,
+        callbackName: cell.callback.callback.name || "anonymous",
+        invocationCount: getEndpointInvocationCount(cell),
+      });
+    case "connect": {
+      const record = cell.record;
+      return Object.freeze({
+        index,
+        kind: "connect",
+        connectionId: record.id,
+        order: record.order,
+        ...(record.listener
+          ? {
+              listener: true as const,
+              destinationModelId: record.owner.id,
+              callbackName: record.listener.callback.name || "anonymous",
+            }
+          : {}),
+        ...(record.source !== null ? { sourceModelId: record.source.model.id, signal: record.source.name } : {}),
+        ...(record.destination !== null
+          ? { destinationModelId: record.destination.model.id, slot: record.destination.name }
+          : {}),
+        status: record.status,
+      });
+    }
+    case "snapshot": {
+      const rootNode = getFamilyNode(cell.family, cell.root);
+      return Object.freeze({
+        index,
+        kind: "snapshot",
+        familyLabel: cell.family.label,
+        rootPath: rootNode.path,
+        currentValue: rootNode.current,
+        leaseStatus: cell.lease.status,
+        ownerCount: cell.family.ownerCount,
+        subscriberCount: rootNode.listenerCount,
+      });
+    }
+    case "export": {
+      const memberNames = Object.freeze(Object.keys(cell.value));
+      let exportedKind: "signal" | "snapshot" = "signal";
+      let snapshotPath: string | undefined;
+      if (memberNames.length > 0) {
+        const exportedVal = cell.value[memberNames[0]];
+        const snapMeta = getSnapshotTokenMetadata(exportedVal);
+        if (snapMeta !== undefined) {
+          exportedKind = "snapshot";
+          snapshotPath = snapMeta.path;
+        }
+      }
+      return Object.freeze({
+        index,
+        kind: "export",
+        memberNames,
+        exportedKind,
+        ...(snapshotPath !== undefined ? { snapshotPath } : {}),
+      });
+    }
+    case "future":
+      return Object.freeze({
+        index,
+        kind: "future",
+        concurrency: cell.concurrency,
+        snapshot: cell.snapshot,
+        hasActiveRun: cell.active !== undefined,
+        ...(cell.active !== undefined ? { activeRunPhase: cell.active.phase } : {}),
+        queuedRunCount: cell.queue.length,
+      });
+    case "resource": {
+      let activeActionCount = 0;
+      for (const count of cell.activeActionsByToken.values()) activeActionCount += count;
+      return Object.freeze({
+        index,
+        kind: "resource",
+        input: cell.input,
+        snapshot: cell.snapshot,
+        ...(cell.operation !== undefined ? { activeOperationKind: cell.operation.kind } : {}),
+        ...(cell.queue.length > 0 ? { queuedOperationKind: cell.queue[0].kind } : {}),
+        activeActionCount,
+        closeWaitingForActions: cell.closeWaitingForActions,
+      });
+    }
+    case "machine": {
+      const machineMeta = getMachineCellMeta(cell);
+      let liveMeta: ReturnType<typeof cell.runtime.controller.get> | undefined;
+      try {
+        liveMeta = cell.runtime.controller.get();
+      } catch {
+        liveMeta = undefined;
+      }
+      if (liveMeta === undefined) {
+        return Object.freeze({
+          index,
+          kind: "machine",
+          ...(machineMeta?.name !== undefined ? { machineName: machineMeta.name } : {}),
+          term: undefined as unknown as Term,
+          ruleCount: 0,
+          moduleNames: Object.freeze([]),
+          traceEnabled: machineMeta?.traceEnabled ?? false,
+          rules: Object.freeze([]),
+          candidates: Object.freeze([]),
+          candidatesTruncated: false,
+        });
+      }
+      const traceEnabled = machineMeta?.traceEnabled ?? false;
+      const traceEntries = traceEnabled ? cell.runtime.controller.trace.read() : undefined;
+      const parsedRules = liveMeta.rules.map((rule) => machineRules.parseRule(rule));
+      const ruleSummaries = Object.freeze(
+        parsedRules.map((parsed) =>
+          Object.freeze({
+            label: parsed.label,
+            lhs: parsed.lhs,
+            rhs: parsed.rhs,
+            conditional: parsed.condition !== undefined,
+          })),
+      );
+      const candidateInfo = inspectMachineCandidates(liveMeta.term, parsedRules, 50);
+      return Object.freeze({
+        index,
+        kind: "machine",
+        ...(machineMeta?.name !== undefined ? { machineName: machineMeta.name } : {}),
+        term: liveMeta.term,
+        ruleCount: liveMeta.rules.length,
+        moduleNames: Object.freeze(Object.keys(liveMeta.modules)),
+        traceEnabled,
+        ...(traceEntries !== undefined ? { traceEntries } : {}),
+        rules: ruleSummaries,
+        candidates: candidateInfo.candidates,
+        candidatesTruncated: candidateInfo.truncated,
+      });
+    }
+  }
+}
+
+if (__BEHAVON_INSPECTOR__) {
+  registerRuntimePullAdapter({
+    getSummary(rawInstance: object, meta: InstanceInspectionMeta): ModelSummary {
+      const instance = rawInstance as RuntimeModelInstance;
+      return Object.freeze({
+        id: instance.id,
+        name: meta.modelName,
+        status: instance.status,
+        createdAt: meta.createdAt,
+        evaluationCount: meta.evaluationCount,
+        commitCount: meta.commitCount,
+        scheduled: instance.scheduled,
+        evaluating: instance.evaluating,
+        hasTerminalError: instance.hasTerminalError,
+      });
+    },
+    getInspection(rawInstance: object, meta: InstanceInspectionMeta): ModelInspection {
+      const instance = rawInstance as RuntimeModelInstance;
+      const hooks = Object.freeze(
+        instance.hooks.map((cell, index) => buildHookInspection(cell, index)),
+      );
+      const endpoints = Object.freeze(
+        [...instance.endpoints.values()]
+          .sort((left, right) => left.order - right.order)
+          .map((endpoint) =>
+            Object.freeze({
+              name: endpoint.name,
+              signalRegistrations: endpoint.signals.length,
+              slotRegistrations: endpoint.slots.length,
+              exported: instance.exports.has(endpoint.name),
+            })),
+      );
+      const exportNameByRoot = new Map<object, string>();
+      for (const [exportName, exportVal] of instance.exports.entries()) {
+        if (typeof exportVal === "object" && exportVal !== null && getSnapshotTokenMetadata(exportVal) !== undefined) {
+          exportNameByRoot.set(exportVal, exportName);
+        }
+      }
+      const snapshots = Object.freeze(
+        instance.hooks
+          .filter((cell): cell is SnapshotCell => cell.kind === "snapshot")
+          .map((cell) => {
+            const rootNode = getFamilyNode(cell.family, cell.root);
+            const exportName = exportNameByRoot.get(cell.root);
+            return Object.freeze({
+              ...(exportName !== undefined ? { exportName } : {}),
+              familyLabel: cell.family.label,
+              rootPath: rootNode.path,
+              currentValue: rootNode.current,
+              subscriberCount: rootNode.listenerCount,
+            });
+          }),
+      );
+      const observerModelIds = Object.freeze(
+        instance.observers === undefined ? [] : [...instance.observers].map((observer) => observer.owner.id),
+      );
+      return Object.freeze({
+        id: instance.id,
+        name: meta.modelName,
+        status: instance.status,
+        createdAt: meta.createdAt,
+        evaluationCount: meta.evaluationCount,
+        commitCount: meta.commitCount,
+        scheduled: instance.scheduled,
+        evaluating: instance.evaluating,
+        hasTerminalError: instance.hasTerminalError,
+        ...(instance.hasTerminalError ? { terminalError: instance.terminalError } : {}),
+        input: instance.input,
+        queuedInputCount: instance.inputQueue.length,
+        output: instance.output,
+        hooks,
+        ports: Object.freeze({ endpoints, snapshots }),
+        observerModelIds,
+      });
+    },
+    getHookSites(rawInstance: object, meta: InstanceInspectionMeta): ModelHookSites {
+      const instance = rawInstance as RuntimeModelInstance;
+      const recorded = modelHookStacks?.get(instance.model);
+      const count = Math.max(instance.hooks.length, recorded?.length ?? 0);
+      const stacks: (string | null)[] = [];
+      let sharedSiteIndices: number[] | undefined;
+      if (recorded !== undefined && count > 0) {
+        for (let i = 0; i < count; i += 1) {
+          if (recorded[i] === null) (sharedSiteIndices ??= []).push(i);
+          stacks.push(recorded[i] ?? null);
+        }
+      }
+      return Object.freeze({
+        modelId: instance.id,
+        modelName: meta.modelName,
+        stacks: Object.freeze(stacks),
+        ...(sharedSiteIndices && { sharedSiteIndices: Object.freeze(sharedSiteIndices) }),
+      });
+    },
+    getRelations(rawInstances: Iterable<object>, filterModelId?: number): readonly ModelRelation[] {
+      const instances = [...rawInstances] as RuntimeModelInstance[];
+      instances.sort((left, right) => left.id - right.id);
+      const snapshotConsumersByFamily = new Map<SnapshotFamilyRecord, Set<number>>();
+      for (const inst of instances) {
+        for (const hook of inst.hooks) {
+          if (hook.kind !== "externalStore") continue;
+          const snapNode = getSnapshotNodeBySubscribe(hook.subscribe);
+          if (snapNode !== undefined) {
+            const set = snapshotConsumersByFamily.get(snapNode.family) ?? new Set<number>();
+            set.add(inst.id);
+            snapshotConsumersByFamily.set(snapNode.family, set);
+          }
+        }
+      }
+
+      const relations: ModelRelation[] = [];
+      const liveIds = new Set(instances.map((instance) => instance.id));
+      const seenConnections = new Set<ConnectionRecord>();
+
+      for (const inst of instances) {
+        for (let hookIndex = 0; hookIndex < inst.hooks.length; hookIndex += 1) {
+          const hook = inst.hooks[hookIndex];
+          if (hook.kind === "model") {
+            relations.push(Object.freeze({
+              kind: "observation",
+              observerModelId: inst.id,
+              targetModelId: hook.target.id,
+              hookIndex,
+              relationStatus: hook.relation.status,
+            }));
+          } else if (hook.kind === "usePort") {
+            relations.push(Object.freeze({
+              kind: "port-reference",
+              consumerModelId: inst.id,
+              targetModelId: hook.target.id,
+              hookIndex,
+            }));
+          } else if (hook.kind === "connect") {
+            const record = hook.record;
+            seenConnections.add(record);
+            if (record.source !== null && record.destination !== null) {
+              relations.push(Object.freeze({
+                kind: "connection",
+                connectionId: record.id,
+                order: record.order,
+                ownerModelId: record.owner.id,
+                hookIndex,
+                sourceModelId: record.source.model.id,
+                signal: record.source.name,
+                destinationModelId: record.destination.model.id,
+                slot: record.destination.name,
+                status: record.status,
+              }));
+            } else if (record.source !== null && record.listener && liveIds.has(record.source.model.id)) {
+              relations.push(Object.freeze({
+                kind: "listener",
+                connectionId: record.id,
+                sourceModelId: record.source.model.id,
+                signal: record.source.name,
+                listenerModelId: inst.id,
+                hookIndex,
+                callbackName: record.listener.callback.name || "anonymous",
+                status: record.status,
+              }));
+            }
+          } else if (hook.kind === "memo" && hook.rules) {
+            const signals = (getRulesReader(hook.value as object) as RulesReader).signals();
+            for (const [input, source] of Object.entries(signals)) {
+              if (source === null || !liveIds.has(source.sourceModelId)) continue;
+              relations.push(Object.freeze({
+                kind: "rule-input",
+                ...source,
+                ownerModelId: inst.id,
+                hookIndex,
+                input,
+              }));
+            }
+          } else if (hook.kind === "snapshot") {
+            const rootNode = getFamilyNode(hook.family, hook.root);
+            let totalSubscribers = 0;
+            for (const node of hook.family.nodes.values()) totalSubscribers += node.listenerCount;
+            const consumers = snapshotConsumersByFamily.get(hook.family);
+            relations.push(Object.freeze({
+              kind: "snapshot-channel",
+              ownerModelId: inst.id,
+              hookIndex,
+              familyLabel: hook.family.label,
+              rootPath: rootNode.path,
+              subscriberCount: totalSubscribers,
+              consumerModelIds: Object.freeze(consumers !== undefined ? [...consumers] : []),
+            }));
+          } else if (hook.kind === "externalStore") {
+            const snapNode = getSnapshotNodeBySubscribe(hook.subscribe);
+            relations.push(Object.freeze({
+              kind: "external-store",
+              consumerModelId: inst.id,
+              hookIndex,
+              subscribed: hook.subscription !== undefined && hook.subscription.status === "active",
+              ...(snapNode !== undefined ? { snapshotPath: snapNode.path } : {}),
+            }));
+          }
+        }
+      }
+
+      for (const record of activeConnections) {
+        if (seenConnections.has(record) || record.source === null || record.destination === null) continue;
+        relations.push(Object.freeze({
+          kind: "connection",
+          connectionId: record.id,
+          order: record.order,
+          ownerModelId: record.owner.id,
+          sourceModelId: record.source.model.id,
+          signal: record.source.name,
+          destinationModelId: record.destination.model.id,
+          slot: record.destination.name,
+          status: record.status,
+        }));
+      }
+
+      if (filterModelId === undefined) return Object.freeze(relations);
+      return Object.freeze(
+        relations.filter((relation) => {
+          switch (relation.kind) {
+            case "observation":
+              return relation.observerModelId === filterModelId || relation.targetModelId === filterModelId;
+            case "port-reference":
+              return relation.consumerModelId === filterModelId || relation.targetModelId === filterModelId;
+            case "connection":
+              return (
+                relation.ownerModelId === filterModelId ||
+                relation.sourceModelId === filterModelId ||
+                relation.destinationModelId === filterModelId
+              );
+            case "snapshot-channel":
+              return (
+                relation.ownerModelId === filterModelId ||
+                relation.consumerModelIds.includes(filterModelId)
+              );
+            case "external-store":
+              return relation.consumerModelId === filterModelId;
+            case "listener":
+              return relation.sourceModelId === filterModelId || relation.listenerModelId === filterModelId;
+            case "rule-input":
+              return relation.sourceModelId === filterModelId || relation.ownerModelId === filterModelId;
+          }
+        }),
+      );
+    },
+    dispatchSignal(rawInstance: object, signal: string, args: unknown[]) {
+      const instance = rawInstance as RuntimeModelInstance;
+      if (instance.status !== "active") {
+        throw new Error(`Model #${instance.id} is not active (status: ${instance.status})`);
+      }
+      if (!instance.exports.has(signal)) {
+        throw new Error(`Signal '${signal}' is not exported by Model #${instance.id}`);
+      }
+      const exported = instance.exports.get(signal);
+      const endpoint = endpointView(instance).get(signal);
+      if (
+        typeof exported !== "function" ||
+        endpoint === undefined ||
+        endpoint.signals.length === 0
+      ) {
+        throw new Error(`Exported member '${signal}' on Model #${instance.id} is not a Signal`);
+      }
+      const out: { operationId?: OperationId } = {};
+      try {
+        dispatchSignal(instance, signal, args, out);
+        return Object.freeze({
+          ok: true,
+          modelId: instance.id,
+          signal,
+          ...(out.operationId !== undefined ? { operationId: out.operationId } : {}),
+        });
+      } catch (error: unknown) {
+        return Object.freeze({
+          ok: false,
+          modelId: instance.id,
+          signal,
+          ...(out.operationId !== undefined ? { operationId: out.operationId } : {}),
+          error,
+        });
+      }
+    },
+  });
+}
+
 const Behavon = Object.freeze({
   createId,
   createPort,
@@ -6104,6 +10001,7 @@ const Behavon = Object.freeze({
   useArrayState,
   useReducer,
   useMutable,
+  useSelection,
   useMemo,
   useCallback,
   useEffect,
@@ -6117,6 +10015,10 @@ const Behavon = Object.freeze({
   useModel,
   usePort,
   useConnect,
+  useListen,
+  Fact,
+  createRules,
+  useRules,
   useSnapshot,
   createModel,
   subscribe,

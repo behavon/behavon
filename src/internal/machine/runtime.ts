@@ -11,7 +11,7 @@ import type {
   Term,
 } from "../../index.js";
 import { executeMeta } from "./reflection.js";
-import { parseRule } from "./rules.js";
+import { parseRule, type ParsedRule } from "./rules.js";
 import { assertTerm } from "./terms.js";
 import { createTraceRecorder } from "./trace.js";
 import { applyCandidate, candidates, selectCandidate, type Candidate } from "./transition.js";
@@ -28,6 +28,18 @@ function assertStrategy(strategy: unknown, where: string): void {
   if (strategy !== undefined && typeof strategy !== "function") {
     throw new Error(`Behavon machine ${where} strategy must be a function`);
   }
+}
+
+const parsedRuleLists = new WeakMap<readonly RuleTerm[], readonly ParsedRule[]>();
+
+/** The parsed rules of a rule list. Rule lists are frozen and replaced on every change, so one parse per list. */
+function parsedRules(rules: readonly RuleTerm[]): readonly ParsedRule[] {
+  let result = parsedRuleLists.get(rules);
+  if (result === undefined) {
+    result = Object.freeze(rules.map(parseRule));
+    parsedRuleLists.set(rules, result);
+  }
+  return result;
 }
 
 function assertUniqueLabels(rules: readonly RuleTerm[]): void {
@@ -55,7 +67,12 @@ function readModules(modules: MachineModules | undefined): MachineModules {
     if (!Array.isArray(ref) || ref.length !== 2 || typeof ref[0] !== "function" || typeof ref[1] !== "object" || ref[1] === null) {
       throw new Error(`Behavon useMachine module '${name}' must be a [get, controller] machine reference`);
     }
-    result[name] = ref;
+    Object.defineProperty(result, name, {
+      value: ref,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
   }
   return Object.freeze(result);
 }
@@ -127,7 +144,8 @@ export function createMachineRuntime<Input>(
     let chosen: Candidate | undefined;
     try {
       const before = live.term;
-      const rules = live.rules.map(parseRule).filter((rule) => label === undefined || rule.label === label);
+      const all = parsedRules(live.rules);
+      const rules = label === undefined ? all : all.filter((rule) => rule.label === label);
       chosen = selectCandidate(candidates(before, rules, modules), strategy ?? definition.strategy);
       if (chosen === undefined) return undefined;
       const after = applyCandidate(before, chosen, (operation) => (

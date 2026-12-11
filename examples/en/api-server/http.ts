@@ -70,7 +70,12 @@ function send(response: ServerResponse, status: number, body: unknown) {
 export function createHandler(gateway: TypedModelRef<GatewayPort>, options: HandlerOptions = {}) {
   const timeoutMs = options.timeoutMs ?? 10_000;
   const route = async (request: IncomingMessage): Promise<readonly [status: number, body: unknown]> => {
-    const path = new URL(request.url ?? "/", "http://localhost").pathname;
+    let path: string;
+    try {
+      path = new URL(request.url ?? "/", "http://localhost").pathname;
+    } catch {
+      throw failure(400, "INVALID_TARGET", "The request target cannot be parsed");
+    }
     const key = `${request.method} ${path}`;
     switch (key) {
       case "GET /health":

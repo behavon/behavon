@@ -1,0 +1,26 @@
+{
+  "$schema": "https://repomix.com/schemas/latest/schema.json",
+  "include": [
+    "README.md",
+    "docs/en/**/*.md",
+    "skills/*/SKILL.md",
+    "src/index.ts",
+    "src/inspector.ts",
+    "src/time.ts",
+    "src/testing.ts"
+  ],
+  "output": {
+    "filePath": "repomix-output.xml",
+    "style": "xml",
+    "compress": true,
+    "git": {
+      "sortByChanges": false
+    }
+  },
+  "ignore": {
+    "useGitignore": true,
+    "useDotIgnore": true,
+    "useDefaultPatterns": true,
+    "customPatterns": []
+  }
+}

@@ -2,6 +2,7 @@ import Behavon, { type ResourceAbortSignal } from "behavon";
 
 export interface ChatSocketInput {
   readonly url: string;
+  readonly createSocket?: (url: string) => WebSocket;
 }
 
 /** A WebSocket as a Resource. The reason is a short text shown to the user. */
@@ -12,7 +13,7 @@ export const ChatSocket = Behavon.createResource({
     terminated(reason: string): void;
   }) =>
     new Promise<WebSocket>((resolve, reject) => {
-      const socket = new WebSocket(input.url);
+      const socket = input.createSocket !== undefined ? input.createSocket(input.url) : new WebSocket(input.url);
       let opened = false;
       socket.addEventListener("open", () => {
         opened = true;

@@ -8,7 +8,7 @@ import { KitchenView, recipes } from "./kitchen-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 function counts(items: readonly string[]): Record<string, number> {
   const result: Record<string, number> = {};

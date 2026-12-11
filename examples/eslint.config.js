@@ -25,6 +25,7 @@ const behavonHooks = (files, isTSX) => ({
     "react-hooks/rules-of-hooks": "error",
     "behavon-hooks/canonical-api": "error",
     "behavon-hooks/evaluation-purity": "error",
+    "behavon-hooks/atomic-body-return": "warn",
     "behavon-hooks/exhaustive-deps": "error",
     "behavon-hooks/static-model-definition": "error",
   },

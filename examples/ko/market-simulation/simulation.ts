@@ -36,7 +36,7 @@ export function createSimulation(scenario: Scenario) {
       };
     },
     dispose() {
-      for (const model of [...traders, ...companies].toReversed()) model.dispose();
+      for (const model of [...companies, ...traders].toReversed()) model.dispose();
       clock.dispose();
       exchange.dispose();
       for (const [, portfolio] of portfolios.toReversed()) portfolio.dispose();
@@ -44,7 +44,7 @@ export function createSimulation(scenario: Scenario) {
   };
 }
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 /** Runs `steps` steps from the start and returns the result. The same scenario always gives the same result. */
 export async function runSimulation(scenario: Scenario, steps: number) {

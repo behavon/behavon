@@ -3,22 +3,22 @@
 The same as React's `useReducer`. Returns the current state and a `dispatch` that sends actions.
 
 ```ts
-function useReducer<State, Action>(
-  reducer: (state: State, action: Action) => State,
+function useReducer<State, ActionArgs extends [] | [unknown]>(
+  reducer: (state: State, ...action: ActionArgs) => State,
   initialState: State,
-): readonly [State, (action: Action) => void]
+): readonly [State, (...action: ActionArgs) => void]
 
-function useReducer<State, InitialArg, Action>(
-  reducer: (state: State, action: Action) => State,
+function useReducer<State, InitialArg, ActionArgs extends [] | [unknown]>(
+  reducer: (state: State, ...action: ActionArgs) => State,
   initialArg: InitialArg,
   init: (initialArg: InitialArg) => State,
-): readonly [State, (action: Action) => void]
+): readonly [State, (...action: ActionArgs) => void]
 ```
 
 ## Parameters
 
-- `reducer`: computes the next state from the current state and an action. `(state) => next` without an action also works, and is then called with `dispatch()`.
-- `initialState`: the first state.
+- `reducer`: computes the next state from the current state and an action. `(state) => next` without an action also works, and is then called with `dispatch()`. Passing more than one argument throws an error.
+- `initialState` / `initialArg`: used as the first state (`initialState`) when `init` is omitted, or passed to `init(initialArg)` as the initial argument (`initialArg`) when `init` is provided.
 - `init`: if passed, `init(initialArg)` is called once at first and used as the first state.
 
 ## Returns

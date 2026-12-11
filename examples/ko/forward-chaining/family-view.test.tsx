@@ -8,7 +8,7 @@ import { FamilyView } from "./family-view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("FamilyView", () => {
   it("lists the given facts and the ancestors derived from them", async () => {

@@ -18,7 +18,6 @@ async function captureScheduledFailure(action: () => void): Promise<unknown> {
   }) as typeof process.emit;
   try {
     action();
-    await waitFor(() => surfaced !== undefined || true);
     await Promise.resolve();
     await Promise.resolve();
     return surfaced;
@@ -866,15 +865,7 @@ describe("exclusive Model observation: boundaries", () => {
       }, []);
       return undefined;
     }
-    let thrown: unknown;
-    const scheduled = await captureScheduledFailure(() => {
-      try {
-        Behavon.createModel(Parent, undefined);
-      } catch (error: unknown) {
-        thrown = error;
-      }
-    });
-    expect(thrown ?? scheduled).toBe(effectFailure);
+    expect(() => Behavon.createModel(Parent, undefined)).toThrow(effectFailure);
     expect(inspectModelInstanceForTests(child).observers.size).toBe(0);
     expect(statusOf(child)).toBe("active");
     const taker = createParent(child);

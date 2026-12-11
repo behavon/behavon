@@ -80,3 +80,20 @@ describe("docs/ko/api/useSyncExternalStore.md", () => {
     networkStatus.dispose();
   });
 });
+
+describe("README.ko.md / README.md (React)", () => {
+  it("renders the CounterButton snapshot and increments on click", async () => {
+    const { CounterButton, counter } = await import("./.generated/root-readme-1");
+    const view = await render(<CounterButton />);
+    const button = view.querySelector("button");
+    expect(button?.textContent).toBe("0");
+    await act(async () => {
+      button?.click();
+      await settle();
+    });
+    expect(button?.textContent).toBe("1");
+    await act(async () => root?.unmount());
+    root = undefined;
+    counter.dispose();
+  });
+});

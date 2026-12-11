@@ -104,3 +104,21 @@ export function createDynamicModels(): void {
   Behavon.createPort<FirstPort>({ first: Behavon.SignalType() });
   makePort<FirstPort>({ first: Behavon.SignalType() });
 }
+
+for (const n of [1, 2]) {
+  void n;
+  Behavon.createPort<FirstPort>({ first: Behavon.SignalType() });
+  function LoopModel(): undefined {
+    return undefined;
+  }
+  Behavon.createModel(LoopModel, undefined);
+}
+
+declare const flag: boolean;
+if (flag) {
+  Behavon.createPort<FirstPort>({ first: Behavon.SignalType() });
+}
+
+export class PortHolder {
+  port = Behavon.createPort<FirstPort>({ first: Behavon.SignalType() });
+}

@@ -1,5 +1,7 @@
 # `useConnect(source, destination)`
 
+[useListen](./useListen.md) — Signal을 같은 Model의 비공개 콜백으로 받습니다. Slot 연결만 직접 끊을 수 있습니다.
+
 Signal이 불릴 때마다 Slot이 불리도록 연결합니다.
 
 ```ts
@@ -21,6 +23,7 @@ function useConnect<Args extends readonly unknown[]>(source: Signal<Args>, desti
 - 같은 쌍을 여러 번 연결하면 연결한 수만큼 따로 전달합니다.
 - Slot이 throw하면 그 뒤의 연결로는 전달하지 않고, 그 오류가 Signal을 부른 쪽으로 throw됩니다.
 - `useConnect`를 부른 Model, 보내는 쪽, 받는 쪽 중 하나가 종료되면 연결도 끊깁니다.
+- `source`에 Signal 등록이 없으면 개발 빌드에서 `useConnect`를 부른 Model마다 그 `source`에 대해 처음 한 번 경고합니다.
 
 ## 예제
 

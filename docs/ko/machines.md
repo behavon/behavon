@@ -255,7 +255,7 @@ child.check()
 // 결과값: "rejected"
 ```
 
-두 규칙 모두 `term("visitor", ...)`에 맞습니다. 맞는 규칙이 여럿이면 `step()`은 `rules`에 먼저 적은 것을 적용합니다. 20살은 `admit`의 조건이 `true`라서 `admit`이 적용되고, 15살은 `admit`의 조건이 `false`라서 다음 규칙인 `reject`가 적용됩니다.
+두 규칙 모두 `term("visitor", ...)`에 맞습니다. 맞는 후보가 여럿이면 `step()`은 위치 우선(루트 먼저, 전위 깊이 우선)으로 고르고, 같은 위치에서는 `rules`에 먼저 적은 것을 적용합니다. 20살은 `admit`의 조건이 `true`라서 `admit`이 적용되고, 15살은 `admit`의 조건이 `false`라서 다음 규칙인 `reject`가 적용됩니다.
 
 먼저 적은 것 말고 다른 것을 고르고 싶으면 `step`에 고르는 함수를 넘깁니다. 맞는 후보의 목록을 받아 몇 번째를 적용할지 돌려주는 함수입니다. 예를 들어 `machine.step((candidates) => candidates.length - 1)`은 마지막 후보를 적용합니다.
 
@@ -529,6 +529,151 @@ light.next()
 
 알리기 전의 최신 상태는 `machine.get()`으로 읽습니다. 명령을 부른 callback 안에서 바로 결과를 봐야 할 때 씁니다.
 
+## 상태에 있는 동안만 타이머·비동기 작업 켜 두기
+
+"불러오는 중이면 3초 뒤 실패로 바꾼다"처럼 어떤 상태에 있는 동안만 타이머나 요청을 켜 두려면 [`useEffect`](./api/useEffect.md)에서 켜고 정리 함수에서 끕니다. 이때 Effect의 의존 값을 "지금 그 상태인가"(`state.term === "loading"` 같은 불리언)로만 두면 안 됩니다. 한 동기 구간에서 상태를 나갔다가 다시 들어오면 Model이 다시 실행될 때 의존 값이 그대로여서 Effect가 다시 실행되지 않습니다. 그러면 앞선 체류의 타이머나 응답이 새 체류에 적용됩니다.
+
+체류마다 다른 값(체류 번호)을 상태 항에 넣고, 그 값을 의존 값으로 씁니다. 기한 시각도 쓸 수 있지만, `Date.now()`는 한 동기 구간에서 같은 값을 돌려줄 수 있어 두 체류가 같은 기한을 가질 수 있습니다. 타이머가 끝나거나 응답이 오면 지금 항의 값과 비교해 자기 체류의 것일 때만 규칙을 적용합니다. 규칙의 `to`는 값을 계산하지 못하므로 값은 callback에서 `replaceTerm`으로 적습니다.
+
+### 타이머: 3초 뒤 실패
+
+```ts
+import Behavon, { rl, term, v, type Model, type Signal, type Term } from "behavon"
+
+const Loading = Behavon.createMachine({
+  initial: "idle",
+  rules: [
+    rl("cancel", term("loading", v("Stay")), "idle"),
+    rl("timeout", term("loading", v("Stay")), "failed"),
+  ],
+})
+
+// term("loading", 번호)이면 번호를, 아니면 undefined를 돌려줍니다.
+const stayOf = (state: Term) =>
+  typeof state === "object" && state !== null && "args" in state && state.op === "loading" ? (state.args[0] as number) : undefined
+
+interface LoaderPort {
+  start: Signal
+  cancel: Signal
+}
+
+const loaderPort = Behavon.createPort<LoaderPort>({ start: Behavon.SignalType(), cancel: Behavon.SignalType() })
+
+const Loader: Model<undefined, Term, LoaderPort> = () => {
+  const [state, machine] = Behavon.useMachine(Loading, undefined)
+  const counter = Behavon.useMutable(0)
+  const stay = stayOf(state.term)
+
+  const start = Behavon.useCallback(() => {
+    if (machine.get().term !== "idle") return
+    counter.set(counter.get() + 1)
+    machine.replaceTerm(term("loading", counter.get()))
+  }, [machine, counter])
+  const cancel = Behavon.useCallback(() => {
+    machine.apply("cancel")
+  }, [machine])
+  Behavon.useSignal(loaderPort, "start", start)
+  Behavon.useSignal(loaderPort, "cancel", cancel)
+  Behavon.useExport(loaderPort, "start")
+  Behavon.useExport(loaderPort, "cancel")
+
+  Behavon.useEffect(() => {
+    if (stay === undefined) return
+    const timer = setTimeout(() => {
+      if (stayOf(machine.get().term) === stay) machine.apply("timeout")
+    }, 3000)
+    return () => clearTimeout(timer)
+  }, [stay, machine])
+
+  return state.term
+}
+
+const loader = Behavon.createModel(Loader, undefined)
+loader.start()
+// 결과값: term("loading", 1). 3초 뒤 "failed"
+```
+
+- 다시 들어오면 번호가 바뀌므로 Effect가 다시 실행됩니다. 정리 함수가 첫 타이머를 지웁니다.
+- 타이머 함수의 비교는 상태를 나간 뒤, Model이 다시 실행되기 전에 타이머가 끝나는 경우를 막습니다.
+
+### 요청: `useFuture`
+
+[`useFuture`](./api/useFuture.md)로 요청할 때도 같은 방법으로 요청 번호를 항에 넣습니다.
+
+```ts
+import Behavon, { FutureCancellationError, rl, term, v, type Model, type Signal, type Term } from "behavon"
+
+const Fetching = Behavon.createMachine({
+  initial: "idle",
+  rules: [
+    rl("cancel", term("loading", v("Run")), "idle"),
+    rl("done", term("loading", v("Run")), "ready"),
+    rl("fail", term("loading", v("Run")), "failed"),
+  ],
+})
+
+const runOf = (state: Term) =>
+  typeof state === "object" && state !== null && "args" in state && state.op === "loading" ? (state.args[0] as number) : undefined
+
+interface FetcherPort {
+  start: Signal
+  cancel: Signal
+}
+
+const fetcherPort = Behavon.createPort<FetcherPort>({ start: Behavon.SignalType(), cancel: Behavon.SignalType() })
+
+const Fetcher: Model<undefined, Term, FetcherPort> = () => {
+  const [state, machine] = Behavon.useMachine(Fetching, undefined)
+  const counter = Behavon.useMutable(0)
+  const load = Behavon.useFuture(async (run: number, { signal }) => {
+    const response = await fetch(`/data?run=${run}`, { signal })
+    return (await response.json()) as unknown
+  }, { concurrency: "latest" })
+  const run = runOf(state.term)
+
+  const start = Behavon.useCallback(() => {
+    if (machine.get().term !== "idle") return
+    counter.set(counter.get() + 1)
+    machine.replaceTerm(term("loading", counter.get()))
+  }, [machine, counter])
+  const cancel = Behavon.useCallback(() => {
+    machine.apply("cancel")
+  }, [machine])
+  Behavon.useSignal(fetcherPort, "start", start)
+  Behavon.useSignal(fetcherPort, "cancel", cancel)
+  Behavon.useExport(fetcherPort, "start")
+  Behavon.useExport(fetcherPort, "cancel")
+
+  Behavon.useEffect(() => {
+    if (run === undefined) return
+    let active = true
+    load.start(run).then(
+      () => {
+        if (active && runOf(machine.get().term) === run) machine.apply("done")
+      },
+      (error: unknown) => {
+        if (!active || error instanceof FutureCancellationError) return
+        if (runOf(machine.get().term) === run) machine.apply("fail")
+      },
+    )
+    return () => {
+      active = false
+      load.abort()
+    }
+  }, [run, load, machine])
+
+  return state.term
+}
+
+const fetcher = Behavon.createModel(Fetcher, undefined)
+fetcher.start()
+// 결과값: term("loading", 1). 응답이 오면 "ready", 요청이 실패하면 "failed"
+```
+
+- 번호를 세는 값은 [`useMutable`](./api/useMutable.md)에 둡니다. [`useMemo`](./api/useMemo.md)로 만든 객체의 필드를 callback에서 바꾸면 [lint](./lint.md) 오류입니다.
+- 상태를 나가면 정리 함수가 `abort()`를 부르고, `start`가 반환한 Promise는 `FutureCancellationError`로 reject됩니다. 이 reject를 받아야 처리되지 않은 reject가 생기지 않습니다.
+- Promise 처리 함수는 Model이 종료된 뒤에도 불릴 수 있습니다. 예를 들어 `fulfilled` 구독자 안에서 Model이 종료되면, 그 뒤에 불리는 처리 함수에서 `machine.get()`이 오류를 냅니다. 정리 함수에서 `active`를 끄고 처리 함수에서 먼저 확인합니다.
+
 ## 지켜야 할 것
 
 - `createMachine`은 모듈 최상위에서 부릅니다.
@@ -536,3 +681,7 @@ light.next()
 - `machine`은 Model이 다시 실행되어도 같은 객체입니다. `useCallback`과 `useEffect`의 의존 목록에 넣어도 다시 만들어지지 않습니다.
 - 명령이 도중에 오류를 내면, 그 전까지 바뀐 것은 그대로 남습니다. 머신은 [`transaction`](./api/transaction.md)으로 되돌릴 수 없습니다.
 - Model이 종료되면 머신도 종료됩니다. 그 뒤에 `machine`을 쓰면 오류입니다.
+
+## DevTools 및 MCP로 머신 검사하기
+
+개발 빌드에서 `MachineHookInspection`은 등록된 `rules`(`label`, `lhs`, `rhs`, `conditional`)와 `crl` 조건 함수를 실행하지 않는 순수 `candidates`(최대 50개, 초과 시 `candidatesTruncated: true`)를 제공합니다. `behavon-devtools-ui`의 `useMachine` 훅 카드에서 **Rules & Diagram**을 펼치거나(`trace: true` 설정 시 전이 다이어그램 표시), `behavon-devtools-mcp`의 `inspect_machine` 도구를 사용할 수 있습니다.

@@ -19,8 +19,19 @@ function useState<State>(initial: State | (() => State)): readonly [State, State
 ## 동작
 
 - setter를 부르면 Model이 다음 microtask에 다시 평가됩니다. 여러 번 부르면 부른 순서대로 적용됩니다. 결과가 이전 값과 `Object.is`로 같으면 그 평가는 확정되지 않습니다. 결과값은 그대로이고 Effect도 실행되지 않습니다.
-- Model 본문에서 자기 setter를 부르면 그 자리에서 다시 평가합니다. 25번을 넘게 반복하면 오류입니다.
-- 종료된 Model의 setter를 부르면 아무 일도 일어나지 않습니다.
+- Model 본문에서 자기 setter를 부르면 그 자리에서 다시 평가합니다. 첫 실행을 포함해 최대 25번까지 평가하며, 25번째 실행에서도 setter를 부르면 오류입니다.
+- 종료된 Model의 setter를 부르면 아무 일도 일어나지 않습니다(단, 다른 Model이 평가되는 중에 부르면 오류가 납니다).
+
+## 한 번에 여러 번 바꿀 때
+
+같은 핸들러에서 읽은 `count`가 0이면 `setCount(count + 5)`는 호출할 때마다 5를 전달합니다. `setCount(n => n + 1)`의 `n`은 앞선 변경을 반영한 값입니다.
+
+| 첫 호출 | 다음 호출 | 확정된 값 |
+|---|---|---|
+| `setCount(count + 5)` | `setCount(n => n + 1)` | 6 |
+| `setCount(n => n + 1)` | `setCount(count + 5)` | 5 |
+| `setCount(count + 5)` | `setCount(count + 5)` | 5 |
+| `setCount(n => n + 1)` | `setCount(n => n + 1)` | 2 |
 
 ## 예제
 

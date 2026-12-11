@@ -8,6 +8,7 @@ import {
 } from "../../src/internal/model-inspection";
 import {
   inspectMutableStateForTests,
+  mutableObserver,
   type MutableStateSubject,
 } from "../../src/internal/mutable-observer";
 import { waitFor, signalOf } from "../helpers";
@@ -114,5 +115,75 @@ describe("MutableObserver state mutation authority", () => {
     expect(inspectMutableStateForTests(provisionalCell as MutableStateSubject).status).toBe("released");
     expect(inspectRetainedOperationForTests(escapedSetter as Function).cell).toBeUndefined();
     expect(() => escapedSetter?.(1)).not.toThrow();
+  });
+
+  it("rejects unregistered and released subjects with exact errors while inspect reports released status", () => {
+    const unregistered: MutableStateSubject = { value: 0, queue: [] };
+    expect(() => mutableObserver.enqueue(unregistered, 1)).toThrow(
+      "Behavon MutableObserver received an unregistered StateCell",
+    );
+    expect(() => mutableObserver.enqueueExternal(unregistered, 1)).toThrow(
+      "Behavon MutableObserver received an unregistered StateCell",
+    );
+    expect(() => mutableObserver.value(unregistered)).toThrow(
+      "Behavon MutableObserver received an unregistered StateCell",
+    );
+    expect(() => mutableObserver.commit(unregistered, 1, 0)).toThrow(
+      "Behavon MutableObserver received an unregistered StateCell",
+    );
+    expect(() => mutableObserver.release(unregistered)).toThrow(
+      "Behavon MutableObserver received an unregistered StateCell",
+    );
+    expect(() => mutableObserver.inspect(unregistered)).toThrow(
+      "Unknown Behavon MutableObserver StateCell inspection target",
+    );
+
+    function StateModel(): number {
+      const [value] = Behavon.useState(0);
+      return value;
+    }
+
+    const instance = Behavon.createModel(StateModel, undefined);
+    const cell = stateCellOf(instance as object);
+    instance.dispose();
+
+    expect(() => mutableObserver.enqueue(cell, 1)).toThrow(
+      "Behavon MutableObserver received a released StateCell",
+    );
+    expect(() => mutableObserver.enqueueExternal(cell, 1)).toThrow(
+      "Behavon MutableObserver received a released StateCell",
+    );
+    expect(() => mutableObserver.queuedUpdateCount(cell)).toThrow(
+      "Behavon MutableObserver received a released StateCell",
+    );
+    expect(() => mutableObserver.value(cell)).toThrow(
+      "Behavon MutableObserver received a released StateCell",
+    );
+    expect(() => mutableObserver.queue(cell)).toThrow(
+      "Behavon MutableObserver received a released StateCell",
+    );
+    expect(() => mutableObserver.commit(cell, 1, 0)).toThrow(
+      "Behavon MutableObserver received a released StateCell",
+    );
+    expect(() => mutableObserver.discardSuffix(cell, 0)).toThrow(
+      "Behavon MutableObserver received a released StateCell",
+    );
+    expect(inspectMutableStateForTests(cell).status).toBe("released");
+  });
+
+  it("rejects registering the same subject more than once and exposes no enumerable metadata string key", () => {
+    function StateModel(): number {
+      const [value] = Behavon.useState(0);
+      return value;
+    }
+
+    const instance = Behavon.createModel(StateModel, undefined);
+    const cell = stateCellOf(instance as object);
+    const owner = inspectModelInstanceForTests(instance as object);
+    expect(() => mutableObserver.register(cell, owner)).toThrow(
+      "Behavon MutableObserver cannot register the same StateCell more than once",
+    );
+    expect(Object.keys(cell)).not.toContain("_observerMeta");
+    instance.dispose();
   });
 });

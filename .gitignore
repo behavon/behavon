@@ -14,4 +14,14 @@ tests/types/package-consumer/.generated/
 /demo-server.sqlite-wal
 /internal/
 tests/docs/.generated/
+examples/.generated/
 CLAUDE.local.md
+
+# Instructions and tool settings for agents working on this repository stay local
+/AGENTS.md
+/CLAUDE.md
+/.claude/
+/.mcp.json
+/.serena/
+.dist-staging-*/
+.dist-build.lock

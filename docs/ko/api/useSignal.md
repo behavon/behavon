@@ -1,5 +1,7 @@
 # `useSignal(port, name, callback)`
 
+[useListen](./useListen.md) — Signal을 같은 Model의 비공개 콜백으로 받습니다.
+
 Signal을 만듭니다. Signal을 부르면 `callback`을 실행하고, 연결된 Slot에 같은 인자를 전달합니다.
 
 ```ts

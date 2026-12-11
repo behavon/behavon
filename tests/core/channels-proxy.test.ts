@@ -1090,6 +1090,69 @@ describe("Proxy safety and interface reflection", () => {
     expect(() => Behavon.getInterface({} as never)).toThrow();
   });
 
+  // REVIEW-182: refs, dependency Proxies, Snapshot tokens, and endpoint handles are recognized by identity.
+  // A user Proxy around one of them is a different object, and checking it runs none of its traps.
+  it("rejects user Proxies around a ref, a Snapshot token, and an endpoint handle without running a trap", () => {
+    const traps: string[] = [];
+    const wrap = <T extends object>(target: T): T => new Proxy(target, new Proxy({}, {
+      get: (_handler, trap) => { traps.push(String(trap)); return undefined; },
+    }));
+    interface TargetPort {
+      readonly event: PortOnlySignal<any>;
+      readonly value: SnapshotRootId<number>;
+    }
+    const targetPort = Behavon.createPort<TargetPort>({ event: Behavon.SignalType(), value: Behavon.SnapshotType() });
+    const Target: Model<undefined, undefined, TargetPort> = () => {
+      const id = Behavon.useExport(targetPort, "value");
+      Behavon.useSnapshot(id);
+      const callback = Behavon.useCallback(() => undefined, []);
+      Behavon.useSignal(targetPort, "event", callback);
+      Behavon.useExport(targetPort, "event");
+      return undefined;
+    };
+    const target = Behavon.createModel(Target, undefined);
+    const token = target.value;
+    const event = target.event;
+    const created = Behavon.createId({ $: Behavon.SnapshotType<number>(), child: Behavon.SnapshotType<number>() });
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+
+    for (const candidate of [wrap(target as object), wrap({}), {}, revoked.proxy]) {
+      expect(() => Behavon.getInterface(candidate as never)).toThrow(/received a non-Behavon target/);
+      expect(() => Behavon.createModel(function UsesPort(): undefined {
+        // eslint-disable-next-line behavon-hooks/canonical-api -- runtime rejection probe discards the proxy
+        Behavon.usePort(candidate as never);
+        return undefined;
+      }, undefined)).toThrow(/requires a live Model instance/);
+      expect(() => Behavon.createModel(function UsesModel(): undefined {
+        // eslint-disable-next-line behavon-hooks/canonical-api -- runtime rejection probe discards the output
+        Behavon.useModel(candidate as never);
+        return undefined;
+      }, undefined)).toThrow(/requires a live Model instance/);
+    }
+    for (const candidate of [wrap(token as object), wrap(created as object), wrap(created.child as object), {}, revoked.proxy]) {
+      expect(() => Behavon.getSnapshot(candidate as never)).toThrow(/requires an identity created by Behavon\.createId/);
+      expect(() => Behavon.subscribe(candidate as never)).toThrow(/requires an identity created by Behavon\.createId/);
+    }
+    for (const candidate of [wrap(event as object), () => undefined]) {
+      expect(() => Behavon.createModel(function Connects(): undefined {
+        const callback = Behavon.useCallback(() => undefined, []);
+        Behavon.useConnect(candidate as never, callback as never);
+        return undefined;
+      }, undefined)).toThrow(/invalid source endpoint/);
+    }
+    expect(traps).toEqual([]);
+
+    // The originals stay recognized, frozen, and free of visible extra keys.
+    expect(Behavon.getInterface(target).endpoints.map((entry) => entry.name)).toEqual(["event"]);
+    expect(Behavon.getSnapshot(token)()).toBeUndefined();
+    expect([Object.isFrozen(token), Object.isFrozen(created), Object.isFrozen(created.child)]).toEqual([true, true, true]);
+    expect([Reflect.ownKeys(token), Reflect.ownKeys(created), Reflect.ownKeys(created.child)]).toEqual([[], ["child"], []]);
+    expect(Reflect.ownKeys(event as object).sort()).toEqual(Reflect.ownKeys(() => undefined).sort());
+    expect(target.event).toBe(event);
+    target.dispose();
+  });
+
   it.each(protocolNames)("rejects the reserved endpoint name %s", (name) => {
     // Endpoints exist only through a Port, so the reserved name is rejected where the Port is declared.
     expect(() => Behavon.createPort({ [name]: Behavon.SignalType() } as never)).toThrow(
@@ -1163,5 +1226,118 @@ describe("Proxy safety and interface reflection", () => {
 
     expect(() => Behavon.createModel(Inspector, target)).toThrow(/has no endpoint 'missing'/);
     target.dispose();
+  });
+});
+
+// REVIEW-179 b1 6.1 A: 구독자 목록의 자료구조를 바꾸기 전에 지금의 호출 순서를 고정한다.
+// 기대값은 plan/REVIEW-179/results/investigation/b1.md 3.2절 표의 "지금 동작" 칸이다.
+describe("Snapshot subscriber notification order", () => {
+  const channel = () => {
+    const id = uniqueChannel<number | undefined>("notification-order");
+    const ref = createSnapshotModel(id);
+    const stage = signalOf(ref, "stage");
+    return { ref, publish: (value: number) => stage(value), subscribe: Behavon.subscribe(id), read: Behavon.getSnapshot(id) };
+  };
+  const guard = (trace: string[], run: () => unknown): void => {
+    try { run(); } catch (error: unknown) { trace.push(`throw:${error instanceof Error ? error.message : String(error)}`); }
+  };
+
+  it("03 skips nothing when a listener unsubscribes itself during notification", () => {
+    const c = channel(); const t: string[] = [];
+    const offA = c.subscribe(() => { t.push("a"); offA(); });
+    c.subscribe(() => t.push("b")); c.subscribe(() => t.push("c"));
+    c.publish(1); t.push("|"); c.publish(2); c.ref.dispose();
+    expect(t.join(" ")).toBe("a b c | b c");
+  });
+
+  it("05 keeps calling later listeners when an earlier listener is unsubscribed during notification", () => {
+    const c = channel(); const t: string[] = [];
+    const offA = c.subscribe(() => t.push("a"));
+    c.subscribe(() => { t.push("b"); offA(); }); c.subscribe(() => t.push("c"));
+    c.publish(1); t.push("|"); c.publish(2); c.ref.dispose();
+    expect(t.join(" ")).toBe("a b c | b c");
+  });
+
+  it("07 terminates when a listener unsubscribes and resubscribes itself during notification", () => {
+    const c = channel(); const t: string[] = [];
+    let offA: () => void = () => undefined;
+    const a = (): void => { t.push("a"); offA(); offA = c.subscribe(a); };
+    offA = c.subscribe(a); c.subscribe(() => t.push("b"));
+    c.publish(1); t.push("|"); c.publish(2); t.push("|"); c.publish(3); c.ref.dispose();
+    expect(t.join(" ")).toBe("a b | b a | b a");
+  });
+
+  it("09 calls a listener added before a reentrant publish only from that publish on", () => {
+    const c = channel(); const t: string[] = [];
+    let late: (() => void) | undefined;
+    c.subscribe(() => {
+      const v = c.read(); t.push(`a:${String(v)}`);
+      if (v === 1) { late ??= c.subscribe(() => t.push(`late:${String(c.read())}`)); c.publish(2); }
+    });
+    c.subscribe(() => t.push(`b:${String(c.read())}`));
+    c.publish(1); t.push("|"); c.publish(3); c.ref.dispose();
+    expect(t.join(" ")).toBe("a:1 a:2 b:2 late:2 b:2 | a:3 b:3 late:3");
+  });
+
+  it("11 stops notifying when a listener disposes the owning Model", () => {
+    const c = channel(); const t: string[] = [];
+    c.subscribe(() => { t.push("a"); c.ref.dispose(); });
+    const offB = c.subscribe(() => t.push("b"));
+    guard(t, () => c.publish(1));
+    guard(t, () => offB());
+    t.push("|");
+    guard(t, () => c.read());
+    guard(t, () => c.subscribe(() => undefined));
+    expect(t[0]).toBe("a");
+    expect(t[1]).toBe("|");
+    expect(t).toHaveLength(4);
+    expect(t[2]).toMatch(/^throw:.*no live owner$/);
+    expect(t[3]).toMatch(/^throw:.*no live owner$/);
+  });
+
+  it("12 does not call a listener added by the only subscriber during that notification", () => {
+    const c = channel(); const t: string[] = [];
+    let late: (() => void) | undefined;
+    c.subscribe(() => { t.push("a"); late ??= c.subscribe(() => t.push("late")); });
+    c.publish(1); t.push("|"); c.publish(2); c.ref.dispose();
+    expect(t.join(" ")).toBe("a | a late");
+  });
+
+  it("13 does not call a replacement registered by the only subscriber during that notification", () => {
+    const c = channel(); const t: string[] = [];
+    const offA = c.subscribe(() => { t.push("a"); offA(); c.subscribe(() => t.push("n")); });
+    c.publish(1); t.push("|"); c.publish(2); c.ref.dispose();
+    expect(t.join(" ")).toBe("a | n");
+  });
+
+  it("15 lets a later listener remove a subscription added during the same notification", () => {
+    const c = channel(); const t: string[] = [];
+    let late: (() => void) | undefined;
+    c.subscribe(() => { t.push("a"); late ??= c.subscribe(() => t.push("late")); });
+    c.subscribe(() => { t.push("b"); late?.(); });
+    c.publish(1); t.push("|"); c.publish(2); c.ref.dispose();
+    expect(t.join(" ")).toBe("a b | a b");
+  });
+
+  it("17 skips a listener removed during a reentrant publish in the outer notification as well", () => {
+    const c = channel(); const t: string[] = [];
+    let offC: () => void = () => undefined;
+    c.subscribe(() => { const v = c.read(); t.push(`a:${String(v)}`); if (v === 1) c.publish(2); });
+    c.subscribe(() => { const v = c.read(); t.push(`b:${String(v)}`); if (v === 2) offC(); });
+    offC = c.subscribe(() => t.push(`c:${String(c.read())}`));
+    c.publish(1); t.push("|"); c.publish(3); c.ref.dispose();
+    expect(t.join(" ")).toBe("a:1 a:2 b:2 b:2 | a:3 b:3");
+  });
+
+  it("18 calls a listener added to another Snapshot before that Snapshot is published", () => {
+    const x = channel(); const y = channel(); const t: string[] = [];
+    let done = false;
+    y.subscribe(() => t.push(`y0:${String(y.read())}`));
+    x.subscribe(() => {
+      t.push("x");
+      if (!done) { done = true; y.subscribe(() => t.push(`y1:${String(y.read())}`)); y.publish(7); }
+    });
+    x.publish(1); t.push("|"); y.publish(8); x.ref.dispose(); y.ref.dispose();
+    expect(t.join(" ")).toBe("x y0:7 y1:7 | y0:8 y1:8");
   });
 });

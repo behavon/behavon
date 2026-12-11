@@ -1,13 +1,27 @@
 import { describe, expect, it } from "vitest";
 import Behavon from "behavon";
+import { runtimeInspector } from "behavon/inspector";
 import { Exchange } from "./exchange";
 import { Portfolio } from "./portfolio";
 import { defaultScenario } from "./scenario";
 import { createSimulation, runSimulation } from "./simulation";
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("market-simulation", () => {
+  it("builds the 13 Models the README counts for the default scenario", () => {
+    const before = runtimeInspector.getModels().length;
+    const simulation = createSimulation(defaultScenario);
+    try {
+      // Clock 1, Exchange 1, Company per stock, Trader and Portfolio per trader.
+      expect(defaultScenario.stocks).toHaveLength(3);
+      expect(defaultScenario.traders).toHaveLength(4);
+      expect(runtimeInspector.getModels().length - before).toBe(13);
+    } finally {
+      simulation.dispose();
+    }
+  });
+
   it("gives the same result for the same scenario", async () => {
     const first = await runSimulation(defaultScenario, 30);
     const second = await runSimulation(defaultScenario, 30);
@@ -20,6 +34,8 @@ describe("market-simulation", () => {
   it("gives a different result for a different seed", async () => {
     const first = await runSimulation(defaultScenario, 30);
     const other = await runSimulation({ ...defaultScenario, seed: 1 }, 30);
+    expect(first.exchange).toBeDefined();
+    expect(other.exchange).toBeDefined();
     expect(other.exchange?.prices).not.toEqual(first.exchange?.prices);
   });
 

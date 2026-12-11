@@ -32,8 +32,8 @@ A Future.
 ## Behavior
 
 - When the state changes, the Model is evaluated again, then the subscribers are called, and finally the Promise of `start` settles. Even if `factory` returns a value right away, the run goes through `pending`.
-- A cancelled run ends with a `FutureCancellationError`. Its `kind` is `"explicit"` (`abort`), `"superseded"` (a new run under `"latest"`), `"self"` (`context.abort`), or `"owner-dispose"` (the Model was terminated), and its `cause` is the `reason` passed.
-- If a cancelled run later rejects with an error unrelated to the cancellation, the Future state is left as is and the error is reported through `Behavon.futureDiagnostics.subscribe(listener)` (`{ type: "late-rejection", run, input, cancellation, error }`).
+- A cancelled run ends with a `FutureCancellationError`. Its `kind` is `"explicit"` (`abort`), `"superseded"` (a new run under `"latest"`), `"self"` (`context.abort`), or `"owner-dispose"` (the Model was terminated), and its `cause` is the `reason` passed. The Promise returned by `start` rejects with this error too. Catch it even when you do not use the result, or it becomes an unhandled rejection.
+- If a cancelled run later rejects with an error unrelated to the cancellation, the Future state is left as is and the error is reported through `Behavon.futureDiagnostics.subscribe(listener)` (`{ type: "late-rejection", run, input, cancellation, error }`). The subscription covers all Futures in this module instance. Call the function returned by `subscribe` to unsubscribe when you finish collecting diagnostics.
 - Call `start` and `abort` inside [`useEffect`](./useEffect.md) or a callback. Using a Future after its Model is terminated is an error.
 
 ## Example
@@ -47,7 +47,7 @@ function Search(query: string): string {
   const result = search.snapshot()
 
   Behavon.useEffect(() => {
-    void search.start(query)
+    void search.start(query).catch(() => undefined)
   }, [query, search])
 
   Behavon.useEffect(() => {

@@ -22,7 +22,10 @@ function useSnapshot<Value>(id: SnapshotRootId<Value>): readonly [current: Value
 
 ## Behavior
 
+Direct publication of a [useSelection](./useSelection.md) document creates a fresh document reference before comparison and preserves its methods and child references.
+
 - If the value differs from the previous one by `Object.is`, it is changed and that member's subscribers are called right away. If it is the same, nothing happens.
+- While a [`transaction.commit`](./transaction.md) is in progress, a publish changes the value right away, and the subscribers are called once per member after all Effects of that `commit` have finished and before `commit` returns. If it was published several times in between, only the last value is seen, and if the value is the same before and after the `commit`, they are not called.
 - Publishing to a child does not call the subscribers of the root or of other children.
 - When several instances use the same id, they share one snapshot and the last published value remains. To keep one per instance, create the id with `useExport`.
 - When every Model using this id is terminated, the snapshot is gone too.

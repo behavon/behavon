@@ -32,8 +32,8 @@ Future.
 ## 동작
 
 - 상태가 바뀌면 Model이 다시 평가되고, 그 뒤 구독자가 불리고, 마지막으로 `start`의 Promise가 끝납니다. `factory`가 바로 값을 반환해도 `pending`을 거칩니다.
-- 취소된 실행은 `FutureCancellationError`로 끝납니다. `kind`는 `"explicit"`(`abort`), `"superseded"`(`"latest"`의 새 실행), `"self"`(`context.abort`), `"owner-dispose"`(Model 종료) 중 하나이고, `cause`는 넘긴 `reason`입니다.
-- 취소된 실행이 나중에 취소와 관계없는 오류로 reject되면, Future 상태는 그대로 두고 그 오류를 `Behavon.futureDiagnostics.subscribe(listener)`로 알립니다(`{ type: "late-rejection", run, input, cancellation, error }`).
+- 취소된 실행은 `FutureCancellationError`로 끝납니다. `kind`는 `"explicit"`(`abort`), `"superseded"`(`"latest"`의 새 실행), `"self"`(`context.abort`), `"owner-dispose"`(Model 종료) 중 하나이고, `cause`는 넘긴 `reason`입니다. `start`가 반환한 Promise도 이 오류로 reject됩니다. 결과를 쓰지 않을 때도 `.catch`로 받아야 처리되지 않은 reject가 생기지 않습니다.
+- 취소된 실행이 나중에 취소와 관계없는 오류로 reject되면, Future 상태는 그대로 두고 그 오류를 `Behavon.futureDiagnostics.subscribe(listener)`로 알립니다(`{ type: "late-rejection", run, input, cancellation, error }`). 이 구독은 같은 모듈의 모든 Future에 적용됩니다. 진단 수집을 마치면 `subscribe`가 반환한 함수를 호출해 구독을 해제하세요.
 - `start`와 `abort`는 [`useEffect`](./useEffect.md)나 callback 안에서 부릅니다. Model이 종료된 뒤 Future를 쓰면 오류입니다.
 
 ## 예제
@@ -47,7 +47,7 @@ function Search(query: string): string {
   const result = search.snapshot()
 
   Behavon.useEffect(() => {
-    void search.start(query)
+    void search.start(query).catch(() => undefined)
   }, [query, search])
 
   Behavon.useEffect(() => {

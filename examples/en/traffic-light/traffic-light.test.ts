@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import Behavon from "behavon";
 import { TrafficLight } from "./traffic-light";
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => Promise.resolve();
 
 describe("traffic light", () => {
   it("cycles red, green, yellow and back to red", async () => {
@@ -29,6 +29,9 @@ describe("traffic light", () => {
     expect(view()).toEqual({ color: "blinking", working: false });
 
     light.next();
+    await settle();
+    expect(view()).toEqual({ color: "blinking", working: false });
+
     light.fail();
     await settle();
     expect(view()).toEqual({ color: "blinking", working: false });

@@ -4,7 +4,6 @@ interface StateIdentityMetadata {
 
 const markers = new WeakSet<object>();
 const identities = new WeakMap<object, StateIdentityMetadata>();
-const transactionIds = new WeakSet<object>();
 let nextStateFamilyId = 1;
 
 export function createStateTypeMarker(): object {
@@ -17,7 +16,27 @@ function isStateTypeMarker(value: unknown): value is object {
   return typeof value === "object" && value !== null && markers.has(value);
 }
 
+export function containsStateTypeMarker(value: unknown): boolean {
+  const visit = (node: unknown, ancestors: Set<object>): boolean => {
+    if (isStateTypeMarker(node)) return true;
+    if (typeof node !== "object" || node === null || Array.isArray(node)) return false;
+    if (ancestors.has(node)) return false;
+    ancestors.add(node);
+    const properties = Object.getOwnPropertyDescriptors(node);
+    for (const key of Reflect.ownKeys(node)) {
+      const property = properties[key as keyof typeof properties] as PropertyDescriptor | undefined;
+      if (property !== undefined && "value" in property && visit(property.value, ancestors)) {
+        return true;
+      }
+    }
+    ancestors.delete(node);
+    return false;
+  };
+  return visit(value, new Set());
+}
+
 export function isStateDescriptor(value: unknown): boolean {
+  if (isStateTypeMarker(value)) return false;
   const visit = (node: unknown, ancestors: Set<object>): boolean => {
     if (isStateTypeMarker(node)) return true;
     if (typeof node !== "object" || node === null || Array.isArray(node)) return false;
@@ -43,6 +62,11 @@ export function isStateDescriptor(value: unknown): boolean {
 
 export function createStateIdentity(descriptor: unknown): object {
   const family = `StateId#${nextStateFamilyId++}`;
+  if (isStateTypeMarker(descriptor)) {
+    throw new Error(
+      `Behavon.createId state descriptor node '${family}' must be a plain object wrapping StateType() fields (e.g. createId({ count: StateType() }))`,
+    );
+  }
   const ancestors = new Set<object>();
   const build = (node: unknown, path: string): object => {
     if (isStateTypeMarker(node)) {
@@ -98,14 +122,51 @@ export function requireStateIdentity(value: unknown, api: string): object {
   return value;
 }
 
+export function getStateIdentityPath(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  return identities.get(value)?.path;
+}
+
+// Returns the object it is given, so a subclass can stamp a private field onto a plain object.
+class PrivateFieldStamp {
+  constructor(target: object) {
+    return target;
+  }
+}
+
+// A TransactionId is a frozen empty plain object carrying a private field. The field both brands the id
+// (no WeakSet lookup) and holds the transaction runtime's per-id record, which the runtime keeps free of
+// references to disposed Model instances.
+class TransactionIdentityBrand extends PrivateFieldStamp {
+  #record: unknown = undefined;
+
+  static has(value: object): boolean {
+    return #record in value;
+  }
+
+  static read(identity: object): unknown {
+    return (identity as TransactionIdentityBrand).#record;
+  }
+
+  static write(identity: object, record: unknown): void {
+    (identity as TransactionIdentityBrand).#record = record;
+  }
+}
+
+export function readTransactionIdentityRecord(identity: object): unknown {
+  return TransactionIdentityBrand.read(identity);
+}
+
+export function writeTransactionIdentityRecord(identity: object, record: unknown): void {
+  TransactionIdentityBrand.write(identity, record);
+}
+
 export function createTransactionIdentity(): object {
-  const identity = Object.freeze({});
-  transactionIds.add(identity);
-  return identity;
+  return Object.freeze(new TransactionIdentityBrand({}));
 }
 
 export function requireTransactionIdentity(value: unknown, api: string): object {
-  if (typeof value !== "object" || value === null || !transactionIds.has(value)) {
+  if (typeof value !== "object" || value === null || !TransactionIdentityBrand.has(value)) {
     throw new Error(`Behavon.transaction.${api} requires a TransactionId created by Behavon.createId()`);
   }
   return value;
