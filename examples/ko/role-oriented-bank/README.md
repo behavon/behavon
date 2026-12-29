@@ -2,11 +2,15 @@
 
 Role-Oriented Programming(ROP / Compartment-Role-Player)의 동적 역할 바인딩·언바인딩, 다중 Context 참여, 역할 전환과 원자적 행위 합성을 Behavon의 Context Weaving Model로 구현한 은행 계좌 예제입니다. 계좌(Player)는 역할을 모르고, Context가 역할 Model을 만들고 없애며 계좌에 붙입니다.
 
+## 문제와 설계 선택
+
+저축 역할을 해제해도 계좌와 잔액은 살아 있어야 합니다. Account와 Role의 수명을 분리하고 BankContext가 저축 역할, 일시적인 TransactionContext가 이체 역할을 관리합니다. Context가 Role을 생성·해제하고 Account는 잔액을 유지합니다. 10% 이자로 1000→1100, 300 이체로 800/800을 확인한 뒤 저축 해제로 역할만 사라지는지 관찰합니다. 이체 역할은 작업 동안만 존재하며 한도 위반은 원자적으로 롤백됩니다.
+
 ## 학습 가이드
 
 <!-- catalog-meta:start (generated from catalog.ts; npm run docs:demo-guide) -->
 - **ID**: `role-oriented-bank` · **분류**: Showcase · 테마별 응용 · **주제**: 편집기와 역할 합성
-- **언제 보는가**: 핵심 계좌 Model은 건드리지 않고 VIP·한도·동결 같은 역할(Role)을 실행 중 컨텍스트에서 동적으로 붙였다 뗄 때
+- **언제 보는가**: 계좌와 잔액을 유지하면서 Context에서 저축 역할을 붙였다 떼고 이체 역할의 수명을 작업 단위로 제한할 때
 - **테마 키워드**: `#아키텍처·합성·벤치마크` `#트랜잭션·롤백·실행 취소`
 <!-- catalog-meta:end -->
 
@@ -40,7 +44,7 @@ Role-Oriented Programming(ROP / Compartment-Role-Player)의 동적 역할 바인
 
 1. '저축 바인딩 (10%)' 뒤 '이자 지급'을 눌러 A-1 계좌 잔액이 1000에서 1100으로 오르는지 확인합니다.
 2. '역할 이체 실행'을 눌러 A-1에서 B-1로 300을 이체하고 두 계좌가 800, 800이 되는지 확인합니다.
-3. 한도를 100으로 낮춘 뒤 '역할 이체 실행'을 누르면 한도 초과로 원자적 롤백되고, '저축 해제'를 눌러도 잔액은 유지됩니다.
+3. 한도를 100으로 낮춘 뒤 '역할 이체 실행'을 누르면 transfer-failed가 표시되고 잔액 800/800, 확정 이력 한 건이 유지됩니다. '저축 해제'를 누르면 저축 표시만 사라지고 A-1과 B-1은 각각 800 그대로입니다.
 <!-- demo-guide:end -->
 
 ## 구성

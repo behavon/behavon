@@ -1,3 +1,4 @@
+import { EXAMPLE_PURPOSE_LABELS, getExamplePurpose } from "./example-purpose";
 import type { ReactElement } from "react";
 import {
   EXAMPLE_TAGS,
@@ -343,6 +344,7 @@ export function DemoOverview<T extends OverviewCaseSummary>({
                   >
                     <code>{item.id}</code>
                     <span>{TIER_BADGE[lang][item.tier]}</span>
+                    <span data-case-purpose={item.id}>{EXAMPLE_PURPOSE_LABELS[getExamplePurpose(item.id)][lang]}</span>
                   </div>
                   <h3 style={{ fontSize: "0.96rem", margin: "4px 0 6px" }}>
                     <a

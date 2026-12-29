@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act } from "react";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { demoCases } from "./cases";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -17,7 +17,8 @@ const run = async (action: () => void) => {
 };
 
 describe("the demo page", () => {
-  it("opens the overview map on empty hash, filters by multi-tags and search, recovers from empty filters, and navigates cases", async () => {
+  // Keep cold module transformation outside the navigation timeout.
+  beforeAll(async () => {
     const html = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.html"), "utf8");
     const body = /<body>([\s\S]*)<\/body>/.exec(html)?.[1] ?? "";
     document.body.innerHTML = body.replace(/<script[\s\S]*?<\/script>/, "");
@@ -26,7 +27,9 @@ describe("the demo page", () => {
       await import("./main");
       await settle();
     });
+  });
 
+  it("opens the overview map on empty hash, filters by multi-tags and search, recovers from empty filters, and navigates cases", async () => {
     const overviewBtn = document.querySelector("#overview-btn") as HTMLButtonElement;
     const picker = document.querySelector("#case") as HTMLSelectElement;
     const restart = document.querySelector("#restart") as HTMLButtonElement;
@@ -218,6 +221,13 @@ describe("the demo page", () => {
     expect(document.querySelector("[data-overview]")).not.toBeNull();
     expect(document.querySelector("[data-case]")).toBeNull();
 
+    // The preserved gallery hash and new observatory hash own separate lifetimes.
+    for (const id of ["selection-lab", "selection-observatory", "selection-lab"]) {
+      await run(() => { location.hash = "#" + id; });
+      await run(() => undefined);
+      expect(document.querySelector("[data-original-gallery]") !== null).toBe(id === "selection-lab");
+      expect(document.querySelector("[data-lab]") !== null).toBe(id === "selection-observatory");
+    }
     await act(async () => {
       window.dispatchEvent(new Event("pagehide"));
     });

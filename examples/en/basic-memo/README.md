@@ -22,9 +22,9 @@ Shows how `useMemo` and `useCallback` recompute derived references only when the
 <!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
 Open 'Basic: Derived memoization (useMemo · useCallback)' in the demo app (`npm run demo:en`) and try the following.
 
-1. Click "Filter 'ap'" to update the derived list and increment the list revision count.
+1. Click "Filter 'ap'": the list becomes apple, apricot and the list revision count increases once.
 2. Click 'Change unrelated state' several times and verify the list revision count does not increase.
-3. Click "Filter 'be'" to confirm recomputation happens only when a declared dependency changes.
+3. Click "Filter 'be'": only berry remains and the list revision count increases once more.
 <!-- demo-guide:end -->
 
 ## Files

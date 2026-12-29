@@ -664,6 +664,17 @@ export function createDevToolsClientAdapter(options?: DevToolsClientOptions): De
       for (const m of modelsRes.models) evalCountById.set(m.id, m.evaluationCount);
 
       const candidateIds = new Set<ModelId>();
+      if (causalityGraph !== undefined) {
+        for (const node of causalityGraph.nodes) {
+          if (node.modelId !== undefined) candidateIds.add(node.modelId);
+          for (const event of node.events) {
+            if (event.modelId !== undefined) candidateIds.add(event.modelId);
+          }
+          for (const cause of node.causes) {
+            if ("modelId" in cause && cause.modelId !== undefined) candidateIds.add(cause.modelId);
+          }
+        }
+      }
       if (modelDetail?.found === true && modelDetail.model !== undefined) {
         candidateIds.add(modelDetail.model.id);
       }

@@ -1,6 +1,6 @@
 ---
 name: behavon-authoring
-description: Write and review Behavon Models (Behavon.useState, useArrayState, useSignal, useSlot, useConnect, useModel, usePort, useFuture, useResource, useLabelState/transaction, useMachine). Use when code imports "behavon", or when asked to move state or behavior out of React components into Behavon Models.
+description: Write and review Behavon Models (Behavon.useState, useArrayState, useSignal, useSlot, useConnect, useModel, usePort, useFuture, useResource, useLabelState/transaction, useMachine, useListen, useRules/Fact, transaction.atomic, behavon/time, behavon/testing). Use when code imports "behavon", or when asked to move state or behavior out of React components into Behavon Models.
 ---
 
 # Writing Behavon Models
@@ -12,10 +12,28 @@ Behavon runs Models outside React. A Model is a function that calls Hooks with R
 - An instance exists only after `Behavon.createModel(Model, input)`, and it lives until the code that created it calls `dispose()`. It does not belong to a screen: a React component that reads it must not dispose it, and dropping the variable does not stop its timers. Take the React screen down first, then call `dispose()`.
 - Each instance is evaluated on its own, in the next microtask after a state change. A successful outer `transaction.atomic` or `transaction.commit` evaluates several instances together.
 - Call Hooks directly as `Behavon.useX(...)` at the top level, in a fixed order, and keep their results in variables. The Model body does no outside work: no Signal calls, no `publish`, no machine commands. Do side effects in `useEffect`, Signals, `useFuture` or `useResource`.
-- `createModel`, `createPort`, `createResource`, `createRules` and `createMachine` are called at module top level, not inside a Model or component.
+- Keep the definitions passed to `createModel` and `createPort` at module top level. A `createModel` call may instantiate a static Model inside a function; the creator owns disposal. Call `createResource`, `createRules` and `createMachine` directly at module top level. Do not define Models dynamically or perform instance creation as outside work during Model evaluation.
 - A Model receives other instances as its input. There is no `useContext`. Read another instance's result with `useModel` (one observer per instance), use what it exposes with `usePort`.
 - Everything created in an Effect (timers, sockets, listeners) must be removed by its cleanup function. A setter called after the Model is disposed does nothing, so a forgotten timer fails silently.
 - Errors: a Signal or Slot that throws throws to its caller; an error while evaluating again after a state change terminates the Model and is reported like an unhandled React render error.
+
+## Creating a static Model inside a function
+
+```ts
+function Counter() {
+  const [count] = Behavon.useState(0)
+  return count
+}
+
+function runCounter() {
+  const counter = Behavon.createModel(Counter, undefined)
+  try {
+    // Use the instance here.
+  } finally {
+    counter.dispose()
+  }
+}
+```
 
 ## Choosing state
 
@@ -29,6 +47,12 @@ Behavon runs Models outside React. A Model is a function that calls Hooks with R
 | Async work with a state (pending, fulfilled, rejected) | `useFuture` |
 | Something opened and closed (a connection, a subscription) | `createResource` + `useResource` |
 | State changed by rewrite rules | `createMachine` + `useMachine` |
+| Receive a Signal without exposing a receiving endpoint | `useListen` with a `useCallback` owned by the receiving Model |
+| Stage Signal facts and explicitly ask or decide rules | `createRules` + `Fact` + `useRules` |
+| Deadlines and periodic ticks | `Deadline`, `Heartbeat` from `behavon/time` |
+| Drive Models and virtual time in tests | `createTestDriver`, `createVirtualClock`, `drain` from `behavon/testing` |
+
+See [useListen](../../docs/en/api/useListen.md), [useRules and Fact](../../docs/en/api/useRules.md), [time Models](../../docs/en/api/time.md), and [testing](../../docs/en/testing.md). `ask` does not consume facts; `decide` can consume the facts selected with `take`. Signal delivery stages facts but does not automatically decide rules.
 
 ## Array state by index path (`useArrayState`)
 
@@ -38,7 +62,7 @@ Use `Behavon.useArrayState(initial)` for grids, matrices, nested arrays, or Type
 
 ## Ports, Signals and Slots
 
-Declare what a Model exposes with `createPort`. Fill a Signal with `useSignal` and open it with `useExport`; another Model takes Slots and Signals out with `usePort` and joins them with `useConnect`. Calling a Signal runs its function and the connected Slots synchronously.
+Declare what a Model exposes with `createPort`. Fill a Signal with `useSignal` and open it with `useExport`; another Model takes Slots and Signals out with `usePort` and joins them with `useConnect`. Calling a Signal runs its function, stages bound Facts, then delivers to Listeners and Slots synchronously in connection registration order. Synchronous exceptions stop later delivery.
 
 <!-- docs-example: api/useSignal.md#Example -->
 ```ts
@@ -182,7 +206,9 @@ const search = Behavon.createModel(Search, "behavon")
 
 ## Transactions
 
-<!-- docs-example: api/transaction.md#Example -->
+Use [transaction.atomic](../../docs/en/api/transaction.md) for a synchronous transfer. Only literal `true` commits; `false` or a thrown exception rolls back, and the exception propagates. Keep manual `start`/`run`/`commit` for transactions spanning callbacks.
+
+<!-- docs-example: api/transaction.md#Example 2. Transferring in one call -->
 ```ts
 import Behavon, { type Model, type Signal } from "behavon"
 
@@ -202,15 +228,11 @@ const Accounts: Model<undefined, string, AccountsPort> = () => {
   const [to] = Behavon.useLabelState(states.to, 0)
 
   const transfer = Behavon.useCallback((amount: number) => {
-    const id = Behavon.createId()
-    Behavon.transaction.start(id, [states.from, states.to])
-    const enough = Behavon.transaction.run(id, ({ get, set }) => {
+    Behavon.transaction.atomic([states.from, states.to], ({ get, set }) => {
       set(states.from, n => n - amount)
       set(states.to, n => n + amount)
       return get(states.from) >= 0
     })
-    if (enough) Behavon.transaction.commit(id)
-    else Behavon.transaction.rollback(id)
   }, [])
   Behavon.useSignal(accountsPort, "transfer", transfer)
   Behavon.useExport(accountsPort, "transfer")

@@ -131,6 +131,7 @@ function analysisSource(collector: InspectionCollector, live: boolean, reference
     models: collector.getModels({ includeDisposed: true }),
     getModel: (id) => collector.getModel(id),
     live,
+    valuesTransformed: areValuesTransformedInternal(collector),
     referenceTimestamp,
     relations: collector.getRelationshipGraph().relations,
     traceForward: (operationId) => collector.traceForward(operationId),
@@ -469,6 +470,7 @@ interface CollectorRetention {
   readonly createdTimestamps: number;
   readonly discoveredBeforeAttach: number;
   readonly disposedModels: number;
+  readonly recordedHookSites: number;
 }
 
 const retentionByCollector = new WeakMap<InspectionCollector, () => CollectorRetention>();
@@ -1270,6 +1272,8 @@ export function createInspectionCollectorInternal(
     const createdAt = knownCreatedTimestamps.get(event.modelId) ?? Math.max(0, event.timestamp - event.lifetimeMs);
     knownCreatedTimestamps.delete(event.modelId);
     if (maxDisposedModels === 0) return;
+    // Live sites belong to the runtime. Retain them only when retaining this disposal.
+    cacheLiveHookSites(event.modelId);
     const summary: RecordedModelSummary = Object.freeze({
       id: event.modelId,
       name: event.modelName,
@@ -1326,13 +1330,8 @@ export function createInspectionCollectorInternal(
     if (event.type === "model-created") {
       knownCreatedTimestamps.set(event.modelId, event.timestamp);
       disposedModels.delete(event.modelId);
-      cacheLiveHookSites(event.modelId);
     } else if (event.type === "model-disposed") {
       recordDisposedModel(event);
-    } else if (event.type === "evaluation-completed" && event.outcome === "commit") {
-      if (!recordedHookSites.has(event.modelId)) {
-        cacheLiveHookSites(event.modelId);
-      }
     }
 
     while (eventCount() >= maxEvents) {
@@ -1381,7 +1380,7 @@ export function createInspectionCollectorInternal(
     // Live Hook state can change without a new event, so a cached result is reused only
     // within one reference bucket and one buffer state.
     bufferKey: () =>
-      `${bufferGeneration}:${eventHead}:${events.length}:${drops.length}:${events[events.length - 1]?.sequence ?? 0}`,
+      `${bufferGeneration}:${eventHead}:${events.length}:${drops.length}:${droppedEventCount}:${events[events.length - 1]?.sequence ?? 0}`,
     memo: analysisMemo,
     cache: analysisCache,
   });
@@ -1471,7 +1470,7 @@ export function createInspectionCollectorInternal(
       return inspector.getModel(id);
     },
     getHookSites(id: ModelId): ModelHookSites | undefined {
-      const live = cacheLiveHookSites(id);
+      const live = inspector.getHookSites?.(id);
       if (live !== undefined && (live.stacks.length > 0 || (live.names !== undefined && live.names.length > 0))) {
         return live;
       }
@@ -2307,6 +2306,7 @@ export function createInspectionCollectorInternal(
     createdTimestamps: knownCreatedTimestamps.size,
     discoveredBeforeAttach: discoveredBeforeAttachIds.size,
     disposedModels: disposedModels.size,
+    recordedHookSites: recordedHookSites.size,
   }));
 
   if (options?.autoConnect !== false) {

@@ -10,6 +10,21 @@ export function SelectionModel(rows: readonly number[]) {
 
 const lookalike = { selectAll: () => ({ data: (rows: readonly number[]) => rows }) };
 
+export function DimensionDeclarationsModel() {
+  const tool = Behavon.useSelection<number>();
+  const group = tool.dimension(() => "all");
+  const value = tool.measure(n => n);
+  const doubled = tool.derive([value], n => n * 2);
+  const index = tool.index(n => n, group, doubled);
+  const { aggregate, window: runWindow } = tool;
+  const run = Behavon.useCallback(() => {
+    const selected = tool.select([1, 2]);
+    runWindow(selected, group, value);
+    return aggregate(selected, group, value);
+  }, [tool, runWindow, aggregate, group, value]);
+  return { index, run };
+}
+
 export function SelectionReadModel(rows: readonly number[]) {
   const tool = Behavon.useSelection<number>();
   const { document } = tool;

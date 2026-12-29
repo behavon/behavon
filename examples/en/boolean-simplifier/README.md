@@ -39,7 +39,7 @@ rl("and-same", and(v("P"), v("P")), v("P"))
 Open 'Boolean expression simplifier' in the demo app (`npm run demo:en`) and try the following.
 
 1. Each click of One step applies one law and records 'law: the expression after it' below.
-2. To the end goes on until nothing is left to simplify.
+2. To the end reduces ((false | p) & !!(q | true)) to p and disables both buttons.
 3. With One step alone, whether nothing is left is only known after one more click. The buttons are disabled then.
 <!-- demo-guide:end -->
 

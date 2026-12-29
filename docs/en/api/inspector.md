@@ -139,7 +139,7 @@ Dropped events stay in `getDrops()` as ranges. `kind` is `"evicted"` for overflo
 | `getAnomalies(options?)`, `getPendingOperations(options?)` | Experimental. Deduplicated anomaly incidents and unfinished asynchronous work. See [Anomalies and pending operations](#anomalies-and-pending-operations-experimental) |
 | `startLongTermStats(options?)`, `stopLongTermStats()`, `resetLongTermStats()`, `getLongTermStatsStatus()`, `getLongTermStats(options?)` | Experimental. Control and read long-term streaming execution distributions, IO waits, and managed-entity leak trends |
 | `getConfig()`, `setConfig({ maxEvents?, maxDepth?, trackDisposedAccess? })` | Reads or updates runtime ring-buffer size (`1..100000`), serialization depth (`1..32`), and disposed-access tracking (rejected on offline collectors; preserves `captureValues: false` and `mask`) |
-| `getHookSites(id)` | Returns per-Hook call stacks or resolved variable names (`ModelHookSites`) for a Model. Advertised via the `hook-sites-v1` bridge capability and exposed through the `getHookSites` query. |
+| `getHookSites(id)` | Returns per-Hook call stacks or resolved variable names (`ModelHookSites`) for a Model. Advertised via the `hook-sites-v1` bridge capability and exposed through the `getHookSites` query. Disposed sites follow disposed-Model retention (`maxDisposedModels`). Disposal with zero retention, while paused, filtered out, or disconnected retains no sites; reconnecting does not restore them. |
 | `exportSession()` | Exports the record as a value that can be saved to a file. See [Offline format](#offline-format) |
 
 A `useListen` connection appears as a `listener` relation and a bound `useRules` input as a `rule-input` relation. An input bound to `null` has no relation. In a Model's detail `useRules` is a `rules` Hook with its bound Signals, the Facts of each rule, its decisions and its clock. Items of take and window hold only the first Signal argument.
@@ -168,6 +168,10 @@ Where it applies:
 Structure such as Model and Hook names, Hook call-site stacks and script URLs, Signal names, names of rules, Facts and decisions, ids and times is not hidden. For an event of a type the collector does not know, only the common fields without values are kept. Sessions exported through `devtools-ui` (`ExportedInspectionSession.hookNames`) store only resolved Hook variable names — never local file paths or raw stack traces.
 
 For live desktop navigation the UI server resolves call stacks and source maps into `getHookSites` result entries in `locations`, indexed by Hook. Each entry gives a file and one-based line and column, or `null` if unavailable. Web app paths are relative to the project folder selected for the given `origin`. Value masking does not remove user names from paths.
+
+If the first Model construction fails after capturing only some Hook sites, the next successful construction of the same function fills missing sites. Internal slots of composite Hooks may use `null` instead of a separate call site. Offline sessions preserve their recorded `hookNames`.
+
+The Causality UI prioritizes Hook names referenced by graph nodes, events and causes, including operations outside the recent 400-event tail. Live and offline snapshots retain the session/runtime cache and fetch at most 32 uncached Models per snapshot; Models beyond that limit or without retained names may show only Hook indices.
 
 A value that throws while it is read (a Proxy trap or an accessor that throws), and a value on which the collector's `mask` or `captureValues` function throws, is recorded as `{ __behavonInspect__: "Unreadable" }`, and the values around it are serialized as usual. Map, Set, Date and RegExp are read through their built-in behavior, so methods and accessors overridden by a subclass do not run, and when `name` or `message` of an Error is an accessor that field takes its default (`"Error"`, `""`) and `stack` is left out. `__behavonInspect__` and `__behavonTruncatedKeys__` are names the serialized format uses, so a user key with the same name is read as that marker. The value of an own `__proto__` key is not recorded; the key is counted in the number of hidden keys (`__behavonTruncatedKeys__`).
 
@@ -329,6 +333,7 @@ Both hosts take `--port` to change the port. If you change it, set `mcpHostUrl` 
 | `events` | The kept events |
 | `drops` | Ranges of dropped events |
 | `modelInspections` | Details of the Models that were live, with `captureValues` applied |
+| `hookNames` | Optional map from Model ID strings to Hook-ordered `readonly (string \| null)[]` names resolved by the UI. Unknown names are `null`. Contains no local paths or call stacks; absent in older files. |
 | `longTermStats` | Optional long-term execution distribution and leak-trend report (`LongTermStatsReport`) captured at export time. Unlike the default `limit` of `getLongTermStats()`, it holds every series of each category (at most 512 keys and the `(overflow)` buckets: one per category, and up to three in `io`, one per kind). |
 
 `createOfflineInspectionCollector(session)` reads an exported record back and lets you query it the same way as a collector. It does not attach to a live runtime, so `connect()` does nothing and `exportSession()` returns the record it was given. It throws `TypeError` if the record does not match the format: `session.events` is not an array, `schemaVersion` is present but is not an integer from 1 to the current version, `valuesTransformed` is present but is not a boolean, `models`, `relations`, or `drops` is present but is not an array, or an element of `events` or `models` is not an object or has a field of the wrong type. Records without `schemaVersion` are read as older files.
@@ -388,12 +393,29 @@ Each of the four identifiers must contain a non-whitespace character. Use a posi
 
 ## Diagnostics, Diff, Path Lookup, Runtime Config, and Opt-in Dispatch
 
-- `diffInspectionValues(before, after, options?)`: Computes structured `added` / `removed` / `changed` entries on serialized inspection snapshots while treating `__behavonInspect__` sentinels and `__behavonTruncatedKeys__` atomically. Map and Set sentinels are compared by their serialized content and a difference is reported as one entry at that path; a comparison of cut sentinels sets `partial: true`. A `NaN` `maxEntries` (default 200) or `maxDepth` behaves as if omitted, and a `NaN` `limit` on collector queries uses the default. `EvaluationRecord.previousOutput` is preserved from `model-committed` events; `collector.getEvaluationHistory` accepts optional `fromSequence`/`toSequence` bounds, while bridge RPC `getEvaluationHistory` and MCP `get_evaluation_reasons` also support `includeDiff: true`.
+### Value comparison and evaluation history
+
+- `diffInspectionValues(before, after, options?)`: Computes `added` / `removed` / `changed` entries on serialized snapshots.
+  - Treats `__behavonInspect__` sentinels and `__behavonTruncatedKeys__` atomically. Map and Set sentinels are compared by serialized content as one entry at that path. Comparing cut sentinels sets `partial: true`.
+  - `maxEntries` defaults to 200. A `NaN` `maxEntries` or `maxDepth` behaves as if omitted.
   - `basePath` (default: empty string) is a prefix for each result `path`. Comparing `{ a: 1, b: [1, 2] }` with `{ a: 1, b: [1, 3] }` reports the change at `b[1]` by default and at `output.b[1]` with `basePath: "output"`. It is not a filter that selects what to compare: with `basePath: "b"` the whole values are still compared and only the path becomes `b.b[1]`.
+- `collector.getEvaluationHistory(options?)`: Filters by `fromSequence`/`toSequence`. `EvaluationRecord.previousOutput` is preserved from `model-committed` events. A `NaN` query `limit` uses the default.
+- Bridge RPC `getEvaluationHistory` and MCP `get_evaluation_reasons` accept `includeDiff: true` to request additional diffs. Omitting it skips those diffs. This is separate from the core query options.
+
+### Path lookup
+
 - `lookupInspectionPath(root, path)`: Extracts a nested value by dot/index/quoted-key path (e.g. `output["a.b"][0]`, `hooks[0].value.count`), blocking prototype keys (`__proto__`, `constructor`, `prototype`) and reporting `omitted: true` when `captureValues: false`. Also available via `inspectModel({ modelId, path })`.
+
+### Diagnostics and runtime config
+
 - `collector.getDiagnosticsSummary(options?)`: Aggregates full-buffer performance and health metrics: slowest Models, wasted commits (`outputChanged === false`), retries, evaluation errors, duplicate active/manual Signal→Slot connections, and recursive Signal invocation frequencies (with `truncated` / `droppedEventCount` flags).
-- `collector.getConfig()` / `collector.setConfig({ maxEvents?, maxDepth?, trackDisposedAccess? })`: Inspects or updates ring-buffer capacity (immediately evicting oldest events when shrunk) and capture `maxDepth` at runtime while preserving `captureValues: false` and custom `mask` functions. Rejected on offline collectors.
-- `connectInspectionBridge({ allowDispatch: true })`: Opt-in (default `false`) flag that advertises `"dispatch-signal"` in `hello.capabilities` and enables `dispatchSignal` / MCP `dispatch_signal` for **exported Signals on active live Models only**. Dispatches are wrapped in `withInspectionReason("devtools-dispatch", ...)` and return the exact outer `operationId` (preserving `operationId` and serialized error if the Signal throws). All dispatch code is stripped from `dist/prod/`.
+- `collector.getConfig()`: Reads the current runtime config.
+- `collector.setConfig({ maxEvents?, maxDepth?, trackDisposedAccess? })`: Updates ring-buffer capacity and capture depth. Shrinking `maxEvents` immediately evicts oldest events. Preserves `captureValues: false` and custom `mask` functions; offline collectors reject changes.
+
+### Opt-in Signal dispatch
+
+- `connectInspectionBridge({ allowDispatch: true })`: Opt-in (default `false`) flag that advertises `"dispatch-signal"` in `hello.capabilities` and enables `dispatchSignal` / MCP `dispatch_signal` for **exported Signals on active live Models only**.
+- `dispatchSignal`: Dispatches are wrapped in `withInspectionReason("devtools-dispatch", ...)` and return the exact outer `operationId` (preserving `operationId` and serialized error if the Signal throws). All dispatch code is stripped from `dist/prod/`.
 
 ## Finding the first matching commit
 
@@ -417,6 +439,8 @@ Use `input` or `output` paths (up to 512 characters). Hook snapshots are unavail
 
 Check `completeness` and `undecidedCommitCount` before ruling out a match. A missing key (`missing`) differs from a serialization limit (`cut`). Gaps, omitted values and unsupported comparisons can leave earlier matches unknown. The MCP tool is `get_value_history` and the bridge capability is `value-history-v1`.
 
+Serialization records `undefined` as `{ __behavonInspect__: "Undefined" }` and an array hole as `{ __behavonInspect__: "Hole" }`, preserving both through JSON export. Value history treats an undefined value as `unsupported`, suppresses unchanged duplicates, and never matches it to `null`; a hole is `missing`. Older JSON exports that lost undefined properties or converted array entries to `null` cannot be restored. Merged drop ranges refresh analysis and history completeness counts even when no new event is retained.
+
 `completeness.complete` is `true` only when the retained recording covers the Model from its creation to the query without gaps. For an offline session the end is the export. Giving `fromSequence` or `toSequence` does not narrow it: it is still judged over the whole record, and with `where`, `undecidedCommitCount` tells whether every retained commit in the range was decided. It is `false` in these cases.
 
 - The Model was created before `connect()`, or `clear()` removed its creation record
@@ -429,6 +453,8 @@ Check `completeness` and `undecidedCommitCount` before ruling out a match. A mis
 In a session exported by a Collector that changes values, conditions are not evaluated, as in a live query, and those commits count toward `undecidedCommitCount`.
 
 When no commit matched, Watch History in the DevTools UI shows `No match` if `complete` is `true` and `undecidedCommitCount` is 0, and `Match unknown` otherwise.
+
+Watch History displays up to 200 changes per page in oldest-first order. **Next page** queries from the last displayed sequence plus one; **First page** and **Apply** restart at the beginning with the current condition. Each page replaces the previous page without preloading or accumulating history. The displayed sequence range and truncation describe the current page; recording gaps and omitted values remain separate notices. Changing the session, Model or watched path resets history, and late responses cannot replace the current result. Changing the session or runtime also clears Inspector Diff, Signal drafts/results and live drawers; ordinary polling preserves Diff.
 
 ## Anomalies and pending operations (experimental)
 
@@ -444,7 +470,7 @@ These queries are experimental: their result types may change before they are st
 | `snapshot-churn` | One snapshot path is published 25 times within 1000 ms; the summary counts publications without subscribers | `snapshotChurnCount` 25 |
 | `propagation-cascade` | One root operation reaches a forward causal depth of 12 or 20 Models (the last 50 root operations are checked) | `propagationDepth` 12, `propagationModelCount` 20 |
 | `wasted-evaluation-streak` | 8 consecutive commits without an output change (warning at 32) | `wastedStreakCount` 8 (warning at four times this value) |
-| `unstable-reference-churn` | 3 consecutive commits whose output is a new reference with equal content. Values that were omitted or cut by the capture limits never count, since equality cannot be proven. Neither do outputs holding, at any depth, an empty object (private fields and Symbol keys serialize as `{}`) or an accessor; a function counts as equal only when it is the same function as at the same place in the previous output | `unstableReferenceCount` 3 |
+| `unstable-reference-churn` | 3 consecutive commits whose output is a new reference with equal content. Values that were omitted or cut by the capture limits never count, since equality cannot be proven. Neither do outputs holding, at any depth, an empty object (private fields and Symbol keys serialize as `{}`), an accessor, `Unreadable`, or a `Symbol` marker; a function counts as equal only when it is the same function as at the same place in the previous output. This rule also skips sessions using a mask or capture function, and older sessions without value transformation metadata | `unstableReferenceCount` 3 |
 | `slow-evaluation` | One evaluation takes 16 ms (critical at 50 ms) | `slowEvaluationMs` 16 ms, `slowEvaluationCriticalMs` 50 ms |
 | `slow-flush-or-effect` | One flush or one Effect setup/cleanup takes 16 ms | `slowFlushMs` 16 ms |
 | `instance-growth` | 60 more instances of one Model name were created than disposed in the buffer, fewer than 10% were disposed, and (live) 60 are alive | `instanceGrowthNetCount` 60 |
@@ -541,36 +567,47 @@ Bridge hosts call them as `getFailureContext` and `getPerformanceProfile`; a bri
 
 Because the short-term ring buffer (`maxEvents`) evicts older events, rare multi-hour latency spikes and slow growth of managed entities cannot be diagnosed from the ring buffer alone. Long-term stats aggregate events inside the collector in streaming $O(1)$ memory per series.
 
-- `collector.startLongTermStats(options?)` / `collector.stopLongTermStats()` / `collector.resetLongTermStats()`: Starts, stops, or resets long-term accumulation and returns `LongTermStatsStatus`. By default `lightweightCapture: true` skips deep serialization of user values on ring-buffer events while recording to keep instrumentation overhead low (pass `lightweightCapture: false` to keep full value capture).
+- `collector.startLongTermStats(options?)`: Starts recording and returns `LongTermStatsStatus`. Default `lightweightCapture: true` skips deep serialization of user values on ring-buffer events; `false` keeps full capture.
+- `collector.stopLongTermStats()`: Stops accumulation and returns its status.
+- `collector.resetLongTermStats()`: Resets accumulation and returns its status.
 - Isolation from `collector.clear()`: `clear()` wipes only the short-term timeline ring buffer and never erases long-term stats. Events skipped while paused or filtered are counted separately in `excludedPausedCount` and `excludedFilteredCount`.
-- `collector.getLongTermStats(options?)`: Returns a `LongTermStatsReport` (`limit` defaults to 50, at most 515, which is everything a category can hold: 512 keys and the `(overflow)` buckets. Each category has one bucket, and `io` has one per kind (`future`, `resource`, `external`), so up to three). `limit` cuts only the report that is returned; `exportSession()` and the devtools-ui disk archive hold every series whatever the `limit`:
+- Excluded events still update Model, Future, resource, and transaction lifetimes, but contribute no execution counts, success counts, or duration samples for those events. `openTransactions` counts independent root transactions; joined scopes share their root's lifetime. Committing or rolling back a root does not close other independent transactions.
+- `collector.getLongTermStats(options?)`: Returns a `LongTermStatsReport` (`limit` defaults to 50, at most 515, which is everything a category can hold: 512 keys and the `(overflow)` buckets. Each category has one bucket, and `io` has one per kind (`future`, `resource`, `external`), so up to three).
+  - `limit` cuts only the report that is returned; `exportSession()` and the devtools-ui disk archive hold every series whatever the `limit`:
   - **Bounded-memory distributions (`LongTermDurationStats`)**: Fixed 32-bin logarithmic histograms (`longTermHistogramBoundsMs`, with dedicated bins for `0ms` and `<=0.1ms` timer quantization reported in `subResolutionCount`), exact `count`, `totalMs`, `sumSqMs`, `meanMs`, `stdDevMs`, `minMs`, `maxMs`, histogram-estimated `p50Ms` / `p90Ms` / `p95Ms`, and top-5 causal spike samples (`spikes` carrying `operationId` and wall-clock `wallTimeMs`).
   - **Tracked series**: Scheduler and transaction phases (`phases`: `"flush"` | `"schedule-latency"` | `"transaction-lock"`), cross-session hierarchical Model lineage keys (`ParentModel > ChildModel`) for `models`, `signals`, `slots`, and `effects`, IO/async waits (`io`: `useFuture`, `useResource`, external operations), and managed-entity leak trends (`resourceTrend`: downsampled 360-point `LongTermResourceTrendPoint[]` series covering `liveModels`, `activeConnections`, `snapshotSubscribers`, `pendingFutures`, `openResources`, and `openTransactions`; `resourceTrendSummary`: `{ sampleCount, firstWallTimeMs, lastWallTimeMs, baseline, current, peak, netDelta }`). Each category caps keys at 512 and folds excess keys into an `(overflow)` bucket so multi-day runs stay bounded.
-- `mergeLongTermStatsReports(older, newer, options?)`: Associatively merges multiple `LongTermStatsReport` snapshots across app restarts (summing histogram bins, recomputing exact mean and standard deviation, re-ranking top spikes, and summarizing combined resource trends). When the union of keys in a category exceeds 512, the series at the end of the ranking and any `(overflow)` series of the inputs are folded into the `(overflow)` bucket with the same merge arithmetic, and `status.seriesOverflow` becomes `true`, so category totals are conserved whatever the merge order. `limit` then cuts only the report that is returned.
-- **Single-writer local persistence**: `behavon-devtools-ui` (including the UI sidecar bundled in `behavon-devtools-app`) is the sole writer for `behavon-devtools/long-term-stats/<key>.jsonl` and atomic `<key>.checkpoint.json` archives under the user config directory (skipping truncated crash lines into `corruptLineCount` and pruning beyond 30 days / 200 runs), while `behavon-devtools-mcp` reads and merges live bridge reports with persisted archives in read-only mode. `<key>` comes from the session's `sessionLabel`, so the label decides the statistics file. A label of ASCII letters, digits and `._-`, at most 64 characters, is its own key. Any other label (other characters such as non-ASCII letters or spaces, leading or trailing `._-`, more than 64 characters) becomes its readable part followed by 12 hex characters of a hash of the whole label (for example `my app` → `my_app-cccdfa68ad0c`; `label-…` when no readable part is left). Without a label the key is `default`. On a case-insensitive disk (the Windows and macOS default) labels that differ only in case (`App` and `app`) share one statistics file.
+- `mergeLongTermStatsReports(older, newer, options?)`: Associatively merges multiple `LongTermStatsReport` snapshots across app restarts (summing histogram bins, recomputing exact mean and standard deviation, re-ranking top spikes, and summarizing combined resource trends).
+  - When the union of keys in a category exceeds 512, the series at the end of the ranking and any `(overflow)` series of the inputs are folded into the `(overflow)` bucket with the same merge arithmetic, and `status.seriesOverflow` becomes `true`, so category totals are conserved whatever the merge order. `limit` then cuts only the report that is returned.
+See [Devtools UI long-term stats storage](../../../packages/devtools-ui/README.md#long-term-stats-storage) for local files, compaction, retention, and label keys. MCP reads these files without writing.
 - Bridge hosts query `getLongTermStats` and send `control` actions `startLongTermStats`, `stopLongTermStats`, and `resetLongTermStats`; bridges advertise `long-term-stats-v1` in `hello.capabilities`.
 
 ## External Causality, Serialization, Query, and PQC Transport Exports
 
-- **External causality (e.g., `behavon-query`)**:
-  - `getCurrentCauseToken()`: Returns an opaque `CauseToken` for the currently active Behavon operation, or `undefined` outside an operation.
-  - `getCauseTokenForSignal(signal)`: Returns a `CauseToken` associated with a registered signal object (such as an `AbortSignal`), or `undefined` if none is recorded.
-  - `withCauseToken(token, fn)` / `withExternalCause(input, fn)`: Runs `fn` inside a causal context linked to an upstream `CauseToken` or external operation.
-  - `recordExternalEvent(event)`: Emits a structured external timeline/causality event (`source`, `eventKind`, `label`, `status`, `data`, etc.) into the active runtime inspector. Long-term stats `io` does not count `"progress"` events as completed operations or wait-time samples. An event without a status stays on the timeline only and is not counted in `io` counts or wait times; record an operation that finished in one step with `status: "completed"` and `durationMs`.
-  - `recordQaMarker(step, phase)` marks a step in the app. Use non-sensitive scenarioId, inputVersion, runId, stepId and a positive attempt number. It never enables recording. A returned token does not guarantee retention.
-  - `runQaCheckpoint({ ...step, timeoutMs: 3000 }, signal => waitForRefund(signal))` invokes the app completion check once. True, false and undefined yield passed, failed and unavailable. Cancellation and timeout yield cancelled and timeout. Handle the signal to stop underlying work. Exceptions propagate. Production without Inspector skips the callback.
-- **Serialization, schema, and query helpers**:
-  - `INSPECTION_SESSION_SCHEMA_VERSION`: Current numeric schema version written to `ExportedInspectionSession.schemaVersion`.
-  - `serializeInspectionValue(value, options?)`, `serializeInspectionValueWithIds(value, options?)`: Serializes a value to the inspection format, or returns `{ value, objectIds }` containing the path → `objectId` map.
-  - `diffInspectionValues(before, after, options?)`, `lookupInspectionPath(root, path)`: Computes structured diffs across serialized snapshots and safely extracts values by dot/index/quoted path.
-  - `inspectionBridgeProtocol`, `inspectionQueryCapabilities`: Current bridge protocol string (`"behavon-devtools-bridge/v2"`) and extended query capability identifiers.
-  - `executeInspectionQuery(collector, method, params?, options?)`: Executes a bridge RPC query directly against a collector (live or offline).
-  - `longTermHistogramBoundsMs`, `mergeLongTermStatsReports(older, newer, options?)`: Fixed histogram upper-bound array and associative multi-run `LongTermStatsReport` merger.
-- **PQC `v2` transport helpers and constants** (used by bridge clients and hosts; stripped from `dist/prod/`):
-  - `inspectionBridgePqcSuite`, `inspectionBridgeMinTokenLength`, `inspectionBridgeHandshakeTimeoutMs`: Transport suite identifier, minimum token length (`8`), and handshake timeout constants.
-  - `inspectionBridgePreAuthMaxFrameBytes`, `inspectionBridgePreAuthMaxTotalBytes`, `inspectionBridgeMaxFrameBytes`, `isInspectionBridgeProtocolString(value)`: Frame limit before authentication (64 KiB), total byte limit before authentication (129 KiB), frame limit after it (32 MiB), and a check that a value has the form `behavon-devtools-bridge/v<number>`.
-  - `validateBridgeToken(token)`, `prepareBridgeConnectUrl(url)`, `isSafeBridgeUpgradeUrl(requestUrl)`, `createBridgeHandshakeRateLimiter(options?)`: Token validation, URL `?token=` stripping (without sending `?tokenId=`; it throws a `RangeError` for an address it cannot parse, such as a relative one, and for a token shorter than 8 characters), Upgrade-time raw-token guard, and per-IP/pending handshake rate limiting.
-  - `createBridgePqcServerHandshake(token)` / `createBridgePqcClientHandshake(token)`: Server- and client-side hybrid `X25519 + ML-KEM-768 + scrypt + ChaCha20-Poly1305` handshake state machines.
-  - `DEVTOOLS_PEER_PROTOCOL_V2`, `getPeerRoleForMode(mode)`, `isPeerConnectMode(mode)`, `isPeerListenMode(mode)`: Remote PQC `v2` peer protocol identifier and mode classification helpers.
-  - `parsePeerPairingUri(uri)`, `computePeerPairingSas(peerToken)`: One-time pairing URI parser and six-digit mutual verification code calculator.
-  - `validatePeerConfig(config)`, `preparePeerConnectUrl(url, token)`, `createDevToolsPeerController(options)`: Remote PQC `v2` peer configuration validation (`ws://` or optional `wss://`), clean peer URL preparation, and forward/reverse peer connection controller.
+### External causality (e.g., `behavon-query`)
+
+- `withInspectionReason(reason, callback)`: Attaches a reason to operations during synchronous execution. Preserves the callback return value and exception, restoring the previous reason in `finally`. The callback also runs in production builds; the reason does not persist after `await`.
+- `getCurrentCauseToken()`: Returns an opaque `CauseToken` for the currently active Behavon operation, or `undefined` outside an operation.
+- `getCauseTokenForSignal(signal)`: Returns a `CauseToken` associated with a registered signal object (such as an `AbortSignal`), or `undefined` if none is recorded.
+- `withCauseToken(token, fn)` / `withExternalCause(input, fn)`: Runs `fn` inside a causal context linked to an upstream `CauseToken` or external operation.
+- `recordExternalEvent(event)`: Emits a structured external timeline/causality event (`source`, `eventKind`, `label`, `status`, `data`, etc.) into the active runtime inspector. Long-term stats `io` does not count `"progress"` events as completed operations or wait-time samples. An event without a status stays on the timeline only and is not counted in `io` counts or wait times; record an operation that finished in one step with `status: "completed"` and `durationMs`.
+- `recordQaMarker(step, phase)` marks a step in the app. Use non-sensitive scenarioId, inputVersion, runId, stepId and a positive attempt number. It never enables recording. A returned token does not guarantee retention.
+- `runQaCheckpoint({ ...step, timeoutMs: 3000 }, signal => waitForRefund(signal))` invokes the app completion check once. True, false and undefined yield passed, failed and unavailable. Cancellation and timeout yield cancelled and timeout. Handle the signal to stop underlying work. Exceptions propagate. Production without Inspector skips the callback.
+
+### Serialization, schema, and query helpers
+
+- `INSPECTION_SESSION_SCHEMA_VERSION`: Current numeric schema version written to `ExportedInspectionSession.schemaVersion`.
+- `serializeInspectionValue(value, options?)`, `serializeInspectionValueWithIds(value, options?)`: Serializes a value to the inspection format, or returns `{ value, objectIds }` containing the path → `objectId` map.
+- `diffInspectionValues(before, after, options?)`, `lookupInspectionPath(root, path)`: Computes structured diffs across serialized snapshots and safely extracts values by dot/index/quoted path.
+- `inspectionBridgeProtocol`, `inspectionQueryCapabilities`: Current bridge protocol string (`"behavon-devtools-bridge/v2"`) and extended query capability identifiers.
+- `executeInspectionQuery(collector, method, params?, options?)`: Executes a bridge RPC query directly against a collector (live or offline).
+- `longTermHistogramBoundsMs`, `mergeLongTermStatsReports(older, newer, options?)`: Fixed histogram upper-bound array and associative multi-run `LongTermStatsReport` merger.
+
+### PQC `v2` transport helpers and constants (used by bridge clients and hosts; stripped from `dist/prod/`):
+
+- `inspectionBridgePqcSuite`, `inspectionBridgeMinTokenLength`, `inspectionBridgeHandshakeTimeoutMs`: Transport suite identifier, minimum token length (`8`), and handshake timeout constants.
+- `inspectionBridgePreAuthMaxFrameBytes`, `inspectionBridgePreAuthMaxTotalBytes`, `inspectionBridgeMaxFrameBytes`, `isInspectionBridgeProtocolString(value)`: Frame limit before authentication (64 KiB), total byte limit before authentication (129 KiB), frame limit after it (32 MiB), and a check that a value has the form `behavon-devtools-bridge/v<number>`.
+- `validateBridgeToken(token)`, `prepareBridgeConnectUrl(url)`, `isSafeBridgeUpgradeUrl(requestUrl)`, `createBridgeHandshakeRateLimiter(options?)`: Token validation, URL `?token=` stripping (without sending `?tokenId=`; it throws a `RangeError` for an address it cannot parse, such as a relative one, and for a token shorter than 8 characters), Upgrade-time raw-token guard, and per-IP/pending handshake rate limiting.
+- `createBridgePqcServerHandshake(token)` / `createBridgePqcClientHandshake(token)`: Server- and client-side hybrid `X25519 + ML-KEM-768 + scrypt + ChaCha20-Poly1305` handshake state machines.
+- `DEVTOOLS_PEER_PROTOCOL_V2`, `getPeerRoleForMode(mode)`, `isPeerConnectMode(mode)`, `isPeerListenMode(mode)`: Remote PQC `v2` peer protocol identifier and mode classification helpers.
+- `parsePeerPairingUri(uri)`, `computePeerPairingSas(peerToken)`: One-time pairing URI parser and six-digit mutual verification code calculator.
+- `validatePeerConfig(config)`, `preparePeerConnectUrl(url, token)`, `createDevToolsPeerController(options)`: Remote PQC `v2` peer configuration validation (`ws://` or optional `wss://`), clean peer URL preparation, and forward/reverse peer connection controller.

@@ -4,11 +4,15 @@ An example that checks and transforms other rules using only the rewrite rules o
 
 The code is shared with the Korean example: [compiler.ts](./compiler.ts) re-exports `../../ko/rule-compiler/compiler.ts` and `../../ko/rule-compiler/encoding.ts`, and only the screen text in [compiler-view.tsx](./compiler-view.tsx) is separate.
 
+## Problem and design choice
+
+Reversing a rule may require input that was lost. Inspect rules as data terms and install only safe inverse rules into the target machine, initially at g(42). A separate compiler machine checks inversion before installing undo in the target machine. f(X) ? g(X) can restore g(42) to f(42); f(X, Y) ? g(X) is rejected because its inverse cannot determine Y.
+
 ## Learning guide
 
 <!-- catalog-meta:start (generated from catalog.ts; npm run docs:demo-guide) -->
 - **ID**: `rule-compiler` · **Tier**: Showcase · Domain theme · **Topic**: Rule rewriting and constraint solving
-- **When to read**: When treating rewrite rules as first-class terms to verify variable safety and compile inverse rules
+- **When to read**: When checking whether inversion can recover lost input and installing only inverse rules without undetermined variables
 - **Keywords**: `#Logic, constraints & PL`
 <!-- catalog-meta:end -->
 
@@ -54,7 +58,7 @@ Open 'Meta-rule safety checker & inverse compiler' in the demo app (`npm run dem
 
 1. Press 'Reverse f(X) → g(X)'. An undo rule is generated and installed, and undo appears in the target machine's rules.
 2. Press 'Step the target'. The target machine's term becomes f(42).
-3. Press 'Reverse f(X, Y) → g(X)'. Reversed, nothing says where Y comes from, so it is rejected.
+3. Press 'Reverse f(X, Y) → g(X)'. Reversed, nothing says where Y comes from, so it is rejected. The target stays f(42) and the rule list stays undo; undo-lossy is not installed.
 <!-- demo-guide:end -->
 
 ## Files

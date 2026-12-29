@@ -1,4 +1,4 @@
-# Five D3 data joins & sensor lab
+# Five D3 data join lessons
 
 ## Learning guide
 
@@ -27,25 +27,24 @@ The [model](../../d3-originals.ts) manages data and joins. [React](../../d3-orig
 | [Force-Directed Graph](https://observablehq.com/@d3/force-directed-graph) | All 77 characters and 254 relationships are included. The Model computes pair repulsion and spring forces. Positions differ from the original. The [view](../../selection-force.tsx) requests simulation steps per frame and converts drag coordinates. |
 | [Realtime Horizon Chart](https://observablehq.com/@d3/realtime-horizon-chart) | Twenty series of 964 samples update every 250 ms. Each typed array is one row here. Passing it directly to `data()` binds each sample separately. React owns the canvases. The [view](../../selection-horizon.tsx) draws 15-second ticks and restores skipped frames from model history. |
 
-The sensor exercise below is an independent integration example.
+## Learning questions and run
 
-## Run
+Run `npm run demo:en` and open `#selection-lab`. Compare the questions and expected changes in five tabs.
 
-Run `npm run demo:en` in examples and append `#selection-lab` to the URL. Three fixed sets of readings from sites A–D repeat every 1.2 seconds without a network feed.
+- Letters: ABC→BCD keeps B/C, removes A and adds D.
+- Ranking: changing 18–24→14–17 moves Alaska from rank 5 to 1.
+- Tree: toggle analytics for 35→42→35 nodes while keeping the parent.
+- Network: drag and release among 77 characters and 254 relationships.
+- Series: change bands and observe 20 rows updating every 250ms.
 
-[Model](../../selection-lab.ts) · [React](../../selection-lab-screen.tsx) · [Test](./lab.test.tsx)
-
-The model advances once per reading. React moves points, links and score bars together from their current positions over 400 ms.
-
-Rank only sites scoring at least 40. On reading two, C exits and D enters. B rises from second to first with a streak of two. North totals 140 and South 80. On reading three South totals 140 and North 60, moving the invisible attractor to the right. The network advances one fixed-alpha tick per reading.
-
-[D3 General Update Pattern](https://observablehq.com/@d3/general-update-pattern) · [Object Constancy](https://bost.ocks.org/mike/constancy/) · [Link force](https://d3js.org/d3-force/link) · [Position forces](https://d3js.org/d3-force/position)
+The [Selected site observatory](../selection-observatory/) is a separate case. [Gallery](../../selection-lab-screen.tsx) · [Screen tests](../../d3-originals-screen.test.tsx)
 
 ## Try it in the demo
 
 <!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
-Open 'Five D3 data joins & sensor lab' in the demo app (`npm run demo:en`) and try the following.
+Open 'Five D3 data join lessons' in the demo app (`npm run demo:en`) and try the following.
 
-1. Change the age bracket in Object Constancy and expand analytics in Collapsible Tree.
-2. Drag a character in Force-Directed Graph and change the band count in Realtime Horizon Chart.
+1. In General Update Pattern choose ABC then BCD: B/C keep their nodes, D enters, A leaves after 750 ms.
+2. In Object Constancy change 18–24 to 14–17: Alaska moves from rank 5 to 1. In Collapsible Tree click analytics twice: 35→42→35 nodes while the parent remains.
+3. In Force-Directed Graph drag and release a character: motion resumes among 77 characters and 254 links. In Realtime Horizon Chart set Bands to 3: Bands 3 is displayed, with 20 rows updating every 250 ms.
 <!-- demo-guide:end -->

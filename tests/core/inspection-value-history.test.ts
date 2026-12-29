@@ -46,6 +46,76 @@ function replay(outputs: unknown[]) {
 }
 
 describe("getValueHistory", () => {
+  it("records the first undefined output once in live and JSON sessions (BUG-236)", async () => {
+    const collector = createInspectionCollector();
+    const driver = createTestDriver((_input: number) => undefined, 0);
+    try {
+      driver.setInput(1);
+      await driver.step();
+      driver.setInput(2);
+      await driver.step();
+      const options = { modelId: runtimeInspector.getModelId(driver.ref), path: "output", where: { op: "==", value: null } };
+      const live = history(collector, options);
+      expect(live.rows).toHaveLength(1);
+      expect(live.scanned.commitCount).toBe(3);
+      expect(live.firstMatch).toBeUndefined();
+      const offline = createOfflineInspectionCollector(JSON.parse(JSON.stringify(collector.exportSession())));
+      expect(history(offline, options)).toEqual({ ...live, completeness: { ...live.completeness, offline: true } });
+    } finally {
+      driver.dispose();
+      collector.disconnect();
+    }
+  });
+  it("preserves undefined across JSON without duplicate unchanged rows (BUG-236)", () => {
+    for (const [value, path] of [[{ balance: undefined }, "output.balance"], [[undefined], "output[0]"], [undefined, "output"]] as const) {
+      const serialized = serializeInspectionValue(value);
+      const collector = replay([serialized, serialized, serialized]);
+      const options = { path, where: { op: "==", value: null } };
+      const result = history(collector, options);
+      expect(result.rows).toHaveLength(1);
+      expect(result.firstMatch).toBeUndefined();
+      expect(result.undecidedCommitCount).toBe(3);
+      const offline = createOfflineInspectionCollector(JSON.parse(JSON.stringify(collector.exportSession())));
+      expect(history(offline, options)).toEqual(result);
+    }
+    expect(serializeInspectionValue(undefined)).toEqual({ __behavonInspect__: "Undefined" });
+    expect(serializeInspectionValue([, undefined, null])).toEqual([
+      { __behavonInspect__: "Hole" }, { __behavonInspect__: "Undefined" }, null,
+    ]);
+    const sparse = replay([serializeInspectionValue([, undefined, null])]);
+    expect(history(sparse, { path: "output[0]" }).rows).toEqual([]);
+    expect(history(sparse, { path: "output[2]", where: { op: "==", value: null } }).firstMatch?.value).toBeNull();
+    expect(history(replay([{ balance: undefined }, { balance: undefined }])).rows).toHaveLength(1);
+  });
+
+  it("refreshes merged drops without a retained event (BUG-239)", () => {
+    const port = Behavon.createPort<{ ping: Signal<[]> }>({ ping: Behavon.SignalType() });
+    function Counter() {
+      const ping = Behavon.useCallback(() => {}, []);
+      Behavon.useSignal(port, "ping", ping);
+      Behavon.useExport(port, "ping");
+      return 1;
+    }
+    const collector = createInspectionCollector({ filter: event => !event.type.startsWith("signal-") });
+    const instance = Behavon.createModel<undefined, number, { ping: Signal<[]> }>(Counter, undefined);
+    try {
+      const options = { modelId: runtimeInspector.getModelId(instance), path: "output" };
+      instance.ping();
+      const before = history(collector, options);
+      const anomalyBefore = collector.getAnomalies({ referenceTimestamp: 100 });
+      for (let i = 0; i < 10; i++) instance.ping();
+      const after = history(collector, options);
+      expect(collector.getDrops()).toHaveLength(1);
+      expect(after.completeness.drops[0]?.count).toBe(22);
+      expect(before.completeness.drops[0]?.count).toBe(2);
+      expect(collector.getAnomalies({ referenceTimestamp: 100 }).droppedEventCount).toBe(22);
+      expect(anomalyBefore.droppedEventCount).toBe(2);
+      expect(history(collector, options)).toBe(after);
+    } finally {
+      instance.dispose();
+      collector.disconnect();
+    }
+  });
   it.each([
     { range: { fromSequence: 2 }, selected: 2 },
     { range: { toSequence: 1 }, selected: 1 },

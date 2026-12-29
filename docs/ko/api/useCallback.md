@@ -19,7 +19,7 @@ function useCallback<Callback extends Function>(callback: Callback, dependencies
 
 ## 동작
 
-- [`useSignal`](./useSignal.md)과 [`useSlot`](./useSlot.md)에는 같은 Model에서 `useCallback`으로 만든 함수만 넘길 수 있습니다.
+- [`useSignal`](./useSignal.md), [`useSlot`](./useSlot.md), [`useListen`](./useListen.md)에는 같은 Model에서 `useCallback`으로 만든 함수만 넘길 수 있습니다.
 
 ## 예제
 

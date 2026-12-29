@@ -6,6 +6,7 @@ import type { EvaluationRecord, PerformanceProfile } from "behavon/inspector";
 import { createDevToolsClientAdapter } from "../src/client/api/devtools-client.js";
 import { DiagnosticsPanel } from "../src/client/components/DiagnosticsPanel.js";
 import { ModelInspectorPanel } from "../src/client/components/ModelInspectorPanel.js";
+import { CausalityGraphPanel } from "../src/client/components/CausalityGraphPanel.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -51,6 +52,43 @@ function freshClient(active = false) {
 }
 
 describe("BUG-229 retained Hook names", () => {
+  it.each(["live", "offline"] as const)("BUG-243: %s traces prioritize graph Hook names outside the event tail", async (kind) => {
+    for (const direction of ["backward", "forward"] as const) {
+      const fetched: number[] = [];
+      const graph = {
+        rootOperationId: 1, direction, edges: [], unobservedBoundaries: [],
+        nodes: [{ operationId: 1, primaryType: "model-evaluated", modelId: 70, label: "old operation", timestamp: 1,
+          events: [{ type: "state-updated", modelId: 72, hookIndex: 0, operationId: 1, timestamp: 1 }],
+          causes: [{ kind: "state-update", operationId: 1, modelId: 71, hookIndex: 0, hookKind: "state" }],
+          directCauseOperationIds: [], directEffectOperationIds: [] }],
+      };
+      const fetchImpl: typeof fetch = async (_url, init) => {
+        if (init?.method === "GET") return Response.json({ ok: true, activeSessionId: "s", sessions: [{ sessionId: "s", runtimeId: "rt", kind, connected: true, capabilities: ["hook-sites-v1"] }] });
+        const { method, params } = JSON.parse(String(init?.body));
+        let data: unknown = { models: [], relations: [] };
+        if (method === "listModels") data = { models: [], totalCount: 0 };
+        if (method === "getEvents") data = { events: Array.from({ length: 400 }, (_, i) => ({ type: "state-updated", modelId: 100 + i, operationId: 100 + i, timestamp: 100 + i })), drops: [] };
+        if (method === "traceBackward" || method === "traceForward") data = graph;
+        if (method === "getHookSites") {
+          fetched.push(params.modelId);
+          data = { found: true, modelId: params.modelId, names: params.modelId === 71 ? ["originCounter"] : [] };
+        }
+        return Response.json({ ok: true, result: { data } });
+      };
+      const adapter = createDevToolsClientAdapter({ fetchImpl });
+      const snapshot = await adapter.fetchWorkspaceSnapshot({ tab: "causality", includeDisposed: true, causalityTarget: { operationId: 1, direction } });
+      expect(fetched.slice(0, 3)).toEqual([70, 72, 71]);
+      expect(fetched).toHaveLength(32);
+      expect(new Set(fetched).size).toBe(32);
+      const text = render(<CausalityGraphPanel graph={snapshot.causalityGraph} hookNamesByModel={snapshot.hookNamesByModel} rootOperationId={1} direction={direction} viewMode="dag" timingCompressGaps={false} selectedOperationId={1} models={[]} evaluations={[]} signals={[]} events={[]} onTraceOperation={vi.fn()} onSelectNode={vi.fn()} onViewModeChange={vi.fn()} onTimingCompressGapsChange={vi.fn()} onSelectModel={vi.fn()} />);
+      expect(text).toContain("state[0] (originCounter)");
+      const unnamed = render(<CausalityGraphPanel graph={snapshot.causalityGraph} rootOperationId={1} direction={direction} viewMode="dag" timingCompressGaps={false} selectedOperationId={1} models={[]} evaluations={[]} signals={[]} events={[]} onTraceOperation={vi.fn()} onSelectNode={vi.fn()} onViewModeChange={vi.fn()} onTimingCompressGapsChange={vi.fn()} onSelectModel={vi.fn()} />);
+      expect(unnamed).toContain("state[0]");
+      expect(unnamed).not.toContain("originCounter");
+      await adapter.fetchWorkspaceSnapshot({ tab: "causality", includeDisposed: true, causalityTarget: { operationId: 1, direction } });
+      expect(fetched.filter((id) => id === 71)).toEqual([71]);
+    }
+  });
   it("shows a profile memo Hook name on direct Diagnostics entry with a fresh client", async () => {
     const { adapter, queries } = freshClient();
     const snapshot = await adapter.fetchWorkspaceSnapshot({ includeDisposed: true, tab: "diagnostics", diagnosticsDetail: true });

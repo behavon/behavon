@@ -19,7 +19,7 @@ A function wrapping `callback`. It is a different object from the function passe
 
 ## Behavior
 
-- [`useSignal`](./useSignal.md) and [`useSlot`](./useSlot.md) accept only functions made with `useCallback` in the same Model.
+- [`useSignal`](./useSignal.md), [`useSlot`](./useSlot.md), and [`useListen`](./useListen.md) accept only functions made with `useCallback` in the same Model.
 
 ## Example
 

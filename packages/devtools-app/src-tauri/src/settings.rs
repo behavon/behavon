@@ -256,8 +256,10 @@ pub fn validate_settings(settings: &AppSettings) -> Result<(), String> {
         }
         active_ports.push(("MCP port", settings.mcp_port));
     }
-    if settings.block_after_delayed_failures < 1 || settings.block_after_permanent_failures < 1 {
-        return Err("Block counts must be at least 1.".to_string());
+    if !(1..=1_000_000).contains(&settings.block_after_delayed_failures)
+        || !(1..=1_000_000).contains(&settings.block_after_permanent_failures)
+    {
+        return Err("Block counts must be integers between 1 and 1,000,000.".to_string());
     }
     validate_peer_settings(&settings.ui_peer, settings.ui_enabled, "UI")?;
     validate_peer_settings(&settings.mcp_peer, settings.mcp_enabled, "MCP")?;
@@ -713,6 +715,31 @@ mod tests {
         assert!(parse_profile_arg(["app", "--profile", "../escape"]).is_err());
         assert!(parse_profile_arg(["app", "--profile", "a/b"]).is_err());
         assert!(parse_profile_arg(["app", "--profile", "a\\b"]).is_err());
+    }
+
+    #[test]
+    fn block_count_boundaries_preserve_file_on_invalid_save() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let original = AppSettings::default();
+        save_settings(&path, &original).unwrap();
+        let before = fs::read(&path).unwrap();
+        for delayed in [true, false] {
+            for count in [1, 1_000_000, 0, 1_000_001, u32::MAX] {
+                let mut candidate = original.clone();
+                if delayed {
+                    candidate.block_after_delayed_failures = count;
+                } else {
+                    candidate.block_after_permanent_failures = count;
+                }
+                if count == 1 || count == 1_000_000 {
+                    assert!(validate_settings(&candidate).is_ok());
+                } else {
+                    assert!(save_settings(&path, &candidate).is_err());
+                    assert_eq!(fs::read(&path).unwrap(), before);
+                }
+            }
+        }
     }
 
     // FEAT-047: the block counts live in settings.json; files without them get the defaults.

@@ -4,11 +4,15 @@ An example that writes execution strategies (`apply`, `step`, `seq`, `orElse`, `
 
 The code is shared with the Korean example: [strategy.ts](./strategy.ts) re-exports `../../ko/strategy-language/strategy.ts` and `../../ko/strategy-language/strategy-demo.ts`, and only the screen text in [strategy-view.tsx](./strategy-view.tsx) is separate.
 
+## Problem and design choice
+
+The same a ? b ? c rules can yield different results under different orders and budgets. Separate execution policy into a strategy Term and optimize it in another machine to compare results and exhaustion. Separating strategy as data changes order, repetition, and budget without changing domain rules. Preserve limit bodies because each constructor entry spends budget: limit(1, seq(skip, apply(ab))) yields exhausted: a, while removing skip and seq to get limit(1, apply(ab)) yields success: b.
+
 ## Learning guide
 
 <!-- catalog-meta:start (generated from catalog.ts; npm run docs:demo-guide) -->
 - **ID**: `strategy-language` · **Tier**: Showcase · Domain theme · **Topic**: Language implementation and verification
-- **When to read**: When building and optimizing a term-level rewrite strategy DSL with choice combinators and fuel budgets
+- **When to read**: When separating domain rules from execution policy and comparing whether strategy optimization preserves order, results, and budget exhaustion
 - **Keywords**: `#Logic, constraints & PL`
 <!-- catalog-meta:end -->
 

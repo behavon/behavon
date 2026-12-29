@@ -473,6 +473,8 @@ describe("the things to try of a demo guide", () => {
     expect(texts("ol li")).toHaveLength(laws);
     expect(button(step).disabled).toBe(true);
     const result = text("output");
+    // false | p = p; q | true = true; p & !!true = p, independently of the rewrite engine.
+    expect(result).toBe("p");
 
     // To the end reaches the same expression in one click.
     await open("boolean-simplifier");

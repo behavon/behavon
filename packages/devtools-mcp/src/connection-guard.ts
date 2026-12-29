@@ -88,7 +88,7 @@ export function defaultConnectionGuardDir(): string {
 export function parseBlockCount(value: unknown, name: string): number {
   const n = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value.trim()) : value;
   if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 1_000_000) {
-    throw new RangeError(`${name} must be an integer of at least 1`);
+    throw new RangeError(`${name} must be an integer between 1 and 1,000,000`);
   }
   return n;
 }

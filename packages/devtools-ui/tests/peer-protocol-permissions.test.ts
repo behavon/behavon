@@ -9,11 +9,13 @@ import { describe, expect, it } from "vitest";
 import Behavon, { type Model, type ModelInstance, type Signal } from "behavon";
 import {
   connectInspectionBridge,
+  createInspectionCollector,
   prepareBridgeConnectUrl,
   runtimeInspector,
   type InspectionBridgeClient,
   type InspectionBridgeQueryMethod,
   type InspectionBridgeSocket,
+  type InspectionCollector,
 } from "behavon/inspector";
 import { createDevToolsMcpHttpServer } from "../../devtools-mcp/src/index.js";
 import { createDevToolsUiServer } from "../src/server/bridge-server.js";
@@ -44,6 +46,9 @@ interface Host {
   peerListenUrl(): string;
   sessions(): readonly SessionRow[];
   query(method: InspectionBridgeQueryMethod, params: Readonly<Record<string, unknown>>, sessionId: string): Promise<unknown>;
+  queryResult(method: InspectionBridgeQueryMethod, params: Readonly<Record<string, unknown>>, sessionId: string): Promise<{ readonly session: SessionRow; readonly data: unknown }>;
+  refresh(sessionId: string): Promise<readonly SessionRow[]>;
+  registerCollector(collector: InspectionCollector): string;
   closeSession(sessionId: string): boolean;
   stop(): Promise<void>;
 }
@@ -57,6 +62,13 @@ function createHost(kind: HostKind, token: string, peer: PeerOptions): Host {
       peerListenUrl: () => server.getPeerStatus().listenUrl!,
       sessions: () => server.listSessions().sessions,
       query: async (method, params, sessionId) => (await server.query(method, params, sessionId)).data,
+      queryResult: (method, params, sessionId) => server.query(method, params, sessionId),
+      registerCollector: (collector) => server.registerCollectorSession(collector, { label: "in-process", allowPeerControl: true }).sessionId,
+      refresh: async (sessionId) => {
+        const response = await fetch(`${server.httpUrl}/api/sessions?sessionId=${encodeURIComponent(sessionId)}`, { headers: { Authorization: `Bearer ${token}` } });
+        expect(response.status).toBe(200);
+        return ((await response.json()) as { sessions: SessionRow[] }).sessions;
+      },
       closeSession: (sessionId) => server.closeSession(sessionId),
       stop: () => server.stop(),
     };
@@ -68,6 +80,12 @@ function createHost(kind: HostKind, token: string, peer: PeerOptions): Host {
     peerListenUrl: () => server.getPeerStatus().listenUrl!,
     sessions: () => server.sessionManager.listSessions(),
     query: async (method, params, sessionId) => (await server.sessionManager.query(method, params, sessionId)).data,
+    queryResult: (method, params, sessionId) => server.sessionManager.query(method, params, sessionId),
+    registerCollector: (collector) => server.sessionManager.registerCollectorSession(collector, { label: "in-process", allowPeerControl: true }).sessionId,
+    refresh: async (sessionId) => {
+      await server.sessionManager.query("ping", {}, sessionId);
+      return server.sessionManager.listSessions();
+    },
     closeSession: (sessionId) => server.sessionManager.closeSession(sessionId),
     stop: () => server.stop(),
   };
@@ -404,6 +422,42 @@ describe("REVIEW-175: what a remote peer may do", () => {
         expect((remote as { data: { ok: boolean; signal: string } }).data).toMatchObject({ ok: true, modelId: ids.modelId, signal: "inc" });
         await settle();
         expect(incRuns.count).toBe(countBefore + 1);
+      } finally {
+        await pair.close();
+      }
+    }, 30_000);
+
+    it(`BUG-242: in-process control reaches the consumer (${kindA} host, ${kindB} consumer)`, async () => {
+      const pair = await openPair(kindA, kindB, "inproc", { allowPeerControl: true, allowDispatch: false });
+      const collector = createInspectionCollector();
+      try {
+        collector.connect();
+        const id = pair.hostA.registerCollector(collector);
+        const listed = () => pair.hostB.sessions().find((s) => s.label === "in-process")?.status?.recording;
+        await waitFor(() => listed()?.state === "recording" ? true : undefined);
+        await pair.hostA.query("control", { action: "pause", expectedRevision: collector.recording!.revision }, id);
+        await waitFor(() => listed()?.state === "paused" ? true : undefined);
+        expect(listed()?.revision).toBe(collector.recording!.revision);
+      } finally {
+        collector.disconnect();
+        await pair.close();
+      }
+    }, 30_000);
+
+    it(`BUG-242: external stop then Refresh unlocks control (${kindA} host, ${kindB} consumer)`, async () => {
+      const pair = await openPair(kindA, kindB, "refresh", { allowPeerControl: true, allowDispatch: false });
+      try {
+        const { hostB, bridge, remoteId } = pair;
+        await waitFor(() => hostB.sessions().find((s) => s.sessionId === remoteId && s.capabilities?.includes("peer-control-v1") === true));
+        await hostB.query("control", controlParams(bridge, "start"), remoteId);
+        bridge.collector.disconnect();
+        const rows = await hostB.refresh(remoteId);
+        const refreshed = rows.find((s) => s.sessionId === remoteId)!;
+        expect(refreshed.status?.recording).toMatchObject({ state: "stopped", revision: bridge.collector.recording!.revision });
+        const started = await hostB.queryResult("control", { action: "start", expectedRevision: refreshed.status!.recording!.revision }, remoteId);
+        expect(started.session.status?.recording).toMatchObject({ state: "recording", revision: bridge.collector.recording!.revision });
+        const ping = await hostB.queryResult("ping", {}, remoteId);
+        expect(ping.session.status?.recording?.revision).toBe(bridge.collector.recording!.revision);
       } finally {
         await pair.close();
       }

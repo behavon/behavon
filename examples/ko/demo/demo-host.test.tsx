@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, useEffect } from "react";
@@ -29,6 +29,7 @@ function recordingCase(id: string, log: string[]): DemoCase {
     tags: ["state-derivation"],
     entryFiles: [`ko/${id}/${id}.ts`],
     tier: "basic",
+    purpose: "api",
     topic: "test",
     apis: ["useState"],
     prerequisites: [],
@@ -44,14 +45,14 @@ function recordingCase(id: string, log: string[]): DemoCase {
 }
 
 /** The lines of every source file of a case, without its tests. */
-function sourceLines(id: string): string[] {
-  const directory = join(dirname(fileURLToPath(import.meta.url)), "..", id);
-  // A bilingual case may share its Model and screen at the examples package root.
-  const shared = [`${id}.ts`, `${id}-screen.tsx`]
-    .map(name => join(directory, "..", "..", name))
-    .filter(path => existsSync(path));
+function sourceLines(item: DemoCase): string[] {
+  const directory = join(dirname(fileURLToPath(import.meta.url)), "..", item.id);
+  // Keep the existing local source check; resolve shared sources from registered paths.
+  const shared = item.entryFiles
+    .filter(name => !name.startsWith("ko/") && !name.startsWith("en/"))
+    .map(name => join(directory, "..", "..", name));
   return readdirSync(directory)
-    .filter((name) => /\.tsx?$/.test(name) && !name.includes(".test."))
+    .filter(name => /\.tsx?$/.test(name) && !name.includes(".test."))
     .map(name => join(directory, name))
     .concat(shared)
     .flatMap(path => readFileSync(path, "utf8").split(/\r?\n/));
@@ -113,12 +114,12 @@ describe("demo host", () => {
   it("disposes the active case Model when switching back to the overview screen", async () => {
     const log: string[] = [];
     const container = document.createElement("div");
-    const cases = [recordingCase("a", log)];
+    const cases = [recordingCase("counter", log)];
     const host = createDemoHost(container, cases);
     await act(async () => {
-      host.show("a");
+      host.show("counter");
     });
-    expect(log).toEqual(["create a"]);
+    expect(log).toEqual(["create counter"]);
     await act(async () => {
       host.showOverview({
         lang: "ko",
@@ -126,7 +127,7 @@ describe("demo host", () => {
         filter: { tier: "all", query: "", selectedTags: [] },
       });
     });
-    expect(log).toEqual(["create a", "unmount a", "dispose a"]);
+    expect(log).toEqual(["create counter", "unmount counter", "dispose counter"]);
     expect(container.querySelector("[data-overview]")).not.toBeNull();
     expect(container.querySelector("[data-case]")).toBeNull();
     await act(async () => host.dispose());
@@ -162,10 +163,10 @@ describe("demo guides", () => {
 
   it("quote only code that is in the case's sources", () => {
     for (const item of demoCases) {
-      const lines = sourceLines(item.id);
+      const lines = sourceLines(item);
       for (const reason of item.guide.why) {
         for (const quoted of reason.code.split("\n")) {
-          expect(lines.some((line) => line.includes(quoted.trim())), `${item.id}: ${quoted}`).toBe(true);
+          expect.soft(lines.some((line) => line.includes(quoted.trim())), `${item.id}: ${quoted}`).toBe(true);
         }
       }
     }

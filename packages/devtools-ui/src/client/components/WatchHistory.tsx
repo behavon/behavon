@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactElement } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactElement } from "react";
 import type { ModelId, OperationId, ValueHistoryOptions, ValueHistoryResult } from "behavon/inspector";
 
 export type WatchHistoryQuery = (options: ValueHistoryOptions) => Promise<ValueHistoryResult>;
@@ -29,25 +29,32 @@ export function WatchHistory({ modelId, path, query, onTraceOperation }: WatchHi
   const [error, setError] = useState<string>();
   const [result, setResult] = useState<ValueHistoryResult>();
   const [condition, setCondition] = useState<string>();
+  const [where, setWhere] = useState<ValueHistoryOptions["where"]>();
+  const requestId = useRef(0);
+  useEffect(() => () => { requestId.current += 1; }, []);
 
-  async function load(form?: HTMLFormElement) {
+  async function load(form?: HTMLFormElement, fromSequence?: number) {
+    const id = ++requestId.current;
     setError(undefined);
     setResult(undefined);
-    let where: ValueHistoryOptions["where"];
+    let nextWhere: ValueHistoryOptions["where"];
     try {
-      where = form && readCondition(form);
+      nextWhere = form ? readCondition(form) : where;
     } catch {
       setError('Enter a JSON scalar such as 0, "ready", true or null.');
       return;
     }
-    setCondition(where && `${where.op} ${JSON.stringify(where.value)}`);
+    setWhere(nextWhere);
+    setCondition(nextWhere && `${nextWhere.op} ${JSON.stringify(nextWhere.value)}`);
     setPending(true);
     try {
-      setResult(await query({ modelId, path, ...(where && { where }) }));
+      const next = await query({ modelId, path,
+        ...(nextWhere && { where: nextWhere }), ...(fromSequence !== undefined && { fromSequence }) });
+      if (id === requestId.current) setResult(next);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      if (id === requestId.current) setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
-      setPending(false);
+      if (id === requestId.current) setPending(false);
     }
   }
 
@@ -92,6 +99,10 @@ export function WatchHistory({ modelId, path, query, onTraceOperation }: WatchHi
                 {!result.completeness.complete && " · Incomplete recording"}
                 {!result.completeness.valuesCaptured && " · Values not captured"}
               </p>
+              <p>oldest · sequences {result.rows[0]?.sequence ?? "—"}–{result.rows.at(-1)?.sequence ?? "—"} · limit 200</p>
+              <button type="button" onClick={() => void load()}>First page</button>
+              <button type="button" disabled={!result.truncated || result.rows.length === 0}
+                onClick={() => void load(undefined, result.rows.at(-1)!.sequence + 1)}>Next page</button>
               {condition && (
                 <p>
                   {condition} · Undecided commits {result.undecidedCommitCount} ·{" "}

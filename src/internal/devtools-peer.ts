@@ -165,6 +165,8 @@ export interface DevToolsPeerController {
   getConfig(): DevToolsPeerConfig;
   reconfigure(next: DevToolsPeerConfig): Promise<DevToolsPeerStatus>;
   notifyLocalSessionsChanged(): void;
+  /** Update one known session without rebuilding the session inventory. */
+  notifyLocalSessionStatusChanged(sessionId: string, status: InspectionBridgeSessionStatus): void;
   listRemoteSessions(): readonly RemotePeerSessionRecord[];
   queryRemoteSession(
     localSessionId: string,
@@ -206,6 +208,13 @@ interface PeerQueryRequestMessage {
   readonly params?: Readonly<Record<string, unknown>>;
 }
 
+interface PeerSessionStatusMessage {
+  readonly protocol: typeof DEVTOOLS_PEER_PROTOCOL_V2;
+  readonly kind: "peer-session-status";
+  readonly sessionId: string;
+  readonly status: InspectionBridgeSessionStatus;
+}
+
 interface PeerQueryResponseMessage {
   readonly protocol: typeof DEVTOOLS_PEER_PROTOCOL_V2;
   readonly kind: "peer-query-response";
@@ -244,6 +253,7 @@ interface PeerPongMessage {
 type PeerInnerMessage =
   | PeerHelloMessage
   | PeerSessionsMessage
+  | PeerSessionStatusMessage
   | PeerQueryRequestMessage
   | PeerQueryResponseMessage
   | PeerCloseSessionMessage
@@ -712,6 +722,15 @@ export function createDevToolsPeerController(
       link.remoteSessions.clear();
       for (const item of msg.sessions) link.remoteSessions.set(item.sessionId, item);
       emitRemoteSessionsChanged();
+      return;
+    }
+
+    if (msg.kind === "peer-session-status") {
+      if (getPeerRoleForMode(currentConfig.mode) !== "consumer") return;
+      const previous = link.remoteSessions.get(msg.sessionId);
+      if (previous !== undefined && typeof msg.status === "object" && msg.status !== null) {
+        link.remoteSessions.set(msg.sessionId, { ...previous, status: msg.status });
+      }
       return;
     }
 
@@ -1303,6 +1322,14 @@ export function createDevToolsPeerController(
         }
       }
     },
+    notifyLocalSessionStatusChanged(sessionId, status): void {
+      if (getPeerRoleForMode(currentConfig.mode) !== "host") return;
+      for (const link of links.values()) {
+        if (link.helloComplete && link.remoteRole === "consumer") {
+          sendEncrypted(link, { protocol: DEVTOOLS_PEER_PROTOCOL_V2, kind: "peer-session-status", sessionId, status });
+        }
+      }
+    },
     listRemoteSessions(): readonly RemotePeerSessionRecord[] {
       return Object.freeze(collectRemoteSessions());
     },
@@ -1315,7 +1342,7 @@ export function createDevToolsPeerController(
       if (found === undefined) {
         throw new Error(`Remote session '${localSessionId}' is not connected`);
       }
-      return sendPeerRpc(found.link, (requestId) => ({
+      const result = await sendPeerRpc(found.link, (requestId) => ({
         protocol: DEVTOOLS_PEER_PROTOCOL_V2,
         kind: "peer-query-request",
         requestId,
@@ -1323,6 +1350,14 @@ export function createDevToolsPeerController(
         method,
         params,
       }));
+      // Also recover from older hosts which do not push status changes on ping.
+      if ((method === "ping" || method === "control") && typeof result === "object" && result !== null) {
+        const previous = found.link.remoteSessions.get(found.remoteSessionId);
+        if (previous !== undefined) {
+          found.link.remoteSessions.set(found.remoteSessionId, { ...previous, status: result as InspectionBridgeSessionStatus });
+        }
+      }
+      return result;
     },
     async closeRemoteSession(localSessionId: string): Promise<boolean> {
       const found = findLinkForRemoteSession(localSessionId);

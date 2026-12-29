@@ -31,9 +31,9 @@ Manages members and tasks separately, and makes the selected member the assignee
 <!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
 Open 'Team board' in the demo app (`npm run demo:en`) and try the following.
 
-1. Click a member. The add button changes to 'Add for Kim'. Once someone is picked you cannot go back to nobody.
-2. Type a task and add it.
-3. Tick it and the progress below changes.
+1. Click Kim. The add button changes to 'Add for Kim'. Once someone is picked you cannot go back to nobody.
+2. Type a task and add it: one task assigned to Kim appears, progress 0/1 done (0%).
+3. Tick it: progress becomes 1/1 done (100%).
 4. Reload from server goes back to the list stored on the server. Ticks are not stored there, so they are all cleared.
 <!-- demo-guide:end -->
 

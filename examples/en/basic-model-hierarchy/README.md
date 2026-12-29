@@ -22,9 +22,9 @@ A parent Model (`PriceCalculator`) observes a child Model (`TaxRate`) via `useMo
 <!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
 Open 'Basic: Child Model observation (useModel)' in the demo app (`npm run demo:en`) and try the following.
 
-1. Click 'Base price +50' to recompute the total from parent state.
-2. Click 'Base rate 20%' so the parent updates the child's input via setChildRate.
-3. Click 'Surcharge +1%' on the child to watch its output change propagate upward to the parent.
+1. Click 'Base price +50': base price 150 at 10% gives total 165.
+2. Click 'Base rate 20%': the child receives 20 and the parent total becomes 180.
+3. Click 'Surcharge +1%': the child effective rate becomes 21 and the parent total becomes 181.5.
 <!-- demo-guide:end -->
 
 ## Files

@@ -29,8 +29,8 @@
 <!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
 데모 앱(`npm run demo:ko`)에서 '카운터' 사례를 열고 다음을 해 봅니다.
 
-1. +1과 -1을 눌러 숫자를 바꿉니다.
-2. +5를 누르면 한 번에 5가 오릅니다.
+1. +1을 누르면 0에서 1, -1을 누르면 다시 0이 됩니다.
+2. +5를 누르면 0에서 5가 됩니다.
 3. 초기화를 누르면 처음 값 0으로 돌아갑니다.
 <!-- demo-guide:end -->
 

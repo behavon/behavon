@@ -1,10 +1,10 @@
-# D3 데이터 조인 5종과 관측소
+# D3 데이터 조인 5종 학습
 
 ## 학습 가이드
 
 <!-- catalog-meta:start (generated from catalog.ts; npm run docs:demo-guide) -->
 - **ID**: `selection-lab` · **분류**: Integrated · 간단한 통합 · **주제**: 상태와 화면
-- **언제 보는가**: D3 대표 시각화 5종(문자·순위·트리·포스 그래프·호라이즌 차트)과 실시간 전환을 React+useSelection으로 구현할 때
+- **언제 보는가**: D3 대표 시각화 5종(문자·순위·트리·포스 그래프·호라이즌 차트)을 React+useSelection으로 학습할 때
 - **테마 키워드**: `#데이터 시각화·D3 조인` `#React 화면 연결`
 <!-- catalog-meta:end -->
 
@@ -27,25 +27,24 @@
 | [Force-Directed Graph](https://observablehq.com/@d3/force-directed-graph) | Les Misérables의 77명과 254개 관계를 모두 표시합니다. Model이 인물 간 반발력과 연결선을 따라 작용하는 힘을 계산합니다. 원본과 좌표는 다릅니다. [뷰](../../selection-force.tsx)가 프레임마다 물리 계산을 요청하고 드래그 좌표를 변환합니다. |
 | [Realtime Horizon Chart](https://observablehq.com/@d3/realtime-horizon-chart) | 20개 행에 각 964개 표본을 두고 250ms마다 갱신합니다. TypedArray는 행의 datum입니다. TypedArray를 `data()`에 직접 넘기면 각 표본이 개별 대상이 됩니다. Canvas는 React가 관리하고 [뷰](../../selection-horizon.tsx)가 15초 간격 눈금을 그리고 갱신을 건너뛰면 모델의 이력으로 복원합니다. |
 
-아래의 관측소는 별도로 만든 통합 실습입니다.
+## 학습 질문과 실행
 
-## 실행 방법
+`npm run demo:ko` 후 `#selection-lab`을 엽니다. 다섯 탭의 질문과 예상 변화를 비교합니다.
 
-examples에서 `npm run demo:ko` 실행 후 주소 끝에 `#selection-lab`을 붙입니다. A–D 네 지점의 고정된 관측 세 세트를 1.2초마다 반복합니다. 실제 외부 데이터 연결은 없습니다.
+- 문자: ABC→BCD에서 B/C 유지, A 이탈, D 진입을 확인합니다.
+- 순위: 연령 18–24→14–17에서 Alaska 5위→1위를 확인합니다.
+- 트리: analytics를 클릭해 35→42→35개와 부모 유지를 확인합니다.
+- 관계망: 77명·254개 관계에서 드래그 후 해제해 움직임을 확인합니다.
+- 시계열: 밴드 수를 바꾸고 20행의 250ms 갱신을 확인합니다.
 
-[Model](../../selection-lab.ts) · [React](../../selection-lab-screen.tsx) · [Test](./lab.test.tsx)
-
-관측마다 모델이 한 번 계산합니다. React는 현재 표시 위치에서 다음 위치까지 점·간선·점수 막대를 400ms 동안 함께 움직입니다.
-
-40점 이상만 남기고 정렬합니다. 두 번째 관측에서 C는 빠지고 D가 들어옵니다. B는 2위에서 1위로 올라가며 연속 횟수가 2가 됩니다. 북부 140, 남부 80입니다. 세 번째에는 남부 140, 북부 60으로 바뀌어 보이지 않는 인력 중심이 오른쪽으로 이동합니다. 네트워크는 고정 강도에서 관측마다 한 단계씩 계산합니다.
-
-[D3 General Update Pattern](https://observablehq.com/@d3/general-update-pattern) · [Object Constancy](https://bost.ocks.org/mike/constancy/) · [Link force](https://d3js.org/d3-force/link) · [Position forces](https://d3js.org/d3-force/position)
+[선택 지점 관측소](../selection-observatory/)는 별도 사례입니다. [React 갤러리](../../selection-lab-screen.tsx) · [화면 테스트](../../d3-originals-screen.test.tsx)
 
 ## 데모에서 해 볼 것
 
 <!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
-데모 앱(`npm run demo:ko`)에서 'D3 데이터 조인 5종과 관측소' 사례를 열고 다음을 해 봅니다.
+데모 앱(`npm run demo:ko`)에서 'D3 데이터 조인 5종 학습' 사례를 열고 다음을 해 봅니다.
 
-1. Object Constancy의 연령을 바꾸고 Collapsible Tree에서 analytics를 펼칩니다.
-2. Force-Directed Graph에서 인물을 드래그하고 Realtime Horizon Chart의 밴드 수를 바꿉니다.
+1. General Update Pattern에서 ABC 뒤 BCD를 누르면 B/C 노드 유지, D 추가, 750ms 뒤 A 제거를 확인합니다.
+2. Object Constancy에서 18–24를 14–17로 바꾸면 Alaska가 5위에서 1위로 이동합니다. Collapsible Tree에서 analytics를 두 번 누르면 부모를 유지하며 노드 수가 35→42→35로 바뀝니다.
+3. Force-Directed Graph의 77명·254개 관계에서 인물을 드래그한 뒤 놓으면 물리 이동이 재개됩니다. Realtime Horizon Chart에서 밴드를 3으로 바꾸면 Bands 3 표시와 20행의 250ms 갱신을 확인합니다.
 <!-- demo-guide:end -->

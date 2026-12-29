@@ -23,6 +23,8 @@ function diagnostic(file, ruleId, messageId, line, column) {
 }
 
 const expectedInvalidDiagnostics = [
+  ...[8, 9, 11, 13, 14].map(line =>
+    diagnostic("selection-dimension.ts", evaluationPurityRule, "evaluationOperation", line, 3)),
   ...[6, 8, 15, 18, 20, 25, 29, 31].map((line) =>
     diagnostic("transaction-atomic.ts", atomicBodyReturnRule, "missing", line, 33)),
   diagnostic("transaction-atomic.ts", atomicBodyReturnRule, "bare", 11, 51),

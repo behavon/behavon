@@ -107,6 +107,8 @@ function observe(raw: unknown, keys: readonly (string | number)[], transformed: 
     const key = keys[index];
     if (isInspectionSentinel(current)) {
       const marker = current as Record<string, unknown>;
+      if (marker.__behavonInspect__ === "Hole") return { status: "missing" };
+      if (marker.__behavonInspect__ === "Undefined" && key !== undefined) return { status: "missing" };
       if (marker.__behavonInspect__ === "Omitted") return { status: "omitted" };
       if (marker.__behavonInspect__ === "TypedArray" && typeof key === "number") {
         if (typeof marker.length === "number" && key >= marker.length) return { status: "missing" };
@@ -206,8 +208,10 @@ function scan(collector: InspectionCollector, options: ReturnType<typeof validat
       ? observe(event[root], keys, transformed) : { status: "unsupported" };
     if (current.status === "omitted") valuesCaptured = false;
     recordedCommitCount++;
+    const initialUndefined = creationRecorded && recordedCommitCount === 1 &&
+      isInspectionSentinel(event.previousOutput) && event.previousOutput.__behavonInspect__ === "Undefined";
     const previous = root === "input" ? previousInput :
-      event.previousOutput === undefined ? undefined : observe(event.previousOutput, keys, transformed);
+      !Object.hasOwn(event, "previousOutput") || initialUndefined ? undefined : observe(event.previousOutput, keys, transformed);
     const objectIds = event.objectIds;
     const previousIds = root === "input" ? previousInputIds : objectIds;
     if (root === "input") {
@@ -234,7 +238,7 @@ function scan(collector: InspectionCollector, options: ReturnType<typeof validat
     if (root === "output" && !event.outputChanged && current.status !== "cut" && current.status !== "unsupported") return;
     if (current.status === previous?.status && current.status !== "cut") {
       if (current.status === "missing" || (current.status === "value" && current.value === previous.value)) return;
-      if (current.status === "unsupported" && current.raw !== undefined && equal(current.raw, previous.raw, [...keys], at => {
+      if (current.status === "unsupported" && Object.hasOwn(current, "raw") && Object.hasOwn(previous, "raw") && equal(current.raw, previous.raw, [...keys], at => {
         const id = objectIds?.[at.reduce<string>(joinInspectionPath, root)];
         const previousRoot = root === "input" ? "input" : "previousOutput";
         return id !== undefined && id === previousIds?.[at.reduce<string>(joinInspectionPath, previousRoot)];

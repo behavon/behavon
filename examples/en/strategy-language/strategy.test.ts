@@ -92,6 +92,10 @@ describe("Rewriting Strategy DSL (en)", () => {
 
     const limited = sLimit(1, sSeq(sSkip(), sApply("ab")));
     expect(optimizeStrategy(limited)).toEqual(limited);
+    // Removing skip also removes the seq entry, so apply fits in the budget.
+    expect(runStrategy([rl("ab", "a", "b")], "a", sLimit(1, sApply("ab")))).toEqual({
+      status: "success", term: "b", appliedCount: 1,
+    });
     expect(runStrategy([rl("ab", "a", "b")], "a", limited)).toEqual({
       status: "exhausted",
       term: "a",

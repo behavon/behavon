@@ -1,5 +1,41 @@
 # 시간 Model · `behavon/time`
 
+절대 시각으로 예약하거나 일정 주기로 Signal을 발행하는 Model입니다.
+
+```ts
+interface Scheduler {
+  now(): number
+  scheduleAt(dueAt: number, callback: () => void): () => void
+}
+interface DeadlinePort {
+  armAt: Signal<readonly [number]>
+  cancel: Signal<readonly []>
+  expired: Signal<readonly [{ dueAt: number; now: number }]>
+}
+interface HeartbeatPort {
+  start: Signal<readonly []>
+  stop: Signal<readonly []>
+  tick: Signal<readonly [{ scheduledAt: number; sequence: number; now: number }]>
+}
+const Deadline: Model<{ scheduler?: Scheduler }, undefined, DeadlinePort>
+const Heartbeat: Model<{ intervalMs: number; scheduler?: Scheduler }, undefined, HeartbeatPort>
+```
+
+## 인자
+
+- `Deadline`: `{ scheduler? }`를 입력합니다. `armAt(dueAt)`의 `dueAt`은 같은 시계의 유한한 절대 시각입니다.
+- `Heartbeat`: `{ intervalMs, scheduler? }`를 입력합니다. `intervalMs`는 양의 유한한 밀리초입니다.
+- `scheduler`: 생략하면 `performance.now()` 기반 시계를 사용합니다. `now()`는 유한한 밀리초를 반환하고 역행하지 않아야 합니다. `scheduleAt`은 콜백을 비동기로 예약하고 예약을 해제하는 취소 함수를 반환합니다.
+
+## 반환값
+
+두 Model의 출력은 `undefined`입니다. `createModel`이 반환하는 참조는 각각 `DeadlinePort`와 `HeartbeatPort`의 Signal을 공개합니다.
+
+- `DeadlinePort`: `armAt`·`cancel`로 예약을 제어하고 `expired`에서 `{ dueAt, now }`를 받습니다.
+- `HeartbeatPort`: `start`·`stop`으로 주기를 제어하고 `tick`에서 `{ scheduledAt, sequence, now }`를 받습니다.
+
+## 동작
+
 `Heartbeat`는 `intervalMs`로 생성하고 `start()`와 `stop()`으로 제어합니다. 지연되면 가장 최근 `tick`만 보냅니다. `Deadline`은 `armAt(dueAt)`로 재예약하며 `cancel()`로 취소합니다. 지난 기한도 비동기로 `expired`를 보냅니다. 기본 시각은 `performance.now()`의 밀리초입니다. 사용자 `scheduler`는 같은 시계의 `now()`와 취소 함수를 반환하는 비동기 `scheduleAt`을 제공합니다. 규칙에도 같은 시계를 [`useRules`의 `options.clock`](./useRules.md#인자)으로 넘기세요.
 
 두 Model은 `behavon/time`에서 이름으로 가져옵니다. 기본 시계로 3초 뒤에 만료하려면 `timer.armAt(performance.now() + 3000)`을 호출하세요. `dueAt`은 같은 시계의 절대 시각입니다. `Date.now()`는 기준점이 다릅니다.

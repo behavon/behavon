@@ -6,6 +6,8 @@ Behavon 및 `behavon-query`를 위한 독립 실행형 웹 인스펙터 UI 및 H
 
 ## 설치
 
+Causality는 라이브·오프라인 모두 최근 이벤트보다 그래프 노드·이벤트·원인의 Hook 이름을 우선 조회합니다. 스냅샷당 캐시에 없는 Model을 최대 32개 조회하며 보존된 이름이 없으면 Hook 번호만 표시합니다. Refresh는 선택한 원격 세션도 ping하여 다음 제어에 쓸 기록 revision을 갱신합니다. 최신 피어는 단일 세션 상태 변경을 전파하며 구버전 소비자는 Refresh 복구를 위해 업그레이드가 필요할 수 있습니다.
+
 ```sh
 npm install -D behavon-devtools-ui
 ```
@@ -47,8 +49,8 @@ if (import.meta.env.DEV) {
 | `--exit-on-stdin-eof` | stdin이 닫히면 종료(고아 사이드카 프로세스 방지용) |
 | `--server-name <name>` | 로그와 프로토콜 불일치 안내에 표시되는 서버 이름 지정 |
 | `--peer-role <host\|consumer>` | PQC `v2` 원격 피어 전송 활성화(`host`: 로컬 세션 공유, `consumer`: 원격 세션 조회) |
-| `--peer-listen <[host:]port>` | 피어 WebSocket 리스너 바인드(`host-listen` 또는 `consumer-listen`, 예: `0.0.0.0:9230`) |
-| `--peer-connect <ws://...>` | 원격 피어 WebSocket URL로 아웃바운드 연결(`host-reverse` 또는 `consumer-connect`, 예: `ws://host:9230/peer`) |
+| `--peer-listen <[host:]port>` | 피어 WebSocket 리스너 바인드(`host-listen` 또는 `consumer-listen`, 예: `0.0.0.0:9231`); 기본 포트 9231 |
+| `--peer-connect <ws://...>` | 원격 피어 WebSocket URL로 아웃바운드 연결(`host-reverse` 또는 `consumer-connect`, 예: `ws://host:9231/peer`); 상대 리스너의 실제 포트 사용 |
 | `--peer-token <secret>` | PQC `v2` 피어 공유 사전키(8자 이상, `BEHAVON_DEVTOOLS_PEER_TOKEN` 환경변수도 지원) |
 | `--peer-pair` | `--peer-listen`과 함께: 상대 피어에 넣을 일회용 페어링 URI(5분 유효)를 출력합니다. 리스너는 토큰 없이 시작할 수 있고, 페어링이 토큰을 발급합니다 |
 | `--peer-await-pairing` | `--peer-listen`과 함께: 저장된 토큰 없이 리스너를 띄우고 로컬 HTTP API(`POST /api/peer/pair/start`)를 통한 페어링 제안 생성을 대기합니다 |
@@ -56,8 +58,8 @@ if (import.meta.env.DEV) {
 | `--peer-pair-uri <uri>` | URI의 리스너와 페어링하고, 발급된 키를 저장한 뒤 접속합니다(`host`는 역방향 접속, `consumer`는 접속) |
 | `--peer-forget` | 주어진 `--peer-listen` 또는 `--peer-connect` 주소의 저장된 키를 지우고 종료합니다 |
 | `--peer-label <label>` | 원격 측에 표시할 이 피어 노드의 라벨 |
-| `--block-after-delayed <n>` | IP를 차단 목록에 올리기까지 연달아 허용하는 지연 차단 대상 실패(틀린 토큰, 다른 버전, 시간 초과) 횟수(기본 3) |
-| `--block-after-permanent <n>` | IP를 차단 목록에 올리는 영구 차단 대상 실패(Behavon 형식이 아닌 데이터) 횟수(기본 1) |
+| `--block-after-delayed <n>` | IP를 차단 목록에 올리기까지 연달아 허용하는 지연 차단 대상 실패(틀린 토큰, 다른 버전, 시간 초과) 횟수(기본 3); 1~1,000,000의 정수 |
+| `--block-after-permanent <n>` | IP를 차단 목록에 올리는 영구 차단 대상 실패(Behavon 형식이 아닌 데이터) 횟수(기본 1); 1~1,000,000의 정수 |
 
 표에 없는 인자와 값이 빠진 옵션은 stderr에 그 인자를 적고 종료 코드 1로 끝납니다. `--`로 시작하는 값은 `--opt=value` 꼴로 넘깁니다(토큰은 `BEHAVON_DEVTOOLS_TOKEN`으로도 넘길 수 있습니다).
 
@@ -85,6 +87,10 @@ try {
 같은 프로세스의 수집기는 `server.registerCollectorSession(collector, { label })`로 등록합니다. 이 세션은 이후 기록도 보여 주고 기록 제어도 받습니다. `server.loadOfflineSession(session, label)`은 내보낸 시점의 데이터를 읽기 전용으로 보여 줍니다. 서버를 멈춰도 등록한 수집기는 계속 기록하므로, 다 쓴 뒤 `collector.disconnect()`를 직접 호출하세요.
 
 장기 통계 파일을 직접 다룰 때는 `createLongTermStatsStore({ statsDir })`를 씁니다. `statsDir`를 생략하면 `defaultLongTermStatsDir()`(사용자 설정 폴더의 `behavon-devtools/long-term-stats`)를 씁니다. 실행 중인 UI 서버도 기본으로 이 폴더에 쓰므로, 따로 기록하려면 다른 폴더를 지정하세요. 파일 이름은 라벨로 만든 키를 쓴 `<키>.jsonl`과 `<키>.checkpoint.json`이며, 키는 `sanitizeStatsStorageKey(label)`로 확인합니다. 라벨이 없으면 `default`입니다. `recordLiveSnapshot()`을 기다리지 않고 호출했다면 종료 전에 `await store.flushAll()`로 남은 쓰기를 기다리세요.
+
+## 장기 통계 저장
+
+**단일 기록자 로컬 파일 영속화**: `behavon-devtools-ui`(및 `behavon-devtools-app`의 내장 UI 사이드카)는 세션별 보고서를 사용자 설정 폴더 아래 `behavon-devtools/long-term-stats/<key>.jsonl`과 원자적 체크포인트 `<key>.checkpoint.json`에 단독으로 기록·압축하며(손상된 마지막 줄은 건너뛰고 `corruptLineCount`에 표시, 30일·200회 보존), `behavon-devtools-mcp`는 라이브 브리지와 디스크 기록을 읽기 전용으로 병합해 조회합니다. `<key>`는 세션의 `sessionLabel`에서 정해지므로 라벨이 통계 파일을 가릅니다. 영문·숫자와 `._-`만으로 된 64자 이하 라벨은 그대로 키가 되고, 그 밖의 라벨(한글·공백 등 다른 문자, 양끝의 `._-`, 64자 초과)은 읽을 수 있는 부분 뒤에 라벨 전체의 해시 12자를 붙인 키가 됩니다(예: `app-주문` → `app-b81461520427`, 읽을 수 있는 부분이 없으면 `label-…`). 라벨이 없으면 `default`입니다. 대소문자를 구분하지 않는 디스크(Windows·macOS 기본값)에서는 대소문자만 다른 라벨(`App`과 `app`)이 한 통계 파일을 씁니다.
 
 ## 알아 둘 것
 

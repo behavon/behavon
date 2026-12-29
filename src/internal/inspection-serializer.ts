@@ -14,6 +14,8 @@ const DEFAULT_LIVE_INSPECT_LIMIT = 50;
 const MAX_LIVE_INSPECT_LIMIT = 200;
 
 const UNREADABLE = Object.freeze({ __behavonInspect__: "Unreadable" });
+const UNDEFINED = Object.freeze({ __behavonInspect__: "Undefined" });
+const HOLE = Object.freeze({ __behavonInspect__: "Hole" });
 
 // Built-ins are read through these captured functions, so a subclass override or accessor on the value never runs.
 const mapEntries = Map.prototype.entries;
@@ -173,7 +175,8 @@ export function serializeInspectionValueWithIdsInternal(
     }
     const wasMasked = applyMask && !Object.is(value, rawValue);
 
-    if (value === null || value === undefined || typeof value === "boolean") return value;
+    if (value === undefined) return UNDEFINED;
+    if (value === null || typeof value === "boolean") return value;
     if (typeof value === "number") {
       if (Number.isNaN(value)) return Object.freeze({ __behavonInspect__: "Number", value: "NaN" });
       if (!Number.isFinite(value)) {
@@ -334,7 +337,7 @@ export function serializeInspectionValueWithIdsInternal(
               continue;
             }
             if (descriptor === undefined) {
-              items.push(undefined);
+              items.push(HOLE);
             } else if (!("value" in descriptor)) {
               items.push(Object.freeze({ __behavonInspect__: "Getter" }));
             } else {

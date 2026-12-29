@@ -4,6 +4,7 @@ import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   DiagnosticsSummary,
+  DispatchSignalResult,
   ModelInspection,
   RecordedModelSummary,
   SignalInvocationRecord,
@@ -13,11 +14,13 @@ import { DiagnosticsPanel } from "../src/client/components/DiagnosticsPanel.js";
 import { ModelInspectorPanel } from "../src/client/components/ModelInspectorPanel.js";
 import { TimelinePanel } from "../src/client/components/TimelinePanel.js";
 import type { WatchHistoryQuery } from "../src/client/components/WatchHistory.js";
+import { WatchHistory } from "../src/client/components/WatchHistory.js";
 import { layoutSessionTimeline } from "../src/client/layout/session-timeline-layout.js";
 import { collectSearchMatchPaths } from "../src/client/components/ValueTreeView.js";
 
 let mountedRoot: ReturnType<typeof createRoot> | null = null;
 let mountedContainer: HTMLDivElement | null = null;
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 afterEach(() => {
   if (mountedRoot !== null) {
@@ -44,6 +47,128 @@ function mount(element: React.ReactElement): HTMLDivElement {
 }
 
 describe("DevTools UI FEAT-008..016", () => {
+  it("BUG-245: session changes reset diff and drawers while polls retain diff", async () => {
+    const dispatch = Promise.withResolvers<DispatchSignalResult>();
+    const render = (session: string, count: number) => <ModelInspectorPanel
+      historySessionId={session}
+      detail={{ found: true, live: true, model: {
+        id: 1, name: "Counter", status: "active", createdAt: 1, evaluationCount: count, commitCount: count,
+        scheduled: false, evaluating: false, hasTerminalError: false, input: null, queuedInputCount: 0,
+        output: { count }, objectIds: { output: 1 }, hooks: [],
+        ports: { endpoints: [{ name: "go", signalRegistrations: 1, slotRegistrations: 0, exported: true }], snapshots: [] }, observerModelIds: [],
+      } }} evaluations={[]} onSelectModel={() => {}} onTraceOperation={() => {}}
+      canDispatch onDispatchSignal={() => dispatch.promise}
+      onInspectObject={async () => { throw new Error("old session error"); }} />;
+    const container = mount(render("A", 1));
+    act(() => mountedRoot!.render(render("A", 2)));
+    expect(container.querySelector('[data-testid="toggle-diff-btn"]')?.textContent).toContain("Diff (1)");
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="live-handle-1"]')!.click());
+    expect(container.textContent).toContain("old session error");
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="dispatch-row-go"] button')!.click());
+    expect(container.textContent).toContain("Dispatching…");
+    act(() => mountedRoot!.render(render("B", 3)));
+    expect(container.querySelector('[data-testid="toggle-diff-btn"]')?.textContent).toContain("Diff (0)");
+    expect(container.textContent).not.toContain("old session error");
+    await act(async () => dispatch.resolve({ ok: true, modelId: 1, signal: "go", operationId: 99 }));
+    expect(container.textContent).not.toContain("Trace Impact");
+    expect(container.textContent).not.toContain("Dispatching…");
+    act(() => mountedRoot!.render(render("B", 4)));
+    act(() => mountedRoot!.render(render("B", 4)));
+    expect(container.querySelector('[data-testid="toggle-diff-btn"]')?.textContent).toContain("Diff (1)");
+    act(() => mountedRoot!.render(render("A", 2)));
+    expect(container.querySelector('[data-testid="toggle-diff-btn"]')?.textContent).toContain("Diff (0)");
+  });
+
+  it("REVIEW-205: replaces history pages without skipping change 201 and resets the range on Apply", async () => {
+    const query: WatchHistoryQuery = async ({ fromSequence = 1 }) => ({
+      modelId: 1, modelName: "Account", path: "output.balance",
+      rows: Array.from({ length: fromSequence === 1 ? 200 : fromSequence === 201 ? 1 : 0 }, (_, i) => ({
+        sequence: fromSequence + i, operationId: fromSequence + i, timestamp: i, evaluationOperationId: fromSequence + i,
+        previous: i, value: i + 1, status: "value" as const,
+      })),
+      matchingRowCount: fromSequence === 1 ? 201 : fromSequence === 201 ? 1 : 0,
+      truncated: fromSequence === 1, undecidedCommitCount: 0,
+      scanned: { commitCount: 201, firstSequence: fromSequence, lastSequence: 201 },
+      completeness: { complete: true, drops: [], recordingIntervals: [], valuesCaptured: true, offline: false },
+    });
+    const container = mount(<WatchHistory modelId={1} path="output.balance" query={query} onTraceOperation={() => {}} />);
+    const click = async (label: string) => {
+      const button = [...container.querySelectorAll("button")].find((b) => b.textContent === label);
+      expect(button, label).toBeDefined();
+      await act(async () => button!.click());
+    };
+    await click("History");
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(200);
+    await click("Next page");
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(container.querySelector("tbody")?.textContent).toContain("#201");
+    expect(container.textContent).toContain("oldest · sequences 201–201");
+    expect([...container.querySelectorAll("button")].find((b) => b.textContent === "Next page")?.disabled).toBe(true);
+    await click("First page");
+    await click("Next page");
+    await click("Apply");
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(200);
+  });
+
+  it("REVIEW-205: ignores reversed responses, keeps the condition on the next page and handles an empty end", async () => {
+    const response = (sequence?: number, truncated = false): ValueHistoryResult => ({
+      modelId: 1, modelName: "Account", path: "output.balance",
+      rows: sequence === undefined ? [] : [{ sequence, operationId: sequence, timestamp: 1, evaluationOperationId: sequence, previous: 0, value: sequence, status: "value" }],
+      matchingRowCount: truncated ? 201 : sequence === undefined ? 0 : 1, truncated, undecidedCommitCount: 0,
+      scanned: { commitCount: 201 },
+      completeness: { complete: false, drops: [], recordingIntervals: [], valuesCaptured: true, offline: false },
+    });
+    const old = Promise.withResolvers<ValueHistoryResult>();
+    const current = Promise.withResolvers<ValueHistoryResult>();
+    let calls = 0;
+    const query: WatchHistoryQuery = async (options) => {
+      if (++calls === 1) return old.promise;
+      if (calls === 2) return current.promise;
+      // A wrong cursor or lost condition would return the original page again.
+      return options.fromSequence === 201 && options.where?.value === 0 ? response() : response(200, true);
+    };
+    const container = mount(<WatchHistory modelId={1} path="output.balance" query={query} onTraceOperation={() => {}} />);
+    await act(async () => container.querySelector<HTMLButtonElement>("button")!.click());
+    container.querySelector("select")!.value = ">";
+    container.querySelector("input")!.value = "0";
+    await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    await act(async () => current.resolve(response(200, true)));
+    await act(async () => old.resolve(response(1)));
+    expect(container.querySelector("tbody")?.textContent).toContain("#200");
+    expect(container.querySelector("tbody")?.textContent).not.toContain("#1");
+    await act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Next page")!.click());
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(0);
+    expect(container.textContent).toContain("Incomplete recording");
+    expect([...container.querySelectorAll("button")].find((b) => b.textContent === "Next page")?.disabled).toBe(true);
+  });
+
+  it("BUG-245/REVIEW-205: a late history page cannot replace the new session's history", async () => {
+    const old = Promise.withResolvers<ValueHistoryResult>();
+    const result = (sequence: number): ValueHistoryResult => ({
+      modelId: 1, modelName: "Account", path: "output.balance",
+      rows: [{ sequence, operationId: sequence, timestamp: 1, evaluationOperationId: sequence, previous: 0, value: sequence, status: "value" }],
+      matchingRowCount: 1, truncated: false, undecidedCommitCount: 0, scanned: { commitCount: 1 },
+      completeness: { complete: true, drops: [], recordingIntervals: [], valuesCaptured: true, offline: false },
+    });
+    const render = (session: string) => <ModelInspectorPanel historySessionId={session}
+      detail={{ found: true, live: true, model: {
+        id: 1, name: "Account", status: "active", createdAt: 1, evaluationCount: 1, commitCount: 1,
+        scheduled: false, evaluating: false, hasTerminalError: false, input: null, queuedInputCount: 0,
+        output: { balance: 0 }, hooks: [], ports: { endpoints: [], snapshots: [] }, observerModelIds: [],
+      } }} evaluations={[]} watchedPaths={["output.balance"]} onToggleWatch={() => {}}
+      onValueHistory={session === "A" ? () => old.promise : async () => result(201)}
+      onSelectModel={() => {}} onTraceOperation={() => {}} />;
+    const container = mount(render("A"));
+    const open = () => act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === "History")!.click());
+    await open();
+    act(() => mountedRoot!.render(render("B")));
+    expect(container.querySelector(".watch-history")).toBeNull();
+    await open();
+    await act(async () => old.resolve(result(1)));
+    expect(container.querySelector("tbody")?.textContent).toContain("#201");
+    expect(container.querySelector("tbody")?.textContent).not.toContain("#1");
+  });
+
   it("FEAT-055: Watch history queries on demand, reports undecided commits and traces the first match", async () => {
     const model: ModelInspection = {
       id: 1, name: "Account", status: "active", createdAt: 100, evaluationCount: 2, commitCount: 2,

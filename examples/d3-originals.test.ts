@@ -78,6 +78,23 @@ it("collapses and reopens Flare through the Model while retaining the root", () 
   } finally { model.dispose(); }
 });
 
+it("moves Alaska from fifth to first using the Census age proportions and retains its target", () => {
+  const model = Behavon.createModel(Original, "states");
+  const read = Behavon.getSnapshot(model.view);
+  try {
+    const before = read()!;
+    if (before.kind !== "states") throw Error("Missing ranking");
+    const alaska = [...before.rows][4];
+    expect(alaska.__data__.state).toBe("AK");
+    expect(alaska.__data__.value).toBeCloseTo(74257 / 686293, 12);
+    model.act("14 to 17 Years");
+    const after = read()!;
+    if (after.kind !== "states") throw Error("Missing ranking");
+    expect([...after.rows][0]).toBe(alaska);
+    expect(alaska.__data__.value).toBeCloseTo(42153 / 686293, 12);
+  } finally {model.dispose();}
+});
+
 it("retains the visible parent and its incoming link while folding a subtree", () => {
   const model = Behavon.createModel(Original, "tree");
   const read = Behavon.getSnapshot(model.view);

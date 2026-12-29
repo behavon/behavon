@@ -13,6 +13,92 @@ import {
   type GetHookSitesQueryResult,
 } from "../../src/inspector.js";
 import { isHookSiteTrackingEnabled } from "../../src/internal/runtime-inspection.js";
+import { inspectCollectorRetentionForTests } from "../../src/internal/inspection-collector.js";
+
+describe("Hook site lifetime regressions", () => {
+  it.each(["zero", "paused", "filtered", "disconnected"] as const)("BUG-237: releases unretained sites after %s disposal", (mode) => {
+    const collector = createInspectionCollector({
+      maxDisposedModels: mode === "zero" ? 0 : 1,
+      filter: mode === "filtered" ? (event) => event.type !== "model-disposed" : undefined,
+    });
+    const model = Behavon.createModel(() => Behavon.useState(1)[0], undefined);
+    const id = runtimeInspector.getModelId(model)!;
+    try {
+      expect(collector.getHookSites!(id)?.stacks[0]).toContain("inspection-hook-sites.test.ts");
+      if (mode === "paused") collector.pause();
+      if (mode === "disconnected") collector.disconnect();
+      model.dispose();
+      collector.resume();
+      collector.connect();
+      expect(executeInspectionQuery(collector, "inspectModel", { modelId: id })).toMatchObject({ found: false });
+      expect(executeInspectionQuery(collector, "getHookSites", { modelId: id })).toMatchObject({ found: false });
+      expect(inspectCollectorRetentionForTests(collector).recordedHookSites).toBe(0);
+    } finally {
+      collector.disconnect();
+    }
+  });
+
+  it("BUG-237: retains sites only for retained disposed models across reconnect and clear", () => {
+    const collector = createInspectionCollector({ maxDisposedModels: 1 });
+    const Model = () => Behavon.useState(1)[0];
+    const first = Behavon.createModel(Model, undefined);
+    const firstId = runtimeInspector.getModelId(first)!;
+    const second = Behavon.createModel(Model, undefined);
+    const secondId = runtimeInspector.getModelId(second)!;
+    try {
+      first.dispose();
+      expect(collector.getHookSites!(firstId)?.stacks[0]).toContain("inspection-hook-sites.test.ts");
+      collector.disconnect();
+      collector.connect();
+      second.dispose();
+      expect(collector.getHookSites!(firstId)).toBeUndefined();
+      expect(collector.getHookSites!(secondId)?.stacks[0]).toContain("inspection-hook-sites.test.ts");
+      expect(inspectCollectorRetentionForTests(collector).recordedHookSites).toBe(1);
+      collector.clear();
+      expect(inspectCollectorRetentionForTests(collector).recordedHookSites).toBe(0);
+    } finally {
+      collector.disconnect();
+    }
+  });
+
+  it("BUG-238: fills missing sites after repeated failed construction without losing shared sites", () => {
+    const collector = createInspectionCollector();
+    const instances: { dispose(): void }[] = [];
+    let fail = true;
+    const Model = () => {
+      const [value] = Behavon.useState(1);
+      if (fail) throw new Error("construction failed");
+      const memo = Behavon.useMemo(() => value + 1, [value]);
+      Behavon.useEffect(() => undefined, []);
+      return memo;
+    };
+    try {
+      expect(() => Behavon.createModel(Model, undefined)).toThrow("construction failed");
+      expect(() => Behavon.createModel(Model, undefined)).toThrow("construction failed");
+      fail = false;
+      const first = Behavon.createModel(Model, undefined);
+      const second = Behavon.createModel(Model, undefined);
+      instances.push(first, second);
+      const firstId = runtimeInspector.getModelId(first)!;
+      const secondId = runtimeInspector.getModelId(second)!;
+      const sites = collector.getHookSites!(firstId)!;
+      expect(sites.stacks).toHaveLength(3);
+      for (const stack of sites.stacks) expect(stack).toContain("inspection-hook-sites.test.ts");
+      fail = true;
+      expect(() => Behavon.createModel(Model, undefined)).toThrow("construction failed");
+      expect(collector.getHookSites!(firstId)?.stacks).toEqual(sites.stacks);
+      first.dispose();
+      expect(collector.getHookSites!(secondId)?.stacks).toEqual(sites.stacks);
+      second.dispose();
+      expect(collector.getHookSites!(secondId)?.stacks).toEqual(sites.stacks);
+    } finally {
+      for (const instance of instances) {
+        if (runtimeInspector.getModel(runtimeInspector.getModelId(instance)!) !== undefined) instance.dispose();
+      }
+      collector.disconnect();
+    }
+  });
+});
 
 describe("FEAT-051: Hook call-site stack capture (core runtime)", () => {
   it("T-1: captures a stack for every public use* Hook in Behavon", () => {

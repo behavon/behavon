@@ -750,7 +750,7 @@ describe("BUG-192: a late inspectObject response from a previous session", () =>
     modelDetail: {
       found: true, live: true, modelId: 1,
       model: {
-        id: 1, name: "CounterModel", status: "active", createdAt: 1, evaluationCount: 1, commitCount: 1,
+        id: 1, name: "CounterModel", status: "active", createdAt: 1, evaluationCount: 1, commitCount: sessionId === "s1" ? 1 : 2,
         scheduled: false, evaluating: false, hasTerminalError: false, input: undefined, queuedInputCount: 0,
         output: { owner: sessionId }, objectIds: { output: 55 }, hooks: [],
         ports: { endpoints: [], snapshots: [] }, observerModelIds: [],
@@ -781,6 +781,8 @@ describe("BUG-192: a late inspectObject response from a previous session", () =>
       await act(async () => { (c.querySelector("[data-testid='live-handle-55']") as HTMLElement).click(); });
       await act(async () => { appModel.selectSession("s2"); });
       await tick(200);
+      expect(c.querySelector("[data-testid='live-drawer-55']")).toBeNull();
+      expect(c.querySelector('[data-testid="toggle-diff-btn"]')?.textContent).toContain("Diff (0)");
       await act(async () => { (c.querySelector("[data-testid='live-handle-55']") as HTMLElement).click(); });
       expect(pending.map((p) => p.sid)).toEqual(["s1", "s2"]);
       await act(async () => { pending[1]!.resolve(live("FRESH-FROM-s2")); });
@@ -790,6 +792,10 @@ describe("BUG-192: a late inspectObject response from a previous session", () =>
       const drawer = c.querySelector("[data-testid='live-drawer-55']")?.textContent ?? "";
       expect(drawer).toContain("FRESH-FROM-s2");
       expect(drawer).not.toContain("STALE-FROM-s1");
+      await act(async () => { appModel.selectSession("s1"); });
+      await tick(200);
+      expect(c.querySelector("[data-testid='live-drawer-55']")).toBeNull();
+      expect(c.querySelector('[data-testid="toggle-diff-btn"]')?.textContent).toContain("Diff (0)");
     } finally {
       await act(async () => { root.unmount(); });
       appModel.dispose();

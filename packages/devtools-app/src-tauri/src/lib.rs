@@ -1664,6 +1664,39 @@ mod tests {
         controller.blocking_lock().manager.stop();
     }
 
+    #[test]
+    fn invalid_block_count_apply_preserves_running_process_and_settings_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        settings.ui_enabled = false;
+        settings.mcp_enabled = true;
+        settings::save_settings(&path, &settings).unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut manager = SidecarManager::new(
+            answering_sidecar(dir.path()), answering_sidecar(dir.path()), settings.clone(),
+        );
+        manager.start_from_settings().unwrap();
+        let port = manager.mcp_ready_info().unwrap().port;
+        let controller = ready_controller(path.clone(), manager, String::new());
+        let mut connection = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        connection.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut ask_pid = || -> std::io::Result<String> {
+            connection.write_all(b"pid")?;
+            let mut buf = [0u8; 32];
+            let n = connection.read(&mut buf)?;
+            Ok(String::from_utf8_lossy(&buf[..n]).to_string())
+        };
+        let pid = ask_pid().unwrap();
+        settings.block_after_delayed_failures = 1_000_001;
+        let result = tauri::async_runtime::block_on(execute_apply_settings(settings, &controller));
+        let pid_after = ask_pid();
+        controller.blocking_lock().manager.stop();
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(pid_after.unwrap(), pid);
+    }
+
     /// A sidecar stand-in: listens, prints the ready line, answers every request on an open connection
     /// with its pid, and exits when its stdin closes.
     fn answering_sidecar(dir: &std::path::Path) -> sidecar::SidecarCommand {

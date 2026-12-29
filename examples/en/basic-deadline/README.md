@@ -22,6 +22,6 @@
 <!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
 Open 'Basic: Replaceable timeout deadlines (Deadline)' in the demo app (`npm run demo:en`) and try the following.
 
-1. Approve within three seconds of requesting payment to cancel expiration.
-2. Request again to replace the deadline, then wait for expiration.
+1. Press Request, then Approve within three seconds: Approved remains visible past the original deadline.
+2. Press Request, wait two seconds, then Request again. One second later it is still Pending; three seconds after the second request it becomes Expired. The second request replaces the first deadline.
 <!-- demo-guide:end -->

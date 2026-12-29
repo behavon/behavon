@@ -459,7 +459,7 @@ Dropped events stay in `getDrops()` as ranges. `kind` is `"evicted"` for overflo
 | `getAnomalies(options?)`, `getPendingOperations(options?)` | Experimental. Deduplicated anomaly incidents and unfinished asynchronous work. See [Anomalies and pending operations](#anomalies-and-pending-operations-experimental) |
 | `startLongTermStats(options?)`, `stopLongTermStats()`, `resetLongTermStats()`, `getLongTermStatsStatus()`, `getLongTermStats(options?)` | Experimental. Control and read long-term streaming execution distributions, IO waits, and managed-entity leak trends |
 | `getConfig()`, `setConfig({ maxEvents?, maxDepth?, trackDisposedAccess? })` | Reads or updates runtime ring-buffer size (`1..100000`), serialization depth (`1..32`), and disposed-access tracking (rejected on offline collectors; preserves `captureValues: false` and `mask`) |
-| `getHookSites(id)` | Returns per-Hook call stacks or resolved variable names (`ModelHookSites`) for a Model. Advertised via the `hook-sites-v1` bridge capability and exposed through the `getHookSites` query. |
+| `getHookSites(id)` | Returns per-Hook call stacks or resolved variable names (`ModelHookSites`) for a Model. Advertised via the `hook-sites-v1` bridge capability and exposed through the `getHookSites` query. Disposed sites follow disposed-Model retention (`maxDisposedModels`). Disposal with zero retention, while paused, filtered out, or disconnected retains no sites; reconnecting does not restore them. |
 | `exportSession()` | Exports the record as a value that can be saved to a file. See [Offline format](#offline-format) |
 
 A `useListen` connection appears as a `listener` relation and a bound `useRules` input as a `rule-input` relation. An input bound to `null` has no relation. In a Model's detail `useRules` is a `rules` Hook with its bound Signals, the Facts of each rule, its decisions and its clock. Items of take and window hold only the first Signal argument.
@@ -488,6 +488,10 @@ Where it applies:
 Structure such as Model and Hook names, Hook call-site stacks and script URLs, Signal names, names of rules, Facts and decisions, ids and times is not hidden. For an event of a type the collector does not know, only the common fields without values are kept. Sessions exported through `devtools-ui` (`ExportedInspectionSession.hookNames`) store only resolved Hook variable names — never local file paths or raw stack traces.
 
 For live desktop navigation the UI server resolves call stacks and source maps into `getHookSites` result entries in `locations`, indexed by Hook. Each entry gives a file and one-based line and column, or `null` if unavailable. Web app paths are relative to the project folder selected for the given `origin`. Value masking does not remove user names from paths.
+
+If the first Model construction fails after capturing only some Hook sites, the next successful construction of the same function fills missing sites. Internal slots of composite Hooks may use `null` instead of a separate call site. Offline sessions preserve their recorded `hookNames`.
+
+The Causality UI prioritizes Hook names referenced by graph nodes, events and causes, including operations outside the recent 400-event tail. Live and offline snapshots retain the session/runtime cache and fetch at most 32 uncached Models per snapshot; Models beyond that limit or without retained names may show only Hook indices.
 
 A value that throws while it is read (a Proxy trap or an accessor that throws), and a value on which the collector's `mask` or `captureValues` function throws, is recorded as `{ __behavonInspect__: "Unreadable" }`, and the values around it are serialized as usual. Map, Set, Date and RegExp are read through their built-in behavior, so methods and accessors overridden by a subclass do not run, and when `name` or `message` of an Error is an accessor that field takes its default (`"Error"`, `""`) and `stack` is left out. `__behavonInspect__` and `__behavonTruncatedKeys__` are names the serialized format uses, so a user key with the same name is read as that marker. The value of an own `__proto__` key is not recorded; the key is counted in the number of hidden keys (`__behavonTruncatedKeys__`).
 
@@ -649,6 +653,7 @@ Both hosts take `--port` to change the port. If you change it, set `mcpHostUrl` 
 | `events` | The kept events |
 | `drops` | Ranges of dropped events |
 | `modelInspections` | Details of the Models that were live, with `captureValues` applied |
+| `hookNames` | Optional map from Model ID strings to Hook-ordered `readonly (string \| null)[]` names resolved by the UI. Unknown names are `null`. Contains no local paths or call stacks; absent in older files. |
 | `longTermStats` | Optional long-term execution distribution and leak-trend report (`LongTermStatsReport`) captured at export time. Unlike the default `limit` of `getLongTermStats()`, it holds every series of each category (at most 512 keys and the `(overflow)` buckets: one per category, and up to three in `io`, one per kind). |
 
 `createOfflineInspectionCollector(session)` reads an exported record back and lets you query it the same way as a collector. It does not attach to a live runtime, so `connect()` does nothing and `exportSession()` returns the record it was given. It throws `TypeError` if the record does not match the format: `session.events` is not an array, `schemaVersion` is present but is not an integer from 1 to the current version, `valuesTransformed` is present but is not a boolean, `models`, `relations`, or `drops` is present but is not an array, or an element of `events` or `models` is not an object or has a field of the wrong type. Records without `schemaVersion` are read as older files.
@@ -708,12 +713,29 @@ Each of the four identifiers must contain a non-whitespace character. Use a posi
 
 ## Diagnostics, Diff, Path Lookup, Runtime Config, and Opt-in Dispatch
 
-- `diffInspectionValues(before, after, options?)`: Computes structured `added` / `removed` / `changed` entries on serialized inspection snapshots while treating `__behavonInspect__` sentinels and `__behavonTruncatedKeys__` atomically. Map and Set sentinels are compared by their serialized content and a difference is reported as one entry at that path; a comparison of cut sentinels sets `partial: true`. A `NaN` `maxEntries` (default 200) or `maxDepth` behaves as if omitted, and a `NaN` `limit` on collector queries uses the default. `EvaluationRecord.previousOutput` is preserved from `model-committed` events; `collector.getEvaluationHistory` accepts optional `fromSequence`/`toSequence` bounds, while bridge RPC `getEvaluationHistory` and MCP `get_evaluation_reasons` also support `includeDiff: true`.
+### Value comparison and evaluation history
+
+- `diffInspectionValues(before, after, options?)`: Computes `added` / `removed` / `changed` entries on serialized snapshots.
+  - Treats `__behavonInspect__` sentinels and `__behavonTruncatedKeys__` atomically. Map and Set sentinels are compared by serialized content as one entry at that path. Comparing cut sentinels sets `partial: true`.
+  - `maxEntries` defaults to 200. A `NaN` `maxEntries` or `maxDepth` behaves as if omitted.
   - `basePath` (default: empty string) is a prefix for each result `path`. Comparing `{ a: 1, b: [1, 2] }` with `{ a: 1, b: [1, 3] }` reports the change at `b[1]` by default and at `output.b[1]` with `basePath: "output"`. It is not a filter that selects what to compare: with `basePath: "b"` the whole values are still compared and only the path becomes `b.b[1]`.
+- `collector.getEvaluationHistory(options?)`: Filters by `fromSequence`/`toSequence`. `EvaluationRecord.previousOutput` is preserved from `model-committed` events. A `NaN` query `limit` uses the default.
+- Bridge RPC `getEvaluationHistory` and MCP `get_evaluation_reasons` accept `includeDiff: true` to request additional diffs. Omitting it skips those diffs. This is separate from the core query options.
+
+### Path lookup
+
 - `lookupInspectionPath(root, path)`: Extracts a nested value by dot/index/quoted-key path (e.g. `output["a.b"][0]`, `hooks[0].value.count`), blocking prototype keys (`__proto__`, `constructor`, `prototype`) and reporting `omitted: true` when `captureValues: false`. Also available via `inspectModel({ modelId, path })`.
+
+### Diagnostics and runtime config
+
 - `collector.getDiagnosticsSummary(options?)`: Aggregates full-buffer performance and health metrics: slowest Models, wasted commits (`outputChanged === false`), retries, evaluation errors, duplicate active/manual Signal→Slot connections, and recursive Signal invocation frequencies (with `truncated` / `droppedEventCount` flags).
-- `collector.getConfig()` / `collector.setConfig({ maxEvents?, maxDepth?, trackDisposedAccess? })`: Inspects or updates ring-buffer capacity (immediately evicting oldest events when shrunk) and capture `maxDepth` at runtime while preserving `captureValues: false` and custom `mask` functions. Rejected on offline collectors.
-- `connectInspectionBridge({ allowDispatch: true })`: Opt-in (default `false`) flag that advertises `"dispatch-signal"` in `hello.capabilities` and enables `dispatchSignal` / MCP `dispatch_signal` for **exported Signals on active live Models only**. Dispatches are wrapped in `withInspectionReason("devtools-dispatch", ...)` and return the exact outer `operationId` (preserving `operationId` and serialized error if the Signal throws). All dispatch code is stripped from `dist/prod/`.
+- `collector.getConfig()`: Reads the current runtime config.
+- `collector.setConfig({ maxEvents?, maxDepth?, trackDisposedAccess? })`: Updates ring-buffer capacity and capture depth. Shrinking `maxEvents` immediately evicts oldest events. Preserves `captureValues: false` and custom `mask` functions; offline collectors reject changes.
+
+### Opt-in Signal dispatch
+
+- `connectInspectionBridge({ allowDispatch: true })`: Opt-in (default `false`) flag that advertises `"dispatch-signal"` in `hello.capabilities` and enables `dispatchSignal` / MCP `dispatch_signal` for **exported Signals on active live Models only**.
+- `dispatchSignal`: Dispatches are wrapped in `withInspectionReason("devtools-dispatch", ...)` and return the exact outer `operationId` (preserving `operationId` and serialized error if the Signal throws). All dispatch code is stripped from `dist/prod/`.
 
 ## Finding the first matching commit
 
@@ -737,6 +759,8 @@ Use `input` or `output` paths (up to 512 characters). Hook snapshots are unavail
 
 Check `completeness` and `undecidedCommitCount` before ruling out a match. A missing key (`missing`) differs from a serialization limit (`cut`). Gaps, omitted values and unsupported comparisons can leave earlier matches unknown. The MCP tool is `get_value_history` and the bridge capability is `value-history-v1`.
 
+Serialization records `undefined` as `{ __behavonInspect__: "Undefined" }` and an array hole as `{ __behavonInspect__: "Hole" }`, preserving both through JSON export. Value history treats an undefined value as `unsupported`, suppresses unchanged duplicates, and never matches it to `null`; a hole is `missing`. Older JSON exports that lost undefined properties or converted array entries to `null` cannot be restored. Merged drop ranges refresh analysis and history completeness counts even when no new event is retained.
+
 `completeness.complete` is `true` only when the retained recording covers the Model from its creation to the query without gaps. For an offline session the end is the export. Giving `fromSequence` or `toSequence` does not narrow it: it is still judged over the whole record, and with `where`, `undecidedCommitCount` tells whether every retained commit in the range was decided. It is `false` in these cases.
 
 - The Model was created before `connect()`, or `clear()` removed its creation record
@@ -749,6 +773,8 @@ Check `completeness` and `undecidedCommitCount` before ruling out a match. A mis
 In a session exported by a Collector that changes values, conditions are not evaluated, as in a live query, and those commits count toward `undecidedCommitCount`.
 
 When no commit matched, Watch History in the DevTools UI shows `No match` if `complete` is `true` and `undecidedCommitCount` is 0, and `Match unknown` otherwise.
+
+Watch History displays up to 200 changes per page in oldest-first order. **Next page** queries from the last displayed sequence plus one; **First page** and **Apply** restart at the beginning with the current condition. Each page replaces the previous page without preloading or accumulating history. The displayed sequence range and truncation describe the current page; recording gaps and omitted values remain separate notices. Changing the session, Model or watched path resets history, and late responses cannot replace the current result. Changing the session or runtime also clears Inspector Diff, Signal drafts/results and live drawers; ordinary polling preserves Diff.
 
 ## Anomalies and pending operations (experimental)
 
@@ -764,7 +790,7 @@ These queries are experimental: their result types may change before they are st
 | `snapshot-churn` | One snapshot path is published 25 times within 1000 ms; the summary counts publications without subscribers | `snapshotChurnCount` 25 |
 | `propagation-cascade` | One root operation reaches a forward causal depth of 12 or 20 Models (the last 50 root operations are checked) | `propagationDepth` 12, `propagationModelCount` 20 |
 | `wasted-evaluation-streak` | 8 consecutive commits without an output change (warning at 32) | `wastedStreakCount` 8 (warning at four times this value) |
-| `unstable-reference-churn` | 3 consecutive commits whose output is a new reference with equal content. Values that were omitted or cut by the capture limits never count, since equality cannot be proven. Neither do outputs holding, at any depth, an empty object (private fields and Symbol keys serialize as `{}`) or an accessor; a function counts as equal only when it is the same function as at the same place in the previous output | `unstableReferenceCount` 3 |
+| `unstable-reference-churn` | 3 consecutive commits whose output is a new reference with equal content. Values that were omitted or cut by the capture limits never count, since equality cannot be proven. Neither do outputs holding, at any depth, an empty object (private fields and Symbol keys serialize as `{}`), an accessor, `Unreadable`, or a `Symbol` marker; a function counts as equal only when it is the same function as at the same place in the previous output. This rule also skips sessions using a mask or capture function, and older sessions without value transformation metadata | `unstableReferenceCount` 3 |
 | `slow-evaluation` | One evaluation takes 16 ms (critical at 50 ms) | `slowEvaluationMs` 16 ms, `slowEvaluationCriticalMs` 50 ms |
 | `slow-flush-or-effect` | One flush or one Effect setup/cleanup takes 16 ms | `slowFlushMs` 16 ms |
 | `instance-growth` | 60 more instances of one Model name were created than disposed in the buffer, fewer than 10% were disposed, and (live) 60 are alive | `instanceGrowthNetCount` 60 |
@@ -861,39 +887,50 @@ Bridge hosts call them as `getFailureContext` and `getPerformanceProfile`; a bri
 
 Because the short-term ring buffer (`maxEvents`) evicts older events, rare multi-hour latency spikes and slow growth of managed entities cannot be diagnosed from the ring buffer alone. Long-term stats aggregate events inside the collector in streaming $O(1)$ memory per series.
 
-- `collector.startLongTermStats(options?)` / `collector.stopLongTermStats()` / `collector.resetLongTermStats()`: Starts, stops, or resets long-term accumulation and returns `LongTermStatsStatus`. By default `lightweightCapture: true` skips deep serialization of user values on ring-buffer events while recording to keep instrumentation overhead low (pass `lightweightCapture: false` to keep full value capture).
+- `collector.startLongTermStats(options?)`: Starts recording and returns `LongTermStatsStatus`. Default `lightweightCapture: true` skips deep serialization of user values on ring-buffer events; `false` keeps full capture.
+- `collector.stopLongTermStats()`: Stops accumulation and returns its status.
+- `collector.resetLongTermStats()`: Resets accumulation and returns its status.
 - Isolation from `collector.clear()`: `clear()` wipes only the short-term timeline ring buffer and never erases long-term stats. Events skipped while paused or filtered are counted separately in `excludedPausedCount` and `excludedFilteredCount`.
-- `collector.getLongTermStats(options?)`: Returns a `LongTermStatsReport` (`limit` defaults to 50, at most 515, which is everything a category can hold: 512 keys and the `(overflow)` buckets. Each category has one bucket, and `io` has one per kind (`future`, `resource`, `external`), so up to three). `limit` cuts only the report that is returned; `exportSession()` and the devtools-ui disk archive hold every series whatever the `limit`:
+- Excluded events still update Model, Future, resource, and transaction lifetimes, but contribute no execution counts, success counts, or duration samples for those events. `openTransactions` counts independent root transactions; joined scopes share their root's lifetime. Committing or rolling back a root does not close other independent transactions.
+- `collector.getLongTermStats(options?)`: Returns a `LongTermStatsReport` (`limit` defaults to 50, at most 515, which is everything a category can hold: 512 keys and the `(overflow)` buckets. Each category has one bucket, and `io` has one per kind (`future`, `resource`, `external`), so up to three).
+  - `limit` cuts only the report that is returned; `exportSession()` and the devtools-ui disk archive hold every series whatever the `limit`:
   - **Bounded-memory distributions (`LongTermDurationStats`)**: Fixed 32-bin logarithmic histograms (`longTermHistogramBoundsMs`, with dedicated bins for `0ms` and `<=0.1ms` timer quantization reported in `subResolutionCount`), exact `count`, `totalMs`, `sumSqMs`, `meanMs`, `stdDevMs`, `minMs`, `maxMs`, histogram-estimated `p50Ms` / `p90Ms` / `p95Ms`, and top-5 causal spike samples (`spikes` carrying `operationId` and wall-clock `wallTimeMs`).
   - **Tracked series**: Scheduler and transaction phases (`phases`: `"flush"` | `"schedule-latency"` | `"transaction-lock"`), cross-session hierarchical Model lineage keys (`ParentModel > ChildModel`) for `models`, `signals`, `slots`, and `effects`, IO/async waits (`io`: `useFuture`, `useResource`, external operations), and managed-entity leak trends (`resourceTrend`: downsampled 360-point `LongTermResourceTrendPoint[]` series covering `liveModels`, `activeConnections`, `snapshotSubscribers`, `pendingFutures`, `openResources`, and `openTransactions`; `resourceTrendSummary`: `{ sampleCount, firstWallTimeMs, lastWallTimeMs, baseline, current, peak, netDelta }`). Each category caps keys at 512 and folds excess keys into an `(overflow)` bucket so multi-day runs stay bounded.
-- `mergeLongTermStatsReports(older, newer, options?)`: Associatively merges multiple `LongTermStatsReport` snapshots across app restarts (summing histogram bins, recomputing exact mean and standard deviation, re-ranking top spikes, and summarizing combined resource trends). When the union of keys in a category exceeds 512, the series at the end of the ranking and any `(overflow)` series of the inputs are folded into the `(overflow)` bucket with the same merge arithmetic, and `status.seriesOverflow` becomes `true`, so category totals are conserved whatever the merge order. `limit` then cuts only the report that is returned.
-- **Single-writer local persistence**: `behavon-devtools-ui` (including the UI sidecar bundled in `behavon-devtools-app`) is the sole writer for `behavon-devtools/long-term-stats/<key>.jsonl` and atomic `<key>.checkpoint.json` archives under the user config directory (skipping truncated crash lines into `corruptLineCount` and pruning beyond 30 days / 200 runs), while `behavon-devtools-mcp` reads and merges live bridge reports with persisted archives in read-only mode. `<key>` comes from the session's `sessionLabel`, so the label decides the statistics file. A label of ASCII letters, digits and `._-`, at most 64 characters, is its own key. Any other label (other characters such as non-ASCII letters or spaces, leading or trailing `._-`, more than 64 characters) becomes its readable part followed by 12 hex characters of a hash of the whole label (for example `my app` → `my_app-cccdfa68ad0c`; `label-…` when no readable part is left). Without a label the key is `default`. On a case-insensitive disk (the Windows and macOS default) labels that differ only in case (`App` and `app`) share one statistics file.
+- `mergeLongTermStatsReports(older, newer, options?)`: Associatively merges multiple `LongTermStatsReport` snapshots across app restarts (summing histogram bins, recomputing exact mean and standard deviation, re-ranking top spikes, and summarizing combined resource trends).
+  - When the union of keys in a category exceeds 512, the series at the end of the ranking and any `(overflow)` series of the inputs are folded into the `(overflow)` bucket with the same merge arithmetic, and `status.seriesOverflow` becomes `true`, so category totals are conserved whatever the merge order. `limit` then cuts only the report that is returned.
+See [Devtools UI long-term stats storage](../../../packages/devtools-ui/README.md#long-term-stats-storage) for local files, compaction, retention, and label keys. MCP reads these files without writing.
 - Bridge hosts query `getLongTermStats` and send `control` actions `startLongTermStats`, `stopLongTermStats`, and `resetLongTermStats`; bridges advertise `long-term-stats-v1` in `hello.capabilities`.
 
 ## External Causality, Serialization, Query, and PQC Transport Exports
 
-- **External causality (e.g., `behavon-query`)**:
-  - `getCurrentCauseToken()`: Returns an opaque `CauseToken` for the currently active Behavon operation, or `undefined` outside an operation.
-  - `getCauseTokenForSignal(signal)`: Returns a `CauseToken` associated with a registered signal object (such as an `AbortSignal`), or `undefined` if none is recorded.
-  - `withCauseToken(token, fn)` / `withExternalCause(input, fn)`: Runs `fn` inside a causal context linked to an upstream `CauseToken` or external operation.
-  - `recordExternalEvent(event)`: Emits a structured external timeline/causality event (`source`, `eventKind`, `label`, `status`, `data`, etc.) into the active runtime inspector. Long-term stats `io` does not count `"progress"` events as completed operations or wait-time samples. An event without a status stays on the timeline only and is not counted in `io` counts or wait times; record an operation that finished in one step with `status: "completed"` and `durationMs`.
-  - `recordQaMarker(step, phase)` marks a step in the app. Use non-sensitive scenarioId, inputVersion, runId, stepId and a positive attempt number. It never enables recording. A returned token does not guarantee retention.
-  - `runQaCheckpoint({ ...step, timeoutMs: 3000 }, signal => waitForRefund(signal))` invokes the app completion check once. True, false and undefined yield passed, failed and unavailable. Cancellation and timeout yield cancelled and timeout. Handle the signal to stop underlying work. Exceptions propagate. Production without Inspector skips the callback.
-- **Serialization, schema, and query helpers**:
-  - `INSPECTION_SESSION_SCHEMA_VERSION`: Current numeric schema version written to `ExportedInspectionSession.schemaVersion`.
-  - `serializeInspectionValue(value, options?)`, `serializeInspectionValueWithIds(value, options?)`: Serializes a value to the inspection format, or returns `{ value, objectIds }` containing the path → `objectId` map.
-  - `diffInspectionValues(before, after, options?)`, `lookupInspectionPath(root, path)`: Computes structured diffs across serialized snapshots and safely extracts values by dot/index/quoted path.
-  - `inspectionBridgeProtocol`, `inspectionQueryCapabilities`: Current bridge protocol string (`"behavon-devtools-bridge/v2"`) and extended query capability identifiers.
-  - `executeInspectionQuery(collector, method, params?, options?)`: Executes a bridge RPC query directly against a collector (live or offline).
-  - `longTermHistogramBoundsMs`, `mergeLongTermStatsReports(older, newer, options?)`: Fixed histogram upper-bound array and associative multi-run `LongTermStatsReport` merger.
-- **PQC `v2` transport helpers and constants** (used by bridge clients and hosts; stripped from `dist/prod/`):
-  - `inspectionBridgePqcSuite`, `inspectionBridgeMinTokenLength`, `inspectionBridgeHandshakeTimeoutMs`: Transport suite identifier, minimum token length (`8`), and handshake timeout constants.
-  - `inspectionBridgePreAuthMaxFrameBytes`, `inspectionBridgePreAuthMaxTotalBytes`, `inspectionBridgeMaxFrameBytes`, `isInspectionBridgeProtocolString(value)`: Frame limit before authentication (64 KiB), total byte limit before authentication (129 KiB), frame limit after it (32 MiB), and a check that a value has the form `behavon-devtools-bridge/v<number>`.
-  - `validateBridgeToken(token)`, `prepareBridgeConnectUrl(url)`, `isSafeBridgeUpgradeUrl(requestUrl)`, `createBridgeHandshakeRateLimiter(options?)`: Token validation, URL `?token=` stripping (without sending `?tokenId=`; it throws a `RangeError` for an address it cannot parse, such as a relative one, and for a token shorter than 8 characters), Upgrade-time raw-token guard, and per-IP/pending handshake rate limiting.
-  - `createBridgePqcServerHandshake(token)` / `createBridgePqcClientHandshake(token)`: Server- and client-side hybrid `X25519 + ML-KEM-768 + scrypt + ChaCha20-Poly1305` handshake state machines.
-  - `DEVTOOLS_PEER_PROTOCOL_V2`, `getPeerRoleForMode(mode)`, `isPeerConnectMode(mode)`, `isPeerListenMode(mode)`: Remote PQC `v2` peer protocol identifier and mode classification helpers.
-  - `parsePeerPairingUri(uri)`, `computePeerPairingSas(peerToken)`: One-time pairing URI parser and six-digit mutual verification code calculator.
-  - `validatePeerConfig(config)`, `preparePeerConnectUrl(url, token)`, `createDevToolsPeerController(options)`: Remote PQC `v2` peer configuration validation (`ws://` or optional `wss://`), clean peer URL preparation, and forward/reverse peer connection controller.
+### External causality (e.g., `behavon-query`)
+
+- `withInspectionReason(reason, callback)`: Attaches a reason to operations during synchronous execution. Preserves the callback return value and exception, restoring the previous reason in `finally`. The callback also runs in production builds; the reason does not persist after `await`.
+- `getCurrentCauseToken()`: Returns an opaque `CauseToken` for the currently active Behavon operation, or `undefined` outside an operation.
+- `getCauseTokenForSignal(signal)`: Returns a `CauseToken` associated with a registered signal object (such as an `AbortSignal`), or `undefined` if none is recorded.
+- `withCauseToken(token, fn)` / `withExternalCause(input, fn)`: Runs `fn` inside a causal context linked to an upstream `CauseToken` or external operation.
+- `recordExternalEvent(event)`: Emits a structured external timeline/causality event (`source`, `eventKind`, `label`, `status`, `data`, etc.) into the active runtime inspector. Long-term stats `io` does not count `"progress"` events as completed operations or wait-time samples. An event without a status stays on the timeline only and is not counted in `io` counts or wait times; record an operation that finished in one step with `status: "completed"` and `durationMs`.
+- `recordQaMarker(step, phase)` marks a step in the app. Use non-sensitive scenarioId, inputVersion, runId, stepId and a positive attempt number. It never enables recording. A returned token does not guarantee retention.
+- `runQaCheckpoint({ ...step, timeoutMs: 3000 }, signal => waitForRefund(signal))` invokes the app completion check once. True, false and undefined yield passed, failed and unavailable. Cancellation and timeout yield cancelled and timeout. Handle the signal to stop underlying work. Exceptions propagate. Production without Inspector skips the callback.
+
+### Serialization, schema, and query helpers
+
+- `INSPECTION_SESSION_SCHEMA_VERSION`: Current numeric schema version written to `ExportedInspectionSession.schemaVersion`.
+- `serializeInspectionValue(value, options?)`, `serializeInspectionValueWithIds(value, options?)`: Serializes a value to the inspection format, or returns `{ value, objectIds }` containing the path → `objectId` map.
+- `diffInspectionValues(before, after, options?)`, `lookupInspectionPath(root, path)`: Computes structured diffs across serialized snapshots and safely extracts values by dot/index/quoted path.
+- `inspectionBridgeProtocol`, `inspectionQueryCapabilities`: Current bridge protocol string (`"behavon-devtools-bridge/v2"`) and extended query capability identifiers.
+- `executeInspectionQuery(collector, method, params?, options?)`: Executes a bridge RPC query directly against a collector (live or offline).
+- `longTermHistogramBoundsMs`, `mergeLongTermStatsReports(older, newer, options?)`: Fixed histogram upper-bound array and associative multi-run `LongTermStatsReport` merger.
+
+### PQC `v2` transport helpers and constants (used by bridge clients and hosts; stripped from `dist/prod/`):
+
+- `inspectionBridgePqcSuite`, `inspectionBridgeMinTokenLength`, `inspectionBridgeHandshakeTimeoutMs`: Transport suite identifier, minimum token length (`8`), and handshake timeout constants.
+- `inspectionBridgePreAuthMaxFrameBytes`, `inspectionBridgePreAuthMaxTotalBytes`, `inspectionBridgeMaxFrameBytes`, `isInspectionBridgeProtocolString(value)`: Frame limit before authentication (64 KiB), total byte limit before authentication (129 KiB), frame limit after it (32 MiB), and a check that a value has the form `behavon-devtools-bridge/v<number>`.
+- `validateBridgeToken(token)`, `prepareBridgeConnectUrl(url)`, `isSafeBridgeUpgradeUrl(requestUrl)`, `createBridgeHandshakeRateLimiter(options?)`: Token validation, URL `?token=` stripping (without sending `?tokenId=`; it throws a `RangeError` for an address it cannot parse, such as a relative one, and for a token shorter than 8 characters), Upgrade-time raw-token guard, and per-IP/pending handshake rate limiting.
+- `createBridgePqcServerHandshake(token)` / `createBridgePqcClientHandshake(token)`: Server- and client-side hybrid `X25519 + ML-KEM-768 + scrypt + ChaCha20-Poly1305` handshake state machines.
+- `DEVTOOLS_PEER_PROTOCOL_V2`, `getPeerRoleForMode(mode)`, `isPeerConnectMode(mode)`, `isPeerListenMode(mode)`: Remote PQC `v2` peer protocol identifier and mode classification helpers.
+- `parsePeerPairingUri(uri)`, `computePeerPairingSas(peerToken)`: One-time pairing URI parser and six-digit mutual verification code calculator.
+- `validatePeerConfig(config)`, `preparePeerConnectUrl(url, token)`, `createDevToolsPeerController(options)`: Remote PQC `v2` peer configuration validation (`ws://` or optional `wss://`), clean peer URL preparation, and forward/reverse peer connection controller.
 </file>
 
 <file path="docs/en/api/subscribe.md">
@@ -1058,6 +1095,42 @@ timer.dispose()
 
 <file path="docs/en/api/time.md">
 # Time Models · `behavon/time`
+
+Models that schedule an absolute deadline or emit periodic Signals.
+
+```ts
+interface Scheduler {
+  now(): number
+  scheduleAt(dueAt: number, callback: () => void): () => void
+}
+interface DeadlinePort {
+  armAt: Signal<readonly [number]>
+  cancel: Signal<readonly []>
+  expired: Signal<readonly [{ dueAt: number; now: number }]>
+}
+interface HeartbeatPort {
+  start: Signal<readonly []>
+  stop: Signal<readonly []>
+  tick: Signal<readonly [{ scheduledAt: number; sequence: number; now: number }]>
+}
+const Deadline: Model<{ scheduler?: Scheduler }, undefined, DeadlinePort>
+const Heartbeat: Model<{ intervalMs: number; scheduler?: Scheduler }, undefined, HeartbeatPort>
+```
+
+## Parameters
+
+- `Deadline`: input is `{ scheduler? }`. The `dueAt` argument of `armAt(dueAt)` is a finite absolute reading on the same clock.
+- `Heartbeat`: input is `{ intervalMs, scheduler? }`. `intervalMs` is positive finite milliseconds.
+- `scheduler`: defaults to a clock based on `performance.now()`. `now()` returns finite milliseconds and must not move backwards. `scheduleAt` schedules the callback asynchronously and returns a function that cancels that reservation.
+
+## Return value
+
+Both Models output `undefined`. The reference returned by `createModel` exposes the Signals in `DeadlinePort` or `HeartbeatPort`, respectively.
+
+- `DeadlinePort`: control scheduling with `armAt` and `cancel`; receive `{ dueAt, now }` through `expired`.
+- `HeartbeatPort`: control ticks with `start` and `stop`; receive `{ scheduledAt, sequence, now }` through `tick`.
+
+## Behavior
 
 Create `Heartbeat` with `intervalMs`, then call `start()` and `stop()`. Only the latest missed `tick` fires. `Deadline` replaces a reservation with `armAt(dueAt)` and clears it with `cancel()`. Even past deadlines emit `expired` asynchronously. The default clock uses `performance.now()` in milliseconds. A custom `scheduler` provides `now()` and asynchronous `scheduleAt` returning a cancellation function. Pass the same clock to the rules through [`options.clock` of `useRules`](./useRules.md#parameters).
 
@@ -1957,7 +2030,7 @@ A function wrapping `callback`. It is a different object from the function passe
 
 ## Behavior
 
-- [`useSignal`](./useSignal.md) and [`useSlot`](./useSlot.md) accept only functions made with `useCallback` in the same Model.
+- [`useSignal`](./useSignal.md), [`useSlot`](./useSlot.md), and [`useListen`](./useListen.md) accept only functions made with `useCallback` in the same Model.
 
 ## Example
 
@@ -2234,9 +2307,17 @@ Receive a Signal in a private callback owned by this Model.
 function useListen<Args extends readonly unknown[]>(source: Signal<Args>, listener: (...args: NoInfer<[...Args]>) => unknown): void
 ```
 
+## Parameters
+
 Pass the Signal returned by [useSignal](./useSignal.md) or read through [usePort](./usePort.md). Create the listener with [useCallback](./useCallback.md) in the Model calling this Hook. Registration rejects plain functions and callbacks owned by another Model. No receiving Slot is exposed.
 
-The return type is `void`. The connection ends when the sender or owner terminates. A replacement source or callback takes effect on commit. Keep useConnect and useListen at distinct Hook positions.
+## Return value
+
+The return type is `void`.
+
+## Behavior
+
+ The connection ends when the sender or owner terminates. A replacement source or callback takes effect on commit. Keep useConnect and useListen at distinct Hook positions.
 
 After Signal bodies and [rule recording](./useRules.md), Slots and Listeners receive the original arguments in registration order. Listeners added during delivery join the next emission. A synchronous throw reaches the caller and stops remaining deliveries for this emission. Delivery does not await promises. Handle rejections inside the callback to avoid an unhandled rejection. In the [Inspector](./inspector.md), the connection appears as a `listener` relation and each delivery appears in the Signal history with the callback name.
 
@@ -2790,7 +2871,8 @@ To learn when an operation ends, subscribe to `opened`, `openFailed`, `closed`, 
 
 ## Behavior
 
-- A command returns a request object without waiting for the operation to finish. Even if `open` and the like fail synchronously, nothing is thrown; the failure is reported through the state and the request result.
+- A command returns a request object without waiting for the operation to finish. Failures from the `open` and `close` adapters, including synchronous failures, are reported through the state and the request result.
+- Occurrence listener errors are separate from adapter failures and do not change an already finalized request result. A listener that runs synchronously throws back to the caller with its original value, including `undefined` or `null`. Listener errors when an asynchronous `open` or `close` settles are reported through the runtime's uncaught error reporting path. The `terminated` callback likewise propagates a `lost` listener error to its caller. Terminal listener errors still allow queued commands to advance and `closeFailed` cleanup to run.
 - When the state changes, the Model is evaluated again.
 - A normal `close()` closes after the actions in progress finish. The Promise of an action invalidated by `abort` or termination rejects with `ResourceActionSupersededError` when it ends, so an action should finish once its `signal` turns on. If the resource is lost while close waits for actions, it closes as `lost` and the waiting close request ends with `alreadyClosed`.
 - A command issued while an operation is in flight runs after it, in call order. A command that repeats the last pending one joins it. `abort` ends every pending command as `superseded`.
@@ -2893,7 +2975,7 @@ const session = Behavon.createModel(Session, undefined)
 </file>
 
 <file path="docs/en/api/useRules.md">
-# Rules
+# `createRules(spec)` · `useRules(spec, bindings, options?)`
 
 Declare rules at module scope with `createRules` and bind them with `useRules` in a Model. Each owner has independent memory and consumption. [`useListen`](./useListen.md) connects a private `useCallback` from the same owner.
 
@@ -2944,6 +3026,27 @@ function useRules(
 - `options.clock`: a clock whose `now()` returns milliseconds. Defaults to `performance`. `within` and the `now` given to rule functions use this clock. With Models that take a `scheduler` from `behavon/time`, pass the same object. Passing a different `clock` object clears take and window records. Folds are kept. If the clock reads lower than before, `ask`, `decide`, and calls to the bound Signals fail with a `RangeError`.
 - `ask(rule, arg)`, `decide(decision, arg)`: `arg` is passed as the second argument of `when`, `verdict`, and `resolve`.
 
+## Return value
+
+`createRules` returns a shareable rule definition. `useRules` returns a judgment tool using this Model's records and consumption.
+
+- `ask(rule, arg?)`: returns `{ matched: false }` or `{ matched: true, value }` without consumption. Repeated calls do not consume records.
+- `decide(decision, arg?)`: returns the `result` from the object returned by `resolve`. Only takes for rules named in `consume` are consumed before returning.
+
+## Behavior
+
+### Recording and consumption
+
+After Signal bodies finish, all affected Facts across owners update before Slots and Listeners run in registration order. Connections committed in a body receive this emission. Those added during delivery start with the next emission. A transition failure cancels this entire load and delivery. Completed bodies and external mutations remain. Use pure synchronous transitions and decisions. While a transition or a judgment (`when`, `verdict`) runs, `ask` and `decide` cannot be called again. For example, asking another rule inside `when` throws `Commands and reentry are forbidden during rule evaluation`.
+
+In a callback, `rules.ask("blocked")` returns `matched` and, on a match, `value` without consuming anything. `decide` consumes only selected takes before returning. Later exceptions do not restore them. The limit `max` defaults to count (minimum 1). Overflow drops the oldest item. An event expires at exactly within milliseconds. A judgment is computed again from the current records, Snapshots and params at every `ask` and `decide`, and it is not stored. So when a premise becomes false, the judgment is gone at the next question, with no rule that turns it off.
+
+`Fact.window` never consumes and count 0 tests absence. `Fact.fold({ initial: () => false, on: { lock: () => true } })` retains a lock. This latch is turned on by the `lock` event, not by a premise, so write the input that turns it off in `on` as well. When one Signal is bound to two inputs of the same fold, both transitions are applied in the order the inputs appear in `signals`. Disconnecting a Signal with null and reconnecting resets dependent Facts. Changing params alone preserves memory. Bind Snapshot ids in snapshots to read published values in when and verdict.
+
+The [Inspector](./inspector.md) shows the bound Signals, the number of records in each Fact, and a record of each `ask` and `decide`. Mask sensitive values as described in [Hiding values](./inspector.md#hiding-values).
+
+[Heartbeat · Deadline](./time.md)
+
 ## Example
 
 ```ts
@@ -2976,20 +3079,6 @@ function Guard(input: { failure: Signal<readonly []>; request: Signal<readonly [
   return undefined
 }
 ```
-
-## Recording and consumption
-
-After Signal bodies finish, all affected Facts across owners update before Slots and Listeners run in registration order. Connections committed in a body receive this emission. Those added during delivery start with the next emission. A transition failure cancels this entire load and delivery. Completed bodies and external mutations remain. Use pure synchronous transitions and decisions. While a transition or a judgment (`when`, `verdict`) runs, `ask` and `decide` cannot be called again. For example, asking another rule inside `when` throws `Commands and reentry are forbidden during rule evaluation`.
-
-In a callback, `rules.ask("blocked")` returns `matched` and, on a match, `value` without consuming anything. `decide` consumes only selected takes before returning. Later exceptions do not restore them. The limit `max` defaults to count (minimum 1). Overflow drops the oldest item. An event expires at exactly within milliseconds. A judgment is computed again from the current records, Snapshots and params at every `ask` and `decide`, and it is not stored. So when a premise becomes false, the judgment is gone at the next question, with no rule that turns it off.
-
-`Fact.window` never consumes and count 0 tests absence. `Fact.fold({ initial: () => false, on: { lock: () => true } })` retains a lock. This latch is turned on by the `lock` event, not by a premise, so write the input that turns it off in `on` as well. When one Signal is bound to two inputs of the same fold, both transitions are applied in the order the inputs appear in `signals`. Disconnecting a Signal with null and reconnecting resets dependent Facts. Changing params alone preserves memory. Bind Snapshot ids in snapshots to read published values in when and verdict.
-
-The [Inspector](./inspector.md) shows the bound Signals, the number of records in each Fact, and a record of each `ask` and `decide`. Mask sensitive values as described in [Hiding values](./inspector.md#hiding-values).
-
-## `behavon/time`
-
-[Heartbeat · Deadline](./time.md)
 </file>
 
 <file path="docs/en/api/useSelection.md">
@@ -2997,9 +3086,81 @@ The [Inspector](./inspector.md) shows the bound Signals, the number of records i
 
 Bind data to persistent targets inside a Model. The view handles rendering.
 
+```ts
+function useSelection<T, C = T, N extends object = object>(): SelectionTool<T, C, N>
+```
+
+## Parameters
+
+No arguments. `T` is the root datum type, `C` the child datum type, and `N` the root target object type. Call at the top level of a Model.
+
+## Return value
+
+Returns a `SelectionTool<T, C, N>` retained across evaluations.
+
+| Member | Return value and purpose |
+| --- | --- |
+| `document`, `createDocument<U, V = U, O extends object = object>()` | Default Tree and a new independent Tree on every call, respectively. |
+| `select(values)` | Creates a detached Selection from iterable or array-like input. |
+| `dimension(read)`, `measure(read)` | Create group-key and finite numeric computation references. |
+| `index(key, group, value)` | Incremental index with `upsert`, `get`, `delete`, and `sum`. |
+| `derive(dependencies, compute)` | Creates a derived Measure from references belonging to this tool. |
+| `aggregate(rows, group, value, options?)` | Promise of grouped totals, actual backend, and optional reason. |
+| `window(rows, group, value, options?)` | Readonly rows with running totals, previous values, ranks, and time-range totals. |
+| `latestAggregate(publish)` | Provides `run(compute)` and `dispose()` for latest-only publication. |
+
+## Behavior
+
+| Call | Arguments and result |
+| --- | --- |
+| `document.selectAll(test?)` | Applies a `(datum, index, group) => boolean` predicate to roots. Omit it to select all roots. Example: `document.selectAll(row => row.id === "B")`. |
+| `rows.selectAll()` | Selects each parent's current children in a separate group. |
+| `rows.selectAll(select)` | Returns a target list (iterable or array-like) from `(datum, index, group)`. `null` or `undefined` produces an empty group. Example: `rows.selectAll(function () { return document.children(this) })`. |
+| `select(fn)`, `selectChild(test?)`, `selectChildren(test?)`, `filter(test)` | Select one target, the first child, children, or matching targets. |
+| `data(rows, key?)`, `enter()`, `exit()`, `join(enter, update?, exit?)` | Bind input and handle entering, retained, and exiting targets. |
+| `append(create)`, `insert(create, before?)`, `remove()`, `clone(deep?)` | Create, insert, remove, or clone targets. |
+| `sort(compare?)`, `order()`, `raise()`, `lower()` | Adjust selection or parent order. |
+| `datum(value?)`, `property(name, value?)`, `each(visit)` | Read or write data and properties, or visit targets. Argument count distinguishes reads from writes. |
+| `node()`, `nodes()`, `size()`, `empty()` | Return the first target or null, target array, count, and emptiness. |
+| `merge(other)`, `selection()`, `call(fn, ...args)` | Merge empty positions or return the same selection. `call` passes the selection first. |
+
+### Selection and lifetime
+
+`property(name, value)` stores `false`, `0` and the empty string, and deletes the property for `null` or `undefined`. `property(name)` reads the first target's property, returning `undefined` for a missing property. On an empty Selection, `node()` returns `null` and reads through `property(name)` or `datum()` throw `TypeError`. `each(function (datum) { ... })` can use target properties, getters and setters.
+
+`enter.filter(test).append(create)` creates only matching targets. `enter.append(create).filter(test)` creates all targets before narrowing the returned selection, so a later join can have a different enter set.
+
+`T` is the root datum type, `C` the child datum type and `N` the root target type. In the [circle example](../../../examples/en/basic-selection/demo.tsx), `useSelection<Row, Row, Circle>()` binds Row data to Circle instances.
+
+Call the hook at Model top level. The tool and default `document` survive reevaluation. Each `createDocument()` creates an independent document. Keep it in [useMutable](./useMutable.md) for reuse. `select(values)` creates a separate working set. Edit outside evaluation. Editing ends when the owning Model is disposed.
+
+- `document.selectAll()` selects the current roots. `rows.selectAll()` selects each parent’s current children in a separate group. `document.selectAll(test)` accepts a boolean predicate; `rows.selectAll(select)` accepts a function returning a target list or null/undefined. Use `filter(test)` to narrow an existing Selection.
+- Callbacks for `each`, `filter` and `property` receive `(datum, index, group)`. In an ordinary function, `this` is `group[index]`. Indexing starts over for each group. Filtering compacts indices within each group.
+- `node()` returns the first target or null. `nodes()` and `data()` return arrays of targets and inputs respectively. `size()` counts all targets and `empty()` checks for zero. `call(fn, ...args)` passes the selection first and returns that selection.
+- Selections retain their original membership. `sort(compare)` returns a new selection and reorders the parent. `order()` applies selection order to the parent. Partial joins and `remove()` preserve unselected siblings.
+
+- `select(fn)` and `selectChild(test)` pick at most one target per position and pass the original target’s datum to the selected object. `selectChildren(test)` picks matching children with their own data. Both child predicates receive the child object, index and sibling list.
+- `append(create)` adds a child. On enter it inserts before the next matched target. `insert(create, before)` places the new target before the one returned by before, defaulting to the end. `raise()` moves targets to the end and `lower()` to the front. To use `clone(deep)`, implement `cloneNode(deep)` on the target.
+- `selection()` returns the same selection. `merge(other)` fills gaps in each left group from matching positions on the right. Filtering can change the positions and therefore the merge result.
+
+### Data and joins
+
+- `data(rows, key?)` accepts array-like objects, typed arrays, iterables or a function returning inputs per parent. The function receives the parent datum, group index and parent list with the parent as `this`. Create a fresh generator for each parent when using single-use iterators.
+- Matching defaults to position. Keys are computed for existing targets first, then new inputs. For existing targets, `this` is the target and the third argument is its group. For inputs these are the parent and input list. Only the first pair per stringified key matches.
+- In `const update = rows.data(input, key)`, the result selects matched targets. `update.enter()` selects candidates for creation and `update.exit()` selects unmatched old targets. Binding replaces the datum on matched targets.
+- `join(enter, update, exit)` calls each supplied function once in that order, including for empty selections. The returned enter and update selections merge by position within each group, with enter taking precedence. The parent follows the merged order. Omitting update keeps the matched selection unchanged.
+- Omitting exit removes all unmatched targets. A callback can choose what to remove with `exit => exit.filter(test).remove()`. Retained exits stay outside the join result and can be selected again from the parent. A saved selection still refers to the same objects, so check for reuse before delayed removal.
+- If the creator throws on its second call, the first target remains attached. Reselect from the parent before retrying.
+
+### Publication and rendering
+
+Each direct call to `publish(document)` by the owner delivers a fresh document reference through [useSnapshot](./useSnapshot.md). The stable `document.selection` iterable exposes the current roots. Read each target’s `__data__` and `document.children(node)`. Use `parent(node)` to find a parent, `values()` to iterate all depths and `size` to count all targets. Wrapping a document inside a plain object bypasses this publication behavior.
+
+Edits alone send no notification. Previously published documents share the same targets, so another render can expose changes before publication. Store historical values separately if needed. Pass changed primitives or a fresh outer reference to memoized children.
+
 ## Example
 
-Match rows by ID and cells by position within each row. The first published row contains 10 and 20.
+Rows join by id; cells join by position within each row. After publication the first row contains 10 and 20.
 
 ```ts
 import type { SelectionTool } from "behavon"
@@ -3024,58 +3185,65 @@ function Table(rows: readonly Row[]): undefined {
 const model = Behavon.createModel(Table, [{ id: "B", cells: [10, 20] }])
 ```
 
-## Porting D3 examples
+[Selection demos](../../../examples/en/selection-lab/README.md) · [React join](../../../examples/en/basic-selection/README.md)
 
-[Five originals and React comparisons](../../../examples/en/selection-lab/README.md) cover keyed reuse, population rankings, Flare expansion, a character network and realtime series. Choose ABC then BCD in the [letter example](../../../examples/selection-letters.tsx) to see B and C persist. All five examples run without installing D3.
+## Dimensions, totals and execution backends
 
-In the table, `row` is the input datum and `append` returns the application object `{ id: row.id }`. Binding a new row with the same key keeps that object and its custom properties. Its `__data__` now points to the new row. React reads the object to render it.
+The same tool provides `dimension(read)`, `measure(read)`, `index(key, dimension, measure)` and `aggregate(selection, dimension, measure, options?)`. Dimension and Measure are distinct opaque references owned by that tool; references from another tool are rejected. For derived measures, ranks and explicit time ranges beyond basic grouped sums, use `derive` and `window` below.
 
-- `enter.filter(test).append(create)` creates only matching targets. `enter.append(create).filter(test)` creates every target and filters the result. Starting with an empty parent and inputs A and B, both expressions can return A alone. Only the first makes B enter again on the next identical join.
-- `selection.property("selected", d => d.score >= 80)` writes a computed value to each target. `property("selected")` reads the first target. Values such as `false`, `0` and the empty string are stored. Writing null or undefined deletes the property.
-- Set multiple properties from one input with `each(function (d) { this.x = d.score * 2; this.label = String(d.score) })`. Getters and setters on the target work normally. `datum()` reads the first target’s bound value and `datum(value)` sets it on each target.
-- On an empty selection, `node()` returns `null` and both `property(name)` and `datum()` throw a `TypeError`. A missing property on an existing first target returns `undefined`.
+```ts
+type Reading = { id: number; group: string; value: number }
+function Totals() {
+  const tool = Behavon.useSelection<Reading>()
+  const totals = Behavon.useMemo(() => {
+    const group = tool.dimension(row => row.group)
+    const amount = tool.measure(row => row.value)
+    return { group, amount, index: tool.index(row => row.id, group, amount) }
+  }, [tool])
+  Behavon.useEffect(() => {
+    totals.index.upsert({ id: 1, group: "A", value: 10 })
+    totals.index.upsert({ id: 2, group: "A", value: 20 })
+    totals.index.upsert({ id: 3, group: "B", value: 30 })
+    totals.index.upsert({ id: 2, group: "B", value: 20 })
+    console.log(totals.index.sum("A"), totals.index.sum("B")) // 10, 50
+  }, [totals])
+  return undefined
+}
+```
 
-## From rankings to a network
+`index.upsert(datum)` returns a target with `__data__`. Reusing a global key updates that same target, including across groups, and keeps custom properties. `get(key)` returns it or undefined; `delete(key)` returns whether it existed. Reentry after deletion creates a new target. Keys and groups use Map equality (1 and "1" differ, NaN keys match, signed zeros match, objects match by identity), unlike ordinary stringified join keys. `sum(group)` returns undefined for an absent/emptied group and 0 for a nonempty zero sum. Mutation is explicit: changing a datum directly does not update the index until upsert. The index is independent of document joins and sends no snapshot notification.
 
-In the [running example](../../../examples/en/selection-lab/README.md), advance one reading. C exits and D enters. B retains its target, rises from second to first and reaches two consecutive readings. The [Model](../../../examples/selection-lab.ts) ranks scores of at least 40 and consumes `exit()` to reset streaks before default removal. The enter callback initializes position and velocity. Update increments the streak.
+Index sums accumulate finite binary64 inputs exactly as BigInt multiples of 2^-1074, decoded with DataView. `sum` rounds the exact total once to binary64 using round-to-nearest, ties-to-even. Removing 1e40 and 1e20 from entries [1e40, 1e20, 1] leaves 1; negative values and subnormals are preserved in the accumulator. Each changed group uses bounded auxiliary storage (at most 2098 magnitude bits for an accepted total), independent of row count, without rescanning stored rows. Nonfinite inputs and any intermediate index total that rounds to infinity are rejected before committing the update; failed insertions, replacements, moves and deletions leave entries, targets and group totals unchanged. Replacement also validates the total after removing the old value. Exact zero returns +0; signed-zero preservation is not guaranteed.
 
-`each` assigns ranks and supplies the next joins for regional children and edges. The highest score leads the network. Regional totals determine an attractor used only for computation. One frame publishes the site and edge root lists together with the region document so the [React view](../../../examples/selection-lab-screen.tsx) reads ranks, tree and coordinates from the same observation. Frames share live data and do not preserve history.
+`await tool.aggregate(tool.select(data), group, amount, { backend: "js", precision: "f64" })` returns `{ groups: ReadonlyMap, backend, reason? }`. Groups follow first encounter order; empty input returns an empty map. Call outside Model evaluation. Group/value callbacks finish synchronously before the first suspension, capturing numeric input; later datum changes do not alter that call. `aggregate` alone has no automatic publication, cancellation handle or latest-request arbitration; use the managed `latestAggregate` goal below for latest-only publication. Publish with useSnapshot after awaiting, and use a revision token plus disposal guard to discard obsolete completions, as in the [selection-totals Model](../../../examples/selection-totals.ts). Pending aggregation rejects after owner disposal; index and tool operations also reject after disposal. Already returned maps remain readable. ReadonlyMap is a type contract, not a runtime immutable Map.
 
-## Check D3 joins in React
+| Option | Actual behavior |
+| --- | --- |
+| `backend: "js"` | Sequential grouped sum; default precision is `"f64"`. |
+| `backend: "wasm"` | Forced embedded WebAssembly SIMD kernel; requires explicit `precision: "f32"` and SIMD support. |
+| `backend: "webgpu"` | Forced WebGPU compute; requires explicit `precision: "f32"` and an available adapter in a supported secure browser context. |
+| `backend: "auto"` (default) | JS single pass by default, including f32. With caller calibration, eligible f32 groups try WebGPU, then Wasm SIMD, then JS. |
+| `minRowsForWebGPU`, `minRowsForWasm` | Optional positive safe integers calibrated separately by the caller, measured per group. With auto/f32, each supplied threshold enables that route at or above the threshold. Omitted thresholds disable that automatic accelerator. Forced modes ignore thresholds. No universal speed threshold is supplied. |
 
-This uses the 4×4 table input from [D3’s data joins](https://d3js.org/d3-selection/joining) and adapts the circle example with keys and position changes. The Model joins the data and React renders it through `useSyncExternalStore`.
+Forced accelerator failures reject instead of falling back. Empty forced input reports JS with a reason because no accelerator ran. `backend` reports the actual execution path and returns `"mixed"` when groups complete on different routes. `reason` describes selected routes and accelerator failures. Auto retries a failed group from its captured f32 chunks on the next eligible route, without rereading group/value callbacks. A failed accelerator is disabled for the rest of that call. Input, arithmetic overflow and owner-liveness errors reject without fallback. Forced WASM and f32 auto with only a WASM threshold allocate fixed blocks of 1, 2, 4, …, 256 values per group, repeat the 256 block once, then double up to 16,384. Only the used prefix of the tail is reduced. Excluding metadata, singleton groups use 4 bytes and N > 0 inputs use at least 4N and less than 8N bytes. Forced WebGPU and f32 auto with a GPU threshold require resizable ArrayBuffers, using 4 bytes per item in chunks of up to 256. JS/default auto do not make typed input copies. Wasm reuses a module-level fixed one-page kernel; GPU execution lazily acquires one private device and pipeline per aggregate call, and batches up to 256 chunks (65,536 values) per submission. A fixed staging array and GPU buffers are reused across batches. Buffers and the device are released at the end of the call. Device loss races pipeline compilation, validation and mapping/readback so a pending operation can reject and clean up. Ownership is checked at asynchronous boundaries; aggregate has no externally interruptible cancellation signal for an unresolved adapter request. Late mapping completion is unmapped after failure.
 
-In the [live example](../../../examples/en/basic-selection/README.md), click A, B → Publish → B, C → Publish → C, B → Publish. B keeps its circle as its value changes from 10 to 20 to 25. **Change cells** replaces 5871 with 42 in the first row and sets row lengths to 2, 0, 4, 5. **Restore matrix** brings back all 16 values.
+Set `timing: true` on aggregate to collect host GPU write, encoding, submission, mapping and CPU merge times (ms), operation counts and transferred bytes in `result.timing`. With `timing: "timestamp"`, a supporting adapter also reports `gpuMs`. Missing timestamps mean unmeasured. Timestamp readback adds a mapping. These intervals can overlap. Consecutive eligible small groups can share a submission without changing group order or f32 accumulation within each group.
 
-## Selection and lifetime
+Calibrate end-to-end costs (initialization, upload, reduction and readback) for your workload and device before setting either threshold. In the supplied Edge measurements JS remained faster than both GPU and Wasm through 32768 rows; those observations do not establish a universal crossover.
 
-`T` is the root datum type, `C` the child datum type and `N` the root target type. In the [circle example](../../../examples/en/basic-selection/demo.tsx), `useSelection<Row, Row, Circle>()` binds Row data to Circle instances.
+Aggregate inputs and results must be finite. f32 rounds inputs and arithmetic and has about seven significant decimal digits; conversion overflow rejects. JS reduces in selection order, SIMD uses four lanes, and GPU uses a 64-lane tree per chunk. Different reduction orders and chunk boundaries can produce different totals under cancellation; no cross-backend exact equality or general error tolerance is promised. Aggregation is separate from the exact index accumulator and does not share its rounding contract. Do not use f32 totals near sensitive decision boundaries without an application-specific error analysis.
 
-Call the hook at Model top level. The tool and default `document` survive reevaluation. Each `createDocument()` creates an independent document. Keep it in [useMutable](./useMutable.md) for reuse. `select(values)` creates a separate working set. Edit outside evaluation. Editing ends when the owning Model is disposed.
+The [bilingual selection-totals example](../../../examples/en/selection-totals/README.md) reuses A/B totals for display and ratios: moving 20 changes 30/30 to 10/50 with total 60; showing B gives 50/60 or 50/50 depending on the chosen denominator. It shows requested and actual backends, errors and reasons; the three-row input is a behavior demonstration, not a speed benchmark.
 
-- `document.selectAll()` selects the current roots. `rows.selectAll()` selects each parent’s current children in a separate group. The function in `selectAll(fn)` returns a collection of targets. Use `filter(test)` for a predicate.
-- Callbacks for `each`, `filter` and `property` receive `(datum, index, group)`. In an ordinary function, `this` is `group[index]`. Indexing starts over for each group. Filtering compacts indices within each group.
-- `node()` returns the first target or null. `nodes()` and `data()` return arrays of targets and inputs respectively. `size()` counts all targets and `empty()` checks for zero. `call(fn, ...args)` passes the selection first and returns that selection.
-- Selections retain their original membership. `sort(compare)` returns a new selection and reorders the parent. `order()` applies selection order to the parent. Partial joins and `remove()` preserve unselected siblings.
+### Derived measures, grouped windows and latest goals
 
-- `select(fn)` and `selectChild(test)` pick at most one target per position and pass the original target’s datum to the selected object. `selectChildren(test)` picks matching children with their own data. Both child predicates receive the child object, index and sibling list.
-- `append(create)` adds a child. On enter it inserts before the next matched target. `insert(create, before)` places the new target before the one returned by before, defaulting to the end. `raise()` moves targets to the end and `lower()` to the front. To use `clone(deep)`, implement `cloneNode(deep)` on the target.
-- `selection()` returns the same selection. `merge(other)` fills gaps in each left group from matching positions on the right. Filtering can change the positions and therefore the merge result.
+`tool.derive([measureA, measureB], (a, b) => a + b)` declares numeric dependencies from the same tool. Each reachable measure runs once per row per operation, even when referenced twice. Dependency lists are captured at declaration; only already registered references are accepted, so forward references and cycles cannot be constructed. Nonfinite inputs, computed values and totals are rejected.
 
-## Data and joins
+`tool.window(rows, group, value, { time, from, to })` returns readonly row outputs in selection order: `node`, `group`, `value`, `order`, `running`, `previous`, `rank`, and `timeTotal`. Running totals and previous values follow selection order within each group; the first previous value is `null`. Rank is descending competition rank (9, 9, 3 gives 1, 1, 3), independent of selection order. The optional time range is inclusive; `timeTotal` is the group's total within that explicit range, or `null` without a range. No prior invocation history is inferred. Empty groups have no rows or aggregate entry; use `groups.get(key) ?? 0` when an explicit zero is required. Filter missing values explicitly before evaluation. Group keys use Map identity, including distinct numeric and string keys.
 
-- `data(rows, key?)` accepts array-like objects, typed arrays, iterables or a function returning inputs per parent. The function receives the parent datum, group index and parent list with the parent as `this`. Create a fresh generator for each parent when using single-use iterators.
-- Matching defaults to position. Keys are computed for existing targets first, then new inputs. For existing targets, `this` is the target and the third argument is its group. For inputs these are the parent and input list. Only the first pair per stringified key matches.
-- In `const update = rows.data(input, key)`, the result selects matched targets. `update.enter()` selects candidates for creation and `update.exit()` selects unmatched old targets. Binding replaces the datum on matched targets.
-- `join(enter, update, exit)` calls each supplied function once in that order, including for empty selections. The returned enter and update selections merge by position within each group, with enter taking precedence. The parent follows the merged order. Omitting update keeps the matched selection unchanged.
-- Omitting exit removes all unmatched targets. A callback can choose what to remove with `exit => exit.filter(test).remove()`. Retained exits stay outside the join result and can be selected again from the parent. A saved selection still refers to the same objects, so check for reuse before delayed removal.
-- If the creator throws on its second call, the first target remains attached. Reselect from the parent before retrying.
+Windows traverse input once and retain direct output fields plus group state. Ranking sorts that output in place and restores selection order; it does not copy or cache input rows. Output node references still point to application targets.
 
-## Publication and rendering
-
-Each direct call to `publish(document)` by the owner delivers a fresh document reference through [useSnapshot](./useSnapshot.md). The stable `document.selection` iterable exposes the current roots. Read each target’s `__data__` and `document.children(node)`. Use `parent(node)` to find a parent, `values()` to iterate all depths and `size` to count all targets. Wrapping a document inside a plain object bypasses this publication behavior.
-
-Edits alone send no notification. Previously published documents share the same targets, so another render can expose changes before publication. Store historical values separately if needed. Pass changed primitives or a fresh outer reference to memoized children.
+Create a persistent `tool.latestAggregate(publish)` goal in a managed callback. Its `run(() => tool.aggregate(rows, group, value))` returns `true` only when that request is still latest and its publish callback ran. A newer run or `goal.dispose()` suppresses earlier completions (returning `false`); current errors reject. Model disposal prevents publication. The publish callback can call an existing managed setter or Signal to publish through the Model. Reuse one goal for the same destination, and dispose it when that destination is replaced. `aggregate` alone still captures values before suspension and does not publish or detect subsequent direct input mutation; submit a new request after an edit.
 </file>
 
 <file path="docs/en/api/useSignal.md">
@@ -3083,7 +3251,7 @@ Edits alone send no notification. Previously published documents share the same 
 
 [useListen](./useListen.md) — Receive a Signal in a private callback owned by this Model.
 
-Creates a Signal. Calling the Signal runs `callback` and passes the same arguments to the connected Slots.
+Creates a Signal. Calling the Signal runs `callback` and passes the same arguments to the connected Listeners and Slots.
 
 ```ts
 function useSignal<Port>(port: PortDescriptor<Port>, name: keyof Port, callback: (...args: Args) => unknown): Signal<Args>
@@ -3099,12 +3267,13 @@ function useSignal<Port>(port: PortDescriptor<Port>, name: keyof Port, callback:
 A Signal. Calling it runs the following right there and returns `undefined`:
 
 1. Runs the `callback`s registered under the same name, in registration order.
-2. Passes the same arguments to the Slots connected with [`useConnect`](./useConnect.md).
+2. Stages the call in Facts bound through [`useRules`](./useRules.md). This step does not evaluate rules.
+3. Passes the same arguments to [`useListen`](./useListen.md) Listeners and [`useConnect`](./useConnect.md) Slots in connection registration order. A Listener registered during delivery starts receiving on the next call.
 
 ## Behavior
 
 - A declared Signal must be opened with [`useExport`](./useExport.md). Once opened, it can be called on the instance and on the result of [`usePort`](./usePort.md).
-- If a `callback` or a Slot throws, it stops there and the error is thrown to the caller of the Signal.
+- If a `callback`, Listener, or Slot throws synchronously, later steps stop and the error is thrown to the caller of the Signal. Facts already staged are not undone. A rejected Promise differs from a synchronous throw and does not stop delivery to later connections.
 - If `callback` changes state, the Model is evaluated again in the next microtask, after the Signal returns.
 - Calling a Signal does not return what `callback` returns. When the caller needs a result, it passes a function as an argument and `callback` hands the result to that function. If `callback` is `async`, the result or the failure after `await` is handed back the same way. If a Promise that was not handed back rejects, nothing receives it, so it becomes an `unhandledRejection` and the Model is not terminated.
 - Call it inside [`useEffect`](./useEffect.md) or a callback, not in the Model body. In development mode, calling it in the body prints a warning.
@@ -3841,7 +4010,7 @@ The Hook rules are checked with ESLint, using React's official `rules-of-hooks` 
 | `behavon-hooks/evaluation-purity` | A Model body does no outside work (`publish`, Signal calls, a machine controller's commands and `get()`, and so on). Call transaction operations from managed callbacks and keep `run` and `atomic` bodies synchronous. Selection edits such as `document.selectAll().data(rows)` are also reported; `createDocument()` and reads such as `selectAll().nodes()` are not. |
 | `behavon-hooks/atomic-body-return` | Warns when an inline `transaction.atomic` body can finish without a value or explicitly returns `undefined` or `void`. Only `true` commits. The rule skips named bodies and does not check return types. |
 | `behavon-hooks/exhaustive-deps` | The dependency arrays of `useMemo`, `useCallback`, and `useEffect` are complete |
-| `behavon-hooks/static-model-definition` | The definitions passed to `createModel` and `createPort` are at module top level, and `createResource`, `createRules`, and `createMachine` are called directly at module top level. A definition inside a module-level loop or conditional branch, or in a class instance field, does not count as top level. `behavon` is not loaded with `require` or `import X = require`. Also checks inline Port declarations, reserved member names, Model/Port descriptor consistency, and Port type preservation |
+| `behavon-hooks/static-model-definition` | The definitions passed to `createModel` and `createPort` are at module top level, and `createResource`, `createRules`, and `createMachine` are called directly at module top level. A `createModel` call that instantiates a static Model may be inside a function. A definition inside a module-level loop or conditional branch, or in a class instance field, does not count as top level. `behavon` is not loaded with `require` or `import X = require`. Also checks inline Port declarations, reserved member names, Model/Port descriptor consistency, and Port type preservation |
 
 Hook calls inside an anonymous function are not checked by `rules-of-hooks`, so give Models and custom Hooks a name.
 
@@ -5151,6 +5320,10 @@ timer.dispose()
 
 You can also replace the default clock with your test runner's fake timers. The [test of the Deadline example](../../examples/en/basic-deadline/demo.test.tsx) fakes `setTimeout`, `clearTimeout` and `performance` to move time.
 
+Inspector cache tests freeze only `performance.now()` to distinguish reuse within the bucket at 100 and 199 ms from refresh at 200 ms. Future elapsed times use exact comparisons for integer timestamps and six-decimal precision for fractional timestamps. Separate checks cover the stalled boundary at 4999 and 5000 ms and removal after completion. Observe the Promise returned by `start()` so cancellation during failure cleanup is handled.
+
+The array unsafe randomized oracle has a finite 10-second budget for that case alone, allowing headroom over the observed 5671 ms under concurrent CLI load. Seed 12345, all 4000 steps, 2500 comparisons, and array length boundaries remain unchanged. This budget allows scheduling headroom and is not a performance threshold. The bottleneck and the upper bound under heavier concurrent load remain unverified.
+
 ## Example tests
 
 For concise step-by-step output assertions, scheduled error capture, and virtual-clock timer driving, see `createTestDriver`, `createVirtualClock`, and `drain` in [`behavon/testing`](./api/testing.md).
@@ -5163,7 +5336,7 @@ For concise step-by-step output assertions, scheduled error capture, and virtual
 <file path="skills/behavon-authoring/SKILL.md">
 ---
 name: behavon-authoring
-description: Write and review Behavon Models (Behavon.useState, useArrayState, useSignal, useSlot, useConnect, useModel, usePort, useFuture, useResource, useLabelState/transaction, useMachine). Use when code imports "behavon", or when asked to move state or behavior out of React components into Behavon Models.
+description: Write and review Behavon Models (Behavon.useState, useArrayState, useSignal, useSlot, useConnect, useModel, usePort, useFuture, useResource, useLabelState/transaction, useMachine, useListen, useRules/Fact, transaction.atomic, behavon/time, behavon/testing). Use when code imports "behavon", or when asked to move state or behavior out of React components into Behavon Models.
 ---
 
 # Writing Behavon Models
@@ -5175,10 +5348,28 @@ Behavon runs Models outside React. A Model is a function that calls Hooks with R
 - An instance exists only after `Behavon.createModel(Model, input)`, and it lives until the code that created it calls `dispose()`. It does not belong to a screen: a React component that reads it must not dispose it, and dropping the variable does not stop its timers. Take the React screen down first, then call `dispose()`.
 - Each instance is evaluated on its own, in the next microtask after a state change. A successful outer `transaction.atomic` or `transaction.commit` evaluates several instances together.
 - Call Hooks directly as `Behavon.useX(...)` at the top level, in a fixed order, and keep their results in variables. The Model body does no outside work: no Signal calls, no `publish`, no machine commands. Do side effects in `useEffect`, Signals, `useFuture` or `useResource`.
-- `createModel`, `createPort`, `createResource`, `createRules` and `createMachine` are called at module top level, not inside a Model or component.
+- Keep the definitions passed to `createModel` and `createPort` at module top level. A `createModel` call may instantiate a static Model inside a function; the creator owns disposal. Call `createResource`, `createRules` and `createMachine` directly at module top level. Do not define Models dynamically or perform instance creation as outside work during Model evaluation.
 - A Model receives other instances as its input. There is no `useContext`. Read another instance's result with `useModel` (one observer per instance), use what it exposes with `usePort`.
 - Everything created in an Effect (timers, sockets, listeners) must be removed by its cleanup function. A setter called after the Model is disposed does nothing, so a forgotten timer fails silently.
 - Errors: a Signal or Slot that throws throws to its caller; an error while evaluating again after a state change terminates the Model and is reported like an unhandled React render error.
+
+## Creating a static Model inside a function
+
+```ts
+function Counter() {
+  const [count] = Behavon.useState(0)
+  return count
+}
+
+function runCounter() {
+  const counter = Behavon.createModel(Counter, undefined)
+  try {
+    // Use the instance here.
+  } finally {
+    counter.dispose()
+  }
+}
+```
 
 ## Choosing state
 
@@ -5192,6 +5383,12 @@ Behavon runs Models outside React. A Model is a function that calls Hooks with R
 | Async work with a state (pending, fulfilled, rejected) | `useFuture` |
 | Something opened and closed (a connection, a subscription) | `createResource` + `useResource` |
 | State changed by rewrite rules | `createMachine` + `useMachine` |
+| Receive a Signal without exposing a receiving endpoint | `useListen` with a `useCallback` owned by the receiving Model |
+| Stage Signal facts and explicitly ask or decide rules | `createRules` + `Fact` + `useRules` |
+| Deadlines and periodic ticks | `Deadline`, `Heartbeat` from `behavon/time` |
+| Drive Models and virtual time in tests | `createTestDriver`, `createVirtualClock`, `drain` from `behavon/testing` |
+
+See [useListen](../../docs/en/api/useListen.md), [useRules and Fact](../../docs/en/api/useRules.md), [time Models](../../docs/en/api/time.md), and [testing](../../docs/en/testing.md). `ask` does not consume facts; `decide` can consume the facts selected with `take`. Signal delivery stages facts but does not automatically decide rules.
 
 ## Array state by index path (`useArrayState`)
 
@@ -5201,7 +5398,7 @@ Use `Behavon.useArrayState(initial)` for grids, matrices, nested arrays, or Type
 
 ## Ports, Signals and Slots
 
-Declare what a Model exposes with `createPort`. Fill a Signal with `useSignal` and open it with `useExport`; another Model takes Slots and Signals out with `usePort` and joins them with `useConnect`. Calling a Signal runs its function and the connected Slots synchronously.
+Declare what a Model exposes with `createPort`. Fill a Signal with `useSignal` and open it with `useExport`; another Model takes Slots and Signals out with `usePort` and joins them with `useConnect`. Calling a Signal runs its function, stages bound Facts, then delivers to Listeners and Slots synchronously in connection registration order. Synchronous exceptions stop later delivery.
 
 <!-- docs-example: api/useSignal.md#Example -->
 ```ts
@@ -5345,7 +5542,9 @@ const search = Behavon.createModel(Search, "behavon")
 
 ## Transactions
 
-<!-- docs-example: api/transaction.md#Example -->
+Use [transaction.atomic](../../docs/en/api/transaction.md) for a synchronous transfer. Only literal `true` commits; `false` or a thrown exception rolls back, and the exception propagates. Keep manual `start`/`run`/`commit` for transactions spanning callbacks.
+
+<!-- docs-example: api/transaction.md#Example 2. Transferring in one call -->
 ```ts
 import Behavon, { type Model, type Signal } from "behavon"
 
@@ -5365,15 +5564,11 @@ const Accounts: Model<undefined, string, AccountsPort> = () => {
   const [to] = Behavon.useLabelState(states.to, 0)
 
   const transfer = Behavon.useCallback((amount: number) => {
-    const id = Behavon.createId()
-    Behavon.transaction.start(id, [states.from, states.to])
-    const enough = Behavon.transaction.run(id, ({ get, set }) => {
+    Behavon.transaction.atomic([states.from, states.to], ({ get, set }) => {
       set(states.from, n => n - amount)
       set(states.to, n => n + amount)
       return get(states.from) >= 0
     })
-    if (enough) Behavon.transaction.commit(id)
-    else Behavon.transaction.rollback(id)
   }, [])
   Behavon.useSignal(accountsPort, "transfer", transfer)
   Behavon.useExport(accountsPort, "transfer")
@@ -11141,6 +11336,10 @@ export function withCauseToken<Value>(
   callback: () => Value,
 ): Value
 ⋮----
+/** Runs the callback synchronously with a reason, preserving its result or exception.
+ * Restores the previous reason on exit; does not carry the reason across await.
+ * The callback still runs when inspection is disabled.
+ */
 export function withInspectionReason<Value>(reason: string, callback: () => Value): Value
 ⋮----
 export function withExternalCause<Value>(descriptor: ExternalCauseDescriptor, callback: () => Value): Value
@@ -12013,7 +12212,7 @@ Comparison against typical usage models of Zustand 5.x, Redux Toolkit 2.x, and X
 
 ## Example showcase
 
-[`examples/`](https://github.com/behavon/behavon/blob/main/examples/en/README.md) contains 61 bilingual examples (22 single-feature `Basic` · 18 `Integrated` flows · 21 domain `Showcase` cases) built solely on the public API and verified by typechecks, lint, and tests (run `cd examples && npm run demo:en` to filter by tier and search by API in the browser):
+[`examples/`](https://github.com/behavon/behavon/blob/main/examples/en/README.md) contains 62 bilingual examples (22 single-feature `Basic` · 19 `Integrated` flows · 21 domain `Showcase` cases) built solely on the public API and verified by typechecks, lint, and tests (run `cd examples && npm run demo:en` to filter by tier and search by API in the browser):
 
 - **[api-server](https://github.com/behavon/behavon/tree/main/examples/en/api-server)**: Handles Node.js HTTP requests as `Signal`s across service and repository Models without React, including ordered graceful shutdown.
 - **[bank-transfer](https://github.com/behavon/behavon/tree/main/examples/en/bank-transfer) & [library-circulation](https://github.com/behavon/behavon/tree/main/examples/en/library-circulation)**: Cascading multi-Model `transaction` rollbacks and per-operation Undo/Redo history.

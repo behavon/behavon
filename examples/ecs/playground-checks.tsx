@@ -1,6 +1,7 @@
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as worldModule from "./world";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -24,6 +25,16 @@ export function checkPlayground(element: ReactElement, labels: {
     it("changes the region, restores a checkpoint across strategies, advances, and changes scenes", async () => {
       const container = document.createElement("div");
       const root = createRoot(container);
+      const original = worldModule.createWorld;
+      const comparedAngles: (number | undefined)[] = [];
+      vi.spyOn(worldModule, "createWorld").mockImplementation((scene, load, strategy, initial) => {
+        const world = original(scene, load, strategy, initial);
+        return { ...world, async tick(input) {
+          const next = await world.tick(input);
+          if (initial && scene === "state" && strategy === "plain") comparedAngles.push(next.rows[3].angle);
+          return next;
+        } };
+      });
       const tick = () => container.querySelector("[data-ecs-tick]")?.textContent;
       const active = () => container.querySelectorAll(".ecs-entity[data-active='true']").length;
       async function click(label: string) {
@@ -44,10 +55,17 @@ export function checkPlayground(element: ReactElement, labels: {
         await act(async () => root.render(element));
         expect(container.querySelector("h2")?.textContent).toBe(labels.title);
         expect(tick()).toBe("0");
+        expect(container.querySelector("[data-ecs-task]")?.textContent).toContain("0");
         await click(labels.toggle);
         expect(tick()).toBe("1");
         expect(active()).toBe(5);
+        expect(container.querySelector("[data-ecs-task]")?.textContent).toContain(labels.title === "ECS 실험실" ? "달성" : "Achieved");
         await click(labels.save);
+        await click(labels.title === "ECS 실험실" ? "5틱 네 전략 비교" : "Compare four strategies for 5 ticks");
+        expect(container.querySelector("[data-ecs-comparison]")?.textContent).toContain(labels.title === "ECS 실험실" ? "5틱 상태 일치" : "States match at all 5 ticks");
+        expect(container.querySelector("[data-ecs-comparison]")?.textContent).toContain(labels.title === "ECS 실험실" ? "미지원" : "Unsupported");
+        expect(tick()).toBe("1");
+        expect(comparedAngles).toEqual([2, 3, 4, 5, 6]);
         await click(labels.toggle);
         expect(tick()).toBe("2");
         expect(active()).toBe(0);
@@ -57,6 +75,7 @@ export function checkPlayground(element: ReactElement, labels: {
         await click(labels.restore);
         expect(tick()).toBe("1");
         expect(active()).toBe(5);
+        expect(container.querySelector("[data-ecs-task]")?.textContent).toContain(labels.title === "ECS 실험실" ? "달성" : "Achieved");
         await click(labels.step);
         expect(tick()).toBe("2");
         expect(active()).toBe(5);
@@ -85,6 +104,7 @@ export function checkPlayground(element: ReactElement, labels: {
         await click(labels.reset);
         expect(tick()).toBe("0");
         expect(active()).toBe(before);
+        expect(container.querySelector("[data-ecs-task]")?.textContent).toContain("0");
       } finally {
         await act(async () => root.unmount());
       }

@@ -46,7 +46,7 @@ The npm package contains `llms-full.txt` (every page below in one file) and `ski
 
 ## Rules
 
-- [createRules() · Fact · useRules()](https://github.com/behavon/behavon/blob/main/docs/en/api/useRules.md): Rules
+- [createRules() · Fact · useRules()](https://github.com/behavon/behavon/blob/main/docs/en/api/useRules.md): `createRules(spec)` · `useRules(spec, bindings, options?)`
 
 ## Time Models
 

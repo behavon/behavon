@@ -1,0 +1,34 @@
+name: WebGPU hardware
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hardware:
+    # Dedicated, operator-provisioned Windows GPU machine with Edge and Node 24.
+    runs-on: [self-hosted, Windows, webgpu]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: npm ci
+      - name: Provision isolated browser driver
+        shell: pwsh
+        run: |
+          npm install --prefix "$env:RUNNER_TEMP/behavon-gpu-driver" --no-package-lock --no-save playwright@1.67.0-alpha-2026-12-17
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "PLAYWRIGHT_MODULE=$env:RUNNER_TEMP/behavon-gpu-driver/node_modules/playwright/index.mjs" >> $env:GITHUB_ENV
+      - name: Verify hardware submissions and independent totals
+        run: node scripts/verify-browser-gpu.mjs --negative-controls
+      - name: Build the library and install example dependencies
+        run: |
+          npm run build:lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --prefix examples
+        shell: pwsh
+      - name: Verify dashboard totals, timing and GPU controls
+        env:
+          MOBILITY_SERVE: "1"
+        run: node examples/scripts/verify-mobility.mjs

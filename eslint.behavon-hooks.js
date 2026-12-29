@@ -2744,7 +2744,7 @@ const evaluationPurityRule = {
         if (hook === "useFuture" && path.length >= 1 && (path[0] === "start" || path[0] === "abort")) return true;
         if (hook === "useResource" && path.length >= 2 && path[0] === "1") return true;
         // Every controller member, get included, reads or changes the live machine state.
-        if (hook === "useSelection" && path[0] === "select") return true;
+        if (hook === "useSelection" && ["select", "aggregate", "window"].includes(path[0])) return true;
         if (hook === "useRules" && (path[0] === "ask" || path[0] === "decide")) return true;
         if (hook === "useMachine" && path.length >= 2 && path[0] === "1") return true;
         return undefined;

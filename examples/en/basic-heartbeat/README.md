@@ -22,6 +22,6 @@
 <!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
 Open 'Basic: Shared periodic ticks (Heartbeat)' in the demo app (`npm run demo:en`) and try the following.
 
-1. Start to see both observers receive the same sequence. Stop to freeze both counters.
-2. Restart and check the sequence.
+1. Press Start and wait one second: 1 / 1. Press Stop before the next tick; both values stay 1 / 1 even after four seconds.
+2. Press Start again: after one second it is 1 / 1, after two seconds 2 / 2. Restart begins a new sequence at 1.
 <!-- demo-guide:end -->

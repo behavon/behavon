@@ -4,11 +4,15 @@ A document editor example that builds the separation of concerns and composition
 
 The code is shared with the Korean example: [document.ts](./document.ts) re-exports `editing-subject.ts`, `versioning-subject.ts`, `readonly-subject.ts` and `document.ts` from `../../ko/subject-oriented-editor/`, and [document-view.tsx](./document-view.tsx) provides the English React view.
 
+## Problem and design choice
+
+Directly coupling editing, versioning, and locking makes storage policy changes spread across features. Compose three independent Subjects in a parent Weaving Model that defines version-on-save and lock blocking. The Weaving Model composes policy through one DocumentPort without changing the three Subjects. Wiring saved to record stores Hello! as v2; the lock guard blocks edits. The lock applies to operations through this Port.
+
 ## Learning guide
 
 <!-- catalog-meta:start (generated from catalog.ts; npm run docs:demo-guide) -->
 - **ID**: `subject-oriented-editor` · **Tier**: Showcase · Domain theme · **Topic**: Editors and role composition
-- **When to read**: When weaving independently authored Editing, Versioning, and Access Subjects without modifying their code
+- **When to read**: When composing independent editing, versioning, and locking Subjects through a DocumentPort that defines version-on-save and lock blocking
 - **Keywords**: `#Architecture & benchmarks` `#Model assembly & wiring`
 <!-- catalog-meta:end -->
 
@@ -40,9 +44,9 @@ Behavon does not provide implicit method interception or automatic symmetric mer
 <!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
 Open 'Subject-Oriented (SOP) document editor' in the demo app (`npm run demo:en`) and try the following.
 
-1. Click 'Append text' and then 'Save' so the saved Signal merges with the versioning Slot to record v2.
-2. Click 'Lock read-only' and then 'Append text' to see Override block the edit and record 'edit' under blocked attempts.
-3. Click 'Unlock' and then 'Restore v1' to revert the content and record a new version.
+1. Click 'Append text' and then 'Save': content Hello!, version v2. The saved Signal is wired to the versioning Slot.
+2. Click 'Lock read-only' and then 'Append text': content stays Hello!, version stays v2, and blocked attempts includes edit.
+3. Click 'Unlock' and then 'Restore v1': content returns to Hello and the restored content is recorded as v3, preserving the earlier versions.
 <!-- demo-guide:end -->
 
 ## Files

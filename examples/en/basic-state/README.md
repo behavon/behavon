@@ -24,7 +24,7 @@ Open 'Basic: State updates (useState)' in the demo app (`npm run demo:en`) and t
 
 1. Click 'Increment once' to advance from the initial 0 to 1.
 2. Click 'Set step to 2 and restart', then click 'Increment once' to get 2.
-3. Click 'Reset', then compare 'Direct value twice' against 'Functional twice' to see batch accumulation.
+3. Click 'Reset' (count 0, step 1), then 'Direct value twice': count 1. Reset again before 'Functional twice': count 2. Each comparison starts from 0.
 <!-- demo-guide:end -->
 
 ## Files

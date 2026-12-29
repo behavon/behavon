@@ -63,6 +63,8 @@ export type InspectionEventInput = DistributiveOmit<
 >;
 
 const RUNTIME_COUNTER_KEY = Symbol.for("behavon.nextRuntimeNumber");
+// Only Hook sites remain readable while delivering a disposal; Model queries stay absent.
+let finalizingHookSites: ((id: ModelId) => ModelHookSites | undefined) | undefined;
 
 function allocateRuntimeId(): string {
   const g = globalThis as Record<symbol, unknown>;
@@ -493,19 +495,27 @@ export function onInspectionModelFinalizing(
         ? "abort"
         : "explicit";
     const lifetimeMs = Math.max(0, inspectionNow() - meta.createdAt);
-    emitInspectionEvent({
-      type: "model-disposed",
-      modelId: id,
-      modelName: meta.modelName,
-      reason: reasonKind,
-      ...(hasTerminalError ? { error: terminalError } : {}),
-      lifetimeMs,
-      evaluationCount: meta.evaluationCount,
-      commitCount: meta.commitCount,
-      operationId: disposeOpId,
-      ...(parentOperationId !== undefined ? { parentOperationId } : {}),
-      causes: attachContextCauses(),
-    });
+    const previousHookSites = finalizingHookSites;
+    finalizingHookSites = (requestedId) => requestedId === id
+      ? pullAdapter?.getHookSites?.(instance, meta)
+      : previousHookSites?.(requestedId);
+    try {
+      emitInspectionEvent({
+        type: "model-disposed",
+        modelId: id,
+        modelName: meta.modelName,
+        reason: reasonKind,
+        ...(hasTerminalError ? { error: terminalError } : {}),
+        lifetimeMs,
+        evaluationCount: meta.evaluationCount,
+        commitCount: meta.commitCount,
+        operationId: disposeOpId,
+        ...(parentOperationId !== undefined ? { parentOperationId } : {}),
+        causes: attachContextCauses(),
+      });
+    } finally {
+      finalizingHookSites = previousHookSites;
+    }
   }
 }
 
@@ -828,7 +838,7 @@ export const runtimeInspectorInternal: RuntimeInspector = Object.freeze({
   getHookSites(id: ModelId): ModelHookSites | undefined {
     if (!__BEHAVON_INSPECTOR__ || pullAdapter?.getHookSites === undefined) return undefined;
     const instance = liveInstances.get(id);
-    if (instance === undefined) return undefined;
+    if (instance === undefined) return finalizingHookSites?.(id);
     const meta = instanceMeta.get(instance);
     if (meta === undefined) return undefined;
     return pullAdapter.getHookSites(instance, meta);

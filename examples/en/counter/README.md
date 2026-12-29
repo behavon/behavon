@@ -29,8 +29,8 @@ Counts up and down, adds any amount, and resets to the starting value.
 <!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
 Open 'Counter' in the demo app (`npm run demo:en`) and try the following.
 
-1. Click +1 and -1 to change the number.
-2. +5 adds five at once.
+1. Click +1: 0 becomes 1. Click -1: it returns to 0.
+2. Click +5: 0 becomes 5.
 3. Reset goes back to the starting value, 0.
 <!-- demo-guide:end -->
 

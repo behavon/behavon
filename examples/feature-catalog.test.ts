@@ -1,3 +1,6 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { DemoGuideView as KoPurposeGuide } from "./ko/demo/demo-guide";
+import { DemoGuideView as EnPurposeGuide } from "./en/demo/demo-guide";
 /* eslint-disable behavon-hooks/canonical-api -- test inspects all exported runtime keys of the behavon namespace */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -9,6 +12,7 @@ import * as timeNamespace from "behavon/time";
 import * as testingNamespace from "behavon/testing";
 import { describe, expect, it } from "vitest";
 import {
+  getExamplePurpose,
   CASE_CATALOG,
   CASE_CATALOG_BY_ID,
   EXAMPLE_TAGS,
@@ -397,8 +401,8 @@ describe("public API feature correspondence & learning catalog", () => {
     }
   });
 
-  it("assigns bilingual titles, whenToRead reasons, valid 1..4 tags, and existing entryFiles to all 61 cases", () => {
-    expect(CASE_CATALOG).toHaveLength(61);
+  it("assigns bilingual titles, whenToRead reasons, valid 1..4 tags, and existing entryFiles to all registered cases", () => {
+    expect(CASE_CATALOG).toHaveLength(65);
     expect(EXAMPLE_TAGS.length).toBe(14);
     expect(STARTER_CASE_IDS).toEqual([
       "basic-state",
@@ -454,4 +458,26 @@ describe("public API feature correspondence & learning catalog", () => {
       );
     }
   });
+});
+
+describe("DOC-102 example purposes", () => {
+  it("classifies registered cases through both language adapters and rejects missing purposes", () => {
+    for (const entry of CASE_CATALOG) {
+const purpose = getExamplePurpose(entry.id);
+    expect(["api", "integration", "problem-solving", "architecture", "verification"]).toContain(purpose);
+    expect(koDemoCases.find(item => item.id === entry.id)?.purpose).toBe(purpose);
+    expect(enDemoCases.find(item => item.id === entry.id)?.purpose).toBe(purpose);
+    }
+    expect(getExamplePurpose("selection-observatory")).toBe("verification");
+    expect(getExamplePurpose("mobility-analytics")).toBe("problem-solving");
+    expect(getExamplePurpose("analytics-benchmark")).toBe("verification");
+    expect(() => getExamplePurpose("unregistered-example")).toThrow(/purpose/i);
+  });
+});
+
+it("shows the primary purpose on both language case openings", () => {
+ const ko = koDemoCases.find(item => item.id === "basic-state")!;
+ const en = enDemoCases.find(item => item.id === "basic-state")!;
+ expect(renderToStaticMarkup(KoPurposeGuide({ demoCase: ko }))).toContain('data-guide-purpose="true">API \uD559\uC2B5</div>');
+ expect(renderToStaticMarkup(EnPurposeGuide({ demoCase: en }))).toContain('data-guide-purpose="true">API learning</div>');
 });

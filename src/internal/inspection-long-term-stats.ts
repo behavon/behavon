@@ -723,6 +723,18 @@ export function createLongTermStatsTracker(probe: LongTermRuntimeProbe): LongTer
     }
   };
 
+  const releaseModelAsyncEntries = (modelId: ModelId): void => {
+    for (const [key, entry] of inFlightFutures) {
+      if (entry.modelId === modelId) inFlightFutures.delete(key);
+    }
+    for (const [key, entry] of inFlightResources) {
+      if (entry.modelId === modelId) inFlightResources.delete(key);
+    }
+    for (const key of openResourceIds) {
+      if (key.startsWith(`${modelId}:`)) openResourceIds.delete(key);
+    }
+  };
+
   const resolveModelPath = (modelId: ModelId, fallbackName?: string): string => {
     if (topologyDirty) {
       refreshLiveTopology();
@@ -905,7 +917,51 @@ export function createLongTermStatsTracker(probe: LongTermRuntimeProbe): LongTer
     },
     recordExcluded(reason: "paused" | "filtered", event?: InspectionEvent): void {
       if (!active) return;
-      if (event !== undefined) trackTopology(event);
+      if (event !== undefined) {
+        trackTopology(event);
+        // Exclusion suppresses execution samples, not the lifetime of tracked entities.
+        switch (event.type) {
+          case "model-disposed":
+            releaseModelAsyncEntries(event.modelId);
+            firstCommitPending.delete(event.modelId);
+            lineageByModelId.delete(event.modelId);
+            nameByModelId.delete(event.modelId);
+            break;
+          case "transaction-started":
+            if (!event.nested) setBoundedMap(inFlightTransactions, event.transactionKey, event.timestamp);
+            break;
+          case "transaction-committed":
+          case "transaction-rolledback":
+            inFlightTransactions.delete(event.transactionKey);
+            break;
+          case "future-transition": {
+            const key = `${event.modelId}:${event.hookIndex}:${String(event.runKey)}`;
+            if (event.transition === "started") {
+              setBoundedMap(inFlightFutures, key, { seriesKey: "", startedAt: event.timestamp, modelId: event.modelId });
+            } else if (event.transition !== "pending" && event.transition !== "late-rejection") {
+              inFlightFutures.delete(key);
+            }
+            break;
+          }
+          case "resource-transition": {
+            const key = `${event.modelId}:${event.hookIndex}`;
+            if (event.transition === "open-requested" || event.transition === "close-requested") {
+              setBoundedMap(inFlightResources, key, { seriesKey: "", startedAt: event.timestamp, modelId: event.modelId });
+            } else if (
+              event.transition === "opened" || event.transition === "closed"
+              || event.transition === "open-failed" || event.transition === "close-failed"
+              || event.transition === "aborted" || event.transition === "lost"
+            ) {
+              inFlightResources.delete(key);
+              if (event.transition === "opened") openResourceIds.add(key);
+              else openResourceIds.delete(key);
+            }
+            break;
+          }
+          default:
+            break;
+        }
+      }
       if (reason === "paused") excludedPausedCount += 1;
       else excludedFilteredCount += 1;
     },
@@ -943,15 +999,7 @@ export function createLongTermStatsTracker(probe: LongTermRuntimeProbe): LongTer
         case "model-disposed": {
           firstCommitPending.delete(event.modelId);
           // Ensure model exists in series if evaluated, then sweep per-model in-flight maps to keep O(live) memory
-          for (const [fKey, fVal] of inFlightFutures) {
-            if (fVal.modelId === event.modelId) inFlightFutures.delete(fKey);
-          }
-          for (const [rKey, rVal] of inFlightResources) {
-            if (rVal.modelId === event.modelId) inFlightResources.delete(rKey);
-          }
-          for (const resId of [...openResourceIds]) {
-            if (resId.startsWith(`${event.modelId}:`)) openResourceIds.delete(resId);
-          }
+          releaseModelAsyncEntries(event.modelId);
           lineageByModelId.delete(event.modelId);
           nameByModelId.delete(event.modelId);
           break;
@@ -1133,7 +1181,8 @@ export function createLongTermStatsTracker(probe: LongTermRuntimeProbe): LongTer
           break;
         }
         case "transaction-started": {
-          setBoundedMap(inFlightTransactions, event.transactionKey, event.timestamp);
+          // Joined scopes share their root's lock lifetime and have no separate commit event.
+          if (!event.nested) setBoundedMap(inFlightTransactions, event.transactionKey, event.timestamp);
           break;
         }
         case "transaction-committed": {
@@ -1274,7 +1323,7 @@ export function createLongTermStatsTracker(probe: LongTermRuntimeProbe): LongTer
               openResourceIds.delete(resKey);
               series.cancelled += 1;
             } else {
-              if (event.transition === "open-failed") openResourceIds.delete(resKey);
+              openResourceIds.delete(resKey);
               series.failed += 1;
             }
             const inFlight = inFlightResources.get(resKey);

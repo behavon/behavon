@@ -1,5 +1,6 @@
 import { selectionPublication, selectionTool, type SelectionTool } from "./internal/selection.js";
 export type { Selection, SelectionNode, SelectionTool, SelectionView } from "./internal/selection.js";
+export type { Dimension, Measure, DimensionIndex, AggregateBackend, AggregateOptions, AggregateResult } from "./internal/dimension.js";
 import { Fact, ruleInstance, requireOutsideRules, stageObservedSignal, stageSignal, validateRules, type Bindings, type Controller, type RuleBindingsChange, type RuleChecks, type RuleSpec } from "./internal/rules.js";
 import {
   abortSnapshotOwner,
@@ -2531,7 +2532,9 @@ function assertSetterEvaluationOwner(
 
 const HOOK_SITE_STACK_MAX_LINES = 16;
 // null marks a composite Hook's internal slot sharing the previous call site.
-const modelHookStacks = __BEHAVON_INSPECTOR__ ? new WeakMap<Function, (string | null | undefined)[]>() : undefined;
+const modelHookStacks = __BEHAVON_INSPECTOR__
+  ? new WeakMap<Function, (string | null | undefined)[] & { complete?: boolean }>()
+  : undefined;
 let skipNextHookSiteCapture = false;
 
 function recordModelHookStack(modelFn: Function, hookIndex: number): void {
@@ -2555,7 +2558,7 @@ function recordModelHookStack(modelFn: Function, hookIndex: number): void {
 function shouldCaptureModelHookSites(modelFn: Function, expectedHookCount: number | undefined): boolean {
   const recorded = modelHookStacks!.get(modelFn);
   if (recorded === undefined) return true;
-  if (expectedHookCount === undefined) return false;
+  if (expectedHookCount === undefined) return recorded.complete !== true;
   if (recorded.length < expectedHookCount) return true;
   for (let i = 0; i < expectedHookCount; i += 1) {
     if (recorded[i] === undefined) return true;
@@ -4565,7 +4568,13 @@ function prepareModel(instance: RuntimeModelInstance, input: unknown, transactio
         recordEvaluationCount(instance);
         activeAttemptCounted = true;
       }
-      if (!context.renderPhaseUpdateRequested) return draft;
+      if (!context.renderPhaseUpdateRequested) {
+        if (__BEHAVON_INSPECTOR__ && captureHookSites) {
+          const sites = modelHookStacks!.get(instance.model);
+          if (sites !== undefined) sites.complete = true;
+        }
+        return draft;
+      }
 
       const attemptHooks = draft.hooks.map((hook) => hook.cell);
       const canRetry = attempt < renderPhaseEvaluationLimit;
@@ -7588,16 +7597,18 @@ function finishResourceOpen(cell: ResourceCell, operation: RuntimeResourceOperat
   cell.actionController = new AbortController();
   const openedOpId = setResourceSnapshot(cell, { phase: "open" }, operation);
   terminalizeResourceRequests(operation, { status: "succeeded", outcome: "opened" });
+  let emissionFailed = false;
   let emissionFailure: unknown;
   try {
     const emitOpened = () => emitResource(cell, "opened", Object.freeze({ operation: operation.id }));
     if (openedOpId !== undefined) withOperationFrame(openedOpId, cell.owner.id, emitOpened);
     else emitOpened();
   } catch (error: unknown) {
+    emissionFailed = true;
     emissionFailure = error;
   }
   advanceResourceQueue(cell);
-  if (emissionFailure !== undefined) throw emissionFailure;
+  if (emissionFailed) throw emissionFailure;
 }
 
 function failResourceOpen(cell: ResourceCell, operation: RuntimeResourceOperation, error: unknown): void {
@@ -7606,16 +7617,18 @@ function failResourceOpen(cell: ResourceCell, operation: RuntimeResourceOperatio
   cell.actionController = undefined;
   const failedOpId = setResourceSnapshot(cell, { phase: "closed", closedBy: "openFailed", reason: operation.reason }, operation, error);
   terminalizeResourceRequests(operation, { status: "failed", error });
+  let emissionFailed = false;
   let emissionFailure: unknown;
   try {
     const emitOpenFailed = () => emitResource(cell, "openFailed", Object.freeze({ operation: operation.id, error }));
     if (failedOpId !== undefined) withOperationFrame(failedOpId, cell.owner.id, emitOpenFailed);
     else emitOpenFailed();
   } catch (reason: unknown) {
+    emissionFailed = true;
     emissionFailure = reason;
   }
   advanceResourceQueue(cell);
-  if (emissionFailure !== undefined) throw emissionFailure;
+  if (emissionFailed) throw emissionFailure;
 }
 
 function startResourceOpen(cell: ResourceCell, operation: RuntimeResourceOperation): void {
@@ -7687,16 +7700,18 @@ function finishResourceClose(cell: ResourceCell, operation: RuntimeResourceOpera
   cell.activeActionsByToken.delete(operation.token);
   const closedOpId = setResourceSnapshot(cell, { phase: "closed", closedBy: "close", reason: operation.reason }, operation);
   terminalizeResourceRequests(operation, { status: "succeeded", outcome: "closed" });
+  let emissionFailed = false;
   let emissionFailure: unknown;
   try {
     const emitClosed = () => emitResource(cell, "closed", Object.freeze({ operation: operation.id, reason: operation.reason }));
     if (closedOpId !== undefined) withOperationFrame(closedOpId, cell.owner.id, emitClosed);
     else emitClosed();
   } catch (error: unknown) {
+    emissionFailed = true;
     emissionFailure = error;
   }
   advanceResourceQueue(cell);
-  if (emissionFailure !== undefined) throw emissionFailure;
+  if (emissionFailed) throw emissionFailure;
 }
 
 function failResourceClose(cell: ResourceCell, operation: RuntimeResourceOperation, error: unknown): void {
@@ -7708,12 +7723,14 @@ function failResourceClose(cell: ResourceCell, operation: RuntimeResourceOperati
   cell.activeActionsByToken.delete(operation.token);
   const closeFailedOpId = setResourceSnapshot(cell, { phase: "closed", closedBy: "closeFailed", reason: operation.reason }, operation, error);
   terminalizeResourceRequests(operation, { status: "failed", error });
+  let emissionFailed = false;
   let emissionFailure: unknown;
   try {
     const emitCloseFailed = () => emitResource(cell, "closeFailed", Object.freeze({ operation: operation.id, error }));
     if (closeFailedOpId !== undefined) withOperationFrame(closeFailedOpId, cell.owner.id, emitCloseFailed);
     else emitCloseFailed();
   } catch (reason: unknown) {
+    emissionFailed = true;
     emissionFailure = reason;
   }
   try {
@@ -7723,7 +7740,7 @@ function failResourceClose(cell: ResourceCell, operation: RuntimeResourceOperati
     reportResourceCleanupError(cell, reason, "closeFailed", operation.reason);
   }
   advanceResourceQueue(cell);
-  if (emissionFailure !== undefined) throw emissionFailure;
+  if (emissionFailed) throw emissionFailure;
 }
 
 function runResourceClose(cell: ResourceCell, operation: RuntimeResourceOperation): void {
@@ -7808,15 +7825,17 @@ function resourceTerminated(cell: ResourceCell, token: number, reason: unknown):
   const lostOpId = setResourceSnapshot(cell, { phase: "closed", closedBy: "lost", reason });
   terminalizeResourceRequests(unstarted, { status: "succeeded", outcome: "alreadyClosed" });
   const emitLost = () => emitResource(cell, "lost", Object.freeze({ operation: createResourceIdentity<ResourceOperationId>(), reason }));
+  let emissionFailed = false;
   let emissionFailure: unknown;
   try {
     if (lostOpId !== undefined) withOperationFrame(lostOpId, cell.owner.id, emitLost);
     else emitLost();
   } catch (error: unknown) {
+    emissionFailed = true;
     emissionFailure = error;
   }
   advanceResourceQueue(cell);
-  if (emissionFailure !== undefined) throw emissionFailure;
+  if (emissionFailed) throw emissionFailure;
 }
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -8014,12 +8033,15 @@ function resourceCommandAbort(cell: ResourceCell, reason: unknown): ResourceRequ
   const phase = cell.snapshot.phase;
   const token = cell.token;
   const request = newResourceRequest("abort", "started", { id: operation, kind: "close", token: cell.token, reason, requests: [] }, { status: "succeeded", outcome: "aborted" });
+  let requestedFailed = false;
   let requestedFailure: unknown;
   try {
     emitResource(cell, "abortRequested", Object.freeze({ request: request.publicRequest.id, operation, reason, phase }));
   } catch (error: unknown) {
+    requestedFailed = true;
     requestedFailure = error;
   }
+  let terminalFailed = false;
   let terminalFailure: unknown;
   if (
     cell.token === token &&
@@ -8040,11 +8062,12 @@ function resourceCommandAbort(cell: ResourceCell, reason: unknown): ResourceRequ
       if (abortedOpId !== undefined) withOperationFrame(abortedOpId, cell.owner.id, emitAborted);
       else emitAborted();
     } catch (error: unknown) {
+      terminalFailed = true;
       terminalFailure = error;
     }
   }
-  if (requestedFailure !== undefined) throw requestedFailure;
-  if (terminalFailure !== undefined) throw terminalFailure;
+  if (requestedFailed) throw requestedFailure;
+  if (terminalFailed) throw terminalFailure;
   return request.publicRequest;
 }
 

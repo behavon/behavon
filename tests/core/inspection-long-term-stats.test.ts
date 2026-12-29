@@ -10,8 +10,11 @@ import {
   recordExternalEvent,
   runtimeInspector,
   type LongTermStatsReport,
+  type ResourceTransitionEvent,
+  type FutureTransitionEvent,
 } from "behavon/inspector";
 import { inspectModelInstanceForTests } from "../../src/internal/model-inspection";
+import { createLongTermStatsTracker } from "../../src/internal/inspection-long-term-stats";
 
 interface ChildPort {
   readonly work: Signal<readonly [payload: { readonly big: string }]>;
@@ -74,6 +77,130 @@ async function settle(): Promise<void> {
 }
 
 describe("Inspector long-term streaming statistics (FEAT-031)", () => {
+  it.each([true, false])("BUG-240: resource progress preserves open lifetime until terminal close (excluded=%s)", (excluded) => {
+    const tracker = createLongTermStatsTracker({ runtimeId: "resource-lifetime", getModels: () => [], getRelations: () => [], getFullCaptureActive: () => false });
+    tracker.start();
+    const event: ResourceTransitionEvent = {
+      type: "resource-transition", sequence: 1, timestamp: 1, runtimeId: "resource-lifetime",
+      operationId: 1, causes: [], modelId: 1, hookIndex: 0, transition: "opened", phase: "open",
+    };
+    tracker.recordEvent(event);
+    const before = tracker.buildReport().io;
+    const record = (next: ResourceTransitionEvent) => excluded ? tracker.recordExcluded("paused", next) : tracker.recordEvent(next);
+    for (const transition of ["action-invoked", "close-requested", "closing"] as const) {
+      record({ ...event, transition });
+      tracker.sampleTrendNow();
+      expect(tracker.buildReport().resourceTrend.at(-1)?.openResources).toBe(1);
+    }
+    record({ ...event, transition: "close-failed", phase: "closed" });
+    tracker.sampleTrendNow();
+    expect(tracker.buildReport().resourceTrend.at(-1)?.openResources).toBe(0);
+    if (excluded) expect(tracker.buildReport().io).toEqual(before);
+  });
+
+  it("BUG-240: excluded late rejection cannot settle the newer Future run", () => {
+    const tracker = createLongTermStatsTracker({ runtimeId: "future-lifetime", getModels: () => [], getRelations: () => [], getFullCaptureActive: () => false });
+    tracker.start();
+    const event: FutureTransitionEvent = {
+      type: "future-transition", sequence: 1, timestamp: 1, runtimeId: "future-lifetime",
+      operationId: 1, causes: [], modelId: 1, hookIndex: 0, runKey: 1, concurrency: "latest", input: undefined, transition: "started",
+    };
+    tracker.recordEvent(event);
+    const before = tracker.buildReport().io;
+    tracker.recordExcluded("filtered", { ...event, transition: "cancelled" });
+    tracker.recordExcluded("filtered", { ...event, transition: "started", runKey: 2 });
+    tracker.recordExcluded("filtered", { ...event, transition: "late-rejection" });
+    tracker.sampleTrendNow();
+    expect(tracker.buildReport().resourceTrend.at(-1)?.pendingFutures).toBe(1);
+    tracker.recordExcluded("filtered", { ...event, transition: "fulfilled", runKey: 2 });
+    tracker.sampleTrendNow();
+    expect(tracker.buildReport().resourceTrend.at(-1)?.pendingFutures).toBe(0);
+    expect(tracker.buildReport().io).toEqual(before);
+  });
+
+  it.each([
+    { commit: true, excluded: false }, { commit: false, excluded: false },
+    { commit: true, excluded: true }, { commit: false, excluded: true },
+  ])("BUG-240: joined transactions do not outlive their root ($commit, excluded=$excluded)", ({ commit, excluded }) => {
+    const collector = createInspectionCollector();
+    const ids = Behavon.createId({ a: Behavon.StateType<number>(), b: Behavon.StateType<number>() });
+    const port = Behavon.createPort<{ go: Signal<readonly []> }>({ go: Behavon.SignalType() });
+    const counts: number[] = [];
+    const Model: Model<undefined, number, { go: Signal<readonly []> }> = () => {
+      const [a] = Behavon.useLabelState(ids.a, 0);
+      const [b] = Behavon.useLabelState(ids.b, 0);
+      const go = Behavon.useCallback(() => {
+        const independent = Behavon.createId();
+        Behavon.transaction.start(independent, [ids.b]);
+        for (let i = 0; i < 2; i++) {
+          const root = Behavon.createId();
+          Behavon.transaction.start(root, [ids.a]);
+          Behavon.transaction.run(root, () => {
+            const joined = Behavon.createId();
+            Behavon.transaction.start(joined, [ids.a]);
+            Behavon.transaction.commit(joined);
+          });
+          if (excluded) collector.pause();
+          if (commit) Behavon.transaction.commit(root);
+          else Behavon.transaction.rollback(root);
+          collector.resume();
+          counts.push(collector.getLongTermStats().resourceTrend.at(-1)!.openTransactions);
+        }
+        if (excluded) collector.pause();
+        Behavon.transaction.rollback(independent);
+        collector.resume();
+        counts.push(collector.getLongTermStats().resourceTrend.at(-1)!.openTransactions);
+      }, []);
+      Behavon.useSignal(port, "go", go);
+      Behavon.useExport(port, "go");
+      return a + b;
+    };
+    const model = Behavon.createModel(Model, undefined);
+    try {
+      collector.startLongTermStats();
+      model.go();
+      expect(counts).toEqual([1, 1, 0]);
+      if (excluded) expect(collector.getLongTermStats().phases.find((phase) => phase.phase === "transaction-lock")?.durationMs.count).toBe(0);
+    } finally {
+      model.dispose();
+      collector.disconnect();
+    }
+  });
+
+  it.each(["paused", "filtered"] as const)("BUG-240: %s disposal closes only its owner's resources and futures without execution samples", async (mode) => {
+    let exclude = false;
+    const collector = createInspectionCollector({ filter: () => !exclude });
+    const resource = Behavon.createResource({ open: () => ({}), close: () => undefined, abort: () => undefined });
+    const Model = () => {
+      const [, control] = Behavon.useResource(resource, undefined);
+      const future = Behavon.useFuture(() => new Promise<void>(() => undefined), { concurrency: "latest" });
+      Behavon.useEffect(() => { control.open(); void future.start(undefined).catch(() => undefined); }, []);
+      return null;
+    };
+    collector.startLongTermStats();
+    const first = Behavon.createModel(Model, undefined);
+    const second = Behavon.createModel(Model, undefined);
+    try {
+      await settle();
+      const before = collector.getLongTermStats();
+      expect(before.resourceTrend.at(-1)).toMatchObject({ openResources: 2, pendingFutures: 2 });
+      if (mode === "paused") collector.pause();
+      else exclude = true;
+      first.dispose();
+      await settle();
+      const after = collector.getLongTermStats();
+      expect(after.resourceTrend.at(-1)).toMatchObject({ liveModels: 1, openResources: 1, pendingFutures: 1 });
+      expect(after.io).toEqual(before.io);
+      second.dispose();
+      await settle();
+      expect(collector.getLongTermStats().resourceTrend.at(-1)).toMatchObject({ liveModels: 0, openResources: 0, pendingFutures: 0 });
+    } finally {
+      if (runtimeInspector.getModels().some((m) => m.id === runtimeInspector.getModelId(first))) first.dispose();
+      if (runtimeInspector.getModels().some((m) => m.id === runtimeInspector.getModelId(second))) second.dispose();
+      collector.disconnect();
+    }
+  });
+
   it("advertises long-term-stats-v1 capability and handles 0-sample and 1-sample edge cases", () => {
     expect(inspectionQueryCapabilities).toContain("long-term-stats-v1");
     expect(longTermHistogramBoundsMs[0]).toBe(0);

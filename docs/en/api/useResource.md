@@ -75,7 +75,8 @@ To learn when an operation ends, subscribe to `opened`, `openFailed`, `closed`, 
 
 ## Behavior
 
-- A command returns a request object without waiting for the operation to finish. Even if `open` and the like fail synchronously, nothing is thrown; the failure is reported through the state and the request result.
+- A command returns a request object without waiting for the operation to finish. Failures from the `open` and `close` adapters, including synchronous failures, are reported through the state and the request result.
+- Occurrence listener errors are separate from adapter failures and do not change an already finalized request result. A listener that runs synchronously throws back to the caller with its original value, including `undefined` or `null`. Listener errors when an asynchronous `open` or `close` settles are reported through the runtime's uncaught error reporting path. The `terminated` callback likewise propagates a `lost` listener error to its caller. Terminal listener errors still allow queued commands to advance and `closeFailed` cleanup to run.
 - When the state changes, the Model is evaluated again.
 - A normal `close()` closes after the actions in progress finish. The Promise of an action invalidated by `abort` or termination rejects with `ResourceActionSupersededError` when it ends, so an action should finish once its `signal` turns on. If the resource is lost while close waits for actions, it closes as `lost` and the waiting close request ends with `alreadyClosed`.
 - A command issued while an operation is in flight runs after it, in call order. A command that repeats the last pending one joins it. `abort` ends every pending command as `superseded`.

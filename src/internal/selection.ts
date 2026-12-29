@@ -1,3 +1,5 @@
+import { dimensionTool, type DimensionTool } from "./dimension.js";
+
 /** A node is the object supplied by the application, with its bound datum. */
 export type SelectionNode<T, C = T, N extends object = object> = N & { __data__: T };
 
@@ -23,7 +25,7 @@ type Tree<T, C, N extends object> = SelectionView<T, C, N> & {
   selectAll(test?: Visit<T, C, N, boolean>): Selection<T, C, undefined, N>;
 };
 
-export interface SelectionTool<T, C = T, N extends object = object> {
+export interface SelectionTool<T, C = T, N extends object = object> extends DimensionTool<T> {
   readonly document: Tree<T, C, N>;
   createDocument<U, V = U, O extends object = object>(): Tree<U, V, O>;
   select<U>(values: List<U>): Selection<U>;
@@ -542,6 +544,7 @@ export function selectionTool<T, C, N extends object>(owner: number, live: () =>
     return doc as unknown as Tree<U, V, O>;
   }
   return Object.freeze({
+    ...dimensionTool<T>(live, invoke),
     document: createDocument<T, C, N>(),
     createDocument,
     select<U>(values: List<U>) {

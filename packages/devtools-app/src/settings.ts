@@ -189,8 +189,8 @@ export function validateSettings(draft: AppSettings): string | null {
   }
 
   for (const count of [draft.blockAfterDelayedFailures, draft.blockAfterPermanentFailures]) {
-    if (!Number.isInteger(count) || count < 1) {
-      return "Block counts must be integers of at least 1.";
+    if (!Number.isInteger(count) || count < 1 || count > 1_000_000) {
+      return "Block counts must be integers between 1 and 1,000,000.";
     }
   }
 

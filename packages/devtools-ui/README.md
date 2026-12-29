@@ -6,6 +6,8 @@ Standalone Web Inspector UI and HTTP + WebSocket bridge host for Behavon and `be
 
 ## Installation
 
+Causality resolves Hook names from graph nodes, events and causes before recent events, for live and offline sessions. Each snapshot fetches at most 32 uncached Models; missing retained names fall back to Hook indices. Refresh also pings the selected remote session so its recording revision can be used for the next control. Updated peers send single-session status changes; older consumers may need upgrading to recover through Refresh.
+
 ```sh
 npm install -D behavon-devtools-ui
 ```
@@ -47,8 +49,8 @@ if (import.meta.env.DEV) {
 | `--exit-on-stdin-eof` | Exit cleanly when stdin closes (used to prevent orphaned sidecar processes) |
 | `--server-name <name>` | Override the server display name in logs and protocol-mismatch notices |
 | `--peer-role <host\|consumer>` | Enable PQC `v2` remote peer transport as `host` (shares local sessions) or `consumer` (views remote sessions) |
-| `--peer-listen <[host:]port>` | Bind a peer WebSocket listener (`host-listen` or `consumer-listen`, e.g. `0.0.0.0:9230`) |
-| `--peer-connect <ws://...>` | Dial a remote peer WebSocket URL (`host-reverse` or `consumer-connect`, e.g. `ws://host:9230/peer`) |
+| `--peer-listen <[host:]port>` | Bind a peer WebSocket listener (`host-listen` or `consumer-listen`, e.g. `0.0.0.0:9231`); default port 9231 |
+| `--peer-connect <ws://...>` | Dial a remote peer WebSocket URL (`host-reverse` or `consumer-connect`, e.g. `ws://host:9231/peer`); use the remote listener's actual port |
 | `--peer-token <secret>` | Shared PQC `v2` peer pre-shared key (at least 8 chars; also read from `BEHAVON_DEVTOOLS_PEER_TOKEN`) |
 | `--peer-pair` | With `--peer-listen`: print a one-time pairing URI (valid 5 minutes) for the other peer. The listener may start without a token; pairing issues one |
 | `--peer-await-pairing` | With `--peer-listen`: start without a stored token and wait for an incoming pairing offer initiated via the local HTTP API (`POST /api/peer/pair/start`) |
@@ -56,8 +58,8 @@ if (import.meta.env.DEV) {
 | `--peer-pair-uri <uri>` | Pair with the listener in the URI, store the issued key, and connect to it (`host` connects back, `consumer` connects) |
 | `--peer-forget` | Delete the stored key for the given `--peer-listen` or `--peer-connect` address and exit |
 | `--peer-label <label>` | Display label identifying this peer node to the remote side |
-| `--block-after-delayed <n>` | Delayed-kind failures (wrong token, other version, timeout) in a row before an IP goes on the block list (default 3) |
-| `--block-after-permanent <n>` | Failures of the permanent kind (data not in Behavon's format) before an IP goes on the block list (default 1) |
+| `--block-after-delayed <n>` | Delayed-kind failures (wrong token, other version, timeout) in a row before an IP goes on the block list (default 3); integer from 1 to 1,000,000 |
+| `--block-after-permanent <n>` | Failures of the permanent kind (data not in Behavon's format) before an IP goes on the block list (default 1); integer from 1 to 1,000,000 |
 
 Arguments not in this table, and options missing their value, print the argument to stderr and exit with code 1. Pass a value that starts with `--` in the `--opt=value` form (a token can also come from `BEHAVON_DEVTOOLS_TOKEN`).
 
@@ -85,6 +87,10 @@ try {
 Register a collector from the same process with `server.registerCollectorSession(collector, { label })`. That session also shows what is recorded later and accepts recording control. `server.loadOfflineSession(session, label)` shows the data as of the export, read-only. A registered collector keeps recording after the server stops, so call `collector.disconnect()` yourself when you are done with it.
 
 To work with the long-term stats files directly, use `createLongTermStatsStore({ statsDir })`. Without `statsDir` it uses `defaultLongTermStatsDir()` (`behavon-devtools/long-term-stats` in the user config folder). A running UI server also writes there by default, so choose another folder for separate records. The files are `<key>.jsonl` and `<key>.checkpoint.json`, with a key made from the label; `sanitizeStatsStorageKey(label)` returns it. Without a label the key is `default`. If you call `recordLiveSnapshot()` without awaiting it, wait for the remaining writes with `await store.flushAll()` before exiting.
+
+## Long-term stats storage
+
+**Single-writer local persistence**: `behavon-devtools-ui` (including the UI sidecar bundled in `behavon-devtools-app`) is the sole writer for `behavon-devtools/long-term-stats/<key>.jsonl` and atomic `<key>.checkpoint.json` archives under the user config directory (skipping truncated crash lines into `corruptLineCount` and pruning beyond 30 days / 200 runs), while `behavon-devtools-mcp` reads and merges live bridge reports with persisted archives in read-only mode. `<key>` comes from the session's `sessionLabel`, so the label decides the statistics file. A label of ASCII letters, digits and `._-`, at most 64 characters, is its own key. Any other label (other characters such as non-ASCII letters or spaces, leading or trailing `._-`, more than 64 characters) becomes its readable part followed by 12 hex characters of a hash of the whole label (for example `my app` → `my_app-cccdfa68ad0c`; `label-…` when no readable part is left). Without a label the key is `default`. On a case-insensitive disk (the Windows and macOS default) labels that differ only in case (`App` and `app`) share one statistics file.
 
 ## Things to know
 
@@ -146,6 +152,7 @@ npm start
 - **Model Explorer & Recent Activity Badges**: Live and disposed Model instances with latest-wave entry/update/rollback badges and one-line cause summaries.
 - **Model Inspector**: Committed Input/Output, Hook states (`useState`, `useLabelState`, `useArrayState`, `useFuture`, `useResource`, `useMachine` with rules/candidates/transition diagram, etc.), Ports, Snapshots, structured **Diff** highlights, **Data Search** with auto-expand, **Watch** expressions, and Evaluation Reasons.
 - **Watch defaults** come from [`viewDefaults` on the bridge](../../docs/en/api/inspector.md#setting-watch-defaults-in-code). Paths appear as **Declared** and Timeline can preselect one Watch Signal.
+- **Watch History** shows oldest-first pages of up to 200 changes. Next page starts after the last shown sequence; First page and Apply return to the beginning with the current condition. Only the current page is retained. The sequence range, truncation and recording completeness are shown separately. Switching sessions or runtimes resets Inspector Diff, Signal drafts/results and open live drawers; polling the same session preserves Diff.
 - **Open in editor** is available in the desktop app for live sessions. The browser UI and exported sessions omit the editor buttons.
 - **Execution Timeline**: Sequence-ordered runtime and external (`behavon-query`) events with commit output diff preview, **Focus Window** sequence range filtering, runtime **Buffer / Depth** policy configuration, and a **Lifecycle & Signals** session timeline with Model lifetime bars and a **Watch Signal** plotter track.
 - **Causality (DAG / UML Sequence / UML Timing)**: Switch seamlessly on any Backward ("Why did this evaluate?") or Forward ("What did this request impact?") trace between:

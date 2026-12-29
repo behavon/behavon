@@ -2,11 +2,15 @@
 
 Subject-Oriented Programming(SOP)의 관심사 분리와 합성(Correspondence, Merge, Override)을 Behavon의 부모 Weaving Model로 구현한 문서 편집기 예제입니다. 서로를 모르는 Subject 세 개를 고치지 않고, Weaving Model마다 다르게 합성합니다.
 
+## 문제와 설계 선택
+
+편집·버전·잠금을 서로 직접 연결하면 저장 정책을 바꿀 때 각 기능까지 수정하기 쉽습니다. 독립 Subject 세 개를 부모 Weaving Model에서 합성해 저장 시 기록과 잠금 차단을 정합니다. 세 Subject를 고치지 않고 Weaving Model의 DocumentPort에서 정책을 합성합니다. saved→record 연결로 Hello"
+
 ## 학습 가이드
 
 <!-- catalog-meta:start (generated from catalog.ts; npm run docs:demo-guide) -->
 - **ID**: `subject-oriented-editor` · **분류**: Showcase · 테마별 응용 · **주제**: 편집기와 역할 합성
-- **언제 보는가**: 편집·버전 관리·읽기 권한처럼 독립 개발된 세 Subject Model을 코드 수정 없이 외부 위빙 규칙으로 합성할 때
+- **언제 보는가**: 편집·버전·잠금을 직접 결합하지 않고, 독립 Subject를 합성하는 DocumentPort에서 저장 시 버전 기록과 잠금 차단 정책을 정할 때
 - **테마 키워드**: `#아키텍처·합성·벤치마크` `#다중 모델 조립·배선`
 <!-- catalog-meta:end -->
 
@@ -38,9 +42,9 @@ Behavon은 암묵적 메서드 인터셉션이나 클래스 레벨의 대칭적 
 <!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
 데모 앱(`npm run demo:ko`)에서 '주체 지향(SOP) 문서 편집기 합성' 사례를 열고 다음을 해 봅니다.
 
-1. '내용 추가'를 누른 뒤 '저장'을 누르면 저장 Signal이 버전 기록 Slot과 병합되어 v2가 기록됩니다.
-2. '읽기 전용 잠금'을 누른 뒤 '내용 추가'를 누르면 Override 규칙이 편집을 막고 차단된 시도에 edit을 남깁니다.
-3. '잠금 해제'를 누르고 'v1 복원'을 누르면 처음 본문으로 돌아가고 새 버전이 기록됩니다.
+1. '내용 추가' 뒤 '저장'을 누르면 본문 Hello!, 버전 v2가 됩니다. 저장 Signal이 버전 기록 Slot으로 연결됩니다.
+2. '읽기 전용 잠금' 뒤 '내용 추가'를 누르면 본문 Hello!, 버전 v2가 유지되고 차단된 시도에 edit이 남습니다.
+3. '잠금 해제' 뒤 'v1 복원'을 누르면 본문 Hello로 돌아가고 이전 버전을 보존하며 복원한 본문을 v3로 기록합니다.
 <!-- demo-guide:end -->
 
 ## 구성

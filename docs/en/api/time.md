@@ -1,5 +1,41 @@
 # Time Models · `behavon/time`
 
+Models that schedule an absolute deadline or emit periodic Signals.
+
+```ts
+interface Scheduler {
+  now(): number
+  scheduleAt(dueAt: number, callback: () => void): () => void
+}
+interface DeadlinePort {
+  armAt: Signal<readonly [number]>
+  cancel: Signal<readonly []>
+  expired: Signal<readonly [{ dueAt: number; now: number }]>
+}
+interface HeartbeatPort {
+  start: Signal<readonly []>
+  stop: Signal<readonly []>
+  tick: Signal<readonly [{ scheduledAt: number; sequence: number; now: number }]>
+}
+const Deadline: Model<{ scheduler?: Scheduler }, undefined, DeadlinePort>
+const Heartbeat: Model<{ intervalMs: number; scheduler?: Scheduler }, undefined, HeartbeatPort>
+```
+
+## Parameters
+
+- `Deadline`: input is `{ scheduler? }`. The `dueAt` argument of `armAt(dueAt)` is a finite absolute reading on the same clock.
+- `Heartbeat`: input is `{ intervalMs, scheduler? }`. `intervalMs` is positive finite milliseconds.
+- `scheduler`: defaults to a clock based on `performance.now()`. `now()` returns finite milliseconds and must not move backwards. `scheduleAt` schedules the callback asynchronously and returns a function that cancels that reservation.
+
+## Return value
+
+Both Models output `undefined`. The reference returned by `createModel` exposes the Signals in `DeadlinePort` or `HeartbeatPort`, respectively.
+
+- `DeadlinePort`: control scheduling with `armAt` and `cancel`; receive `{ dueAt, now }` through `expired`.
+- `HeartbeatPort`: control ticks with `start` and `stop`; receive `{ scheduledAt, sequence, now }` through `tick`.
+
+## Behavior
+
 Create `Heartbeat` with `intervalMs`, then call `start()` and `stop()`. Only the latest missed `tick` fires. `Deadline` replaces a reservation with `armAt(dueAt)` and clears it with `cancel()`. Even past deadlines emit `expired` asynchronously. The default clock uses `performance.now()` in milliseconds. A custom `scheduler` provides `now()` and asynchronous `scheduleAt` returning a cancellation function. Pass the same clock to the rules through [`options.clock` of `useRules`](./useRules.md#parameters).
 
 Import both Models by name from `behavon/time`. With the default clock, call `timer.armAt(performance.now() + 3000)` to expire in three seconds. `dueAt` is an absolute reading on that clock. `Date.now()` uses a different origin.

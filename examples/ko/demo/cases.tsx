@@ -1,5 +1,10 @@
+import { MobilityScreen } from "../../mobility-analytics-screen";
+import { getExamplePurpose, type ExamplePurpose } from "../../example-purpose";
+import { SelectionTotals } from "../../selection-totals";
+import { TotalsScreen } from "../../selection-totals-screen";
 import { SelectionLab } from "../../selection-lab";
 import { LabScreen } from "../../selection-lab-screen";
+import { ObservatoryScreen } from "../../selection-observatory-screen";
 import { Lines, SelectionDemo } from "../basic-selection/demo";
 import { HeartbeatDemo } from "../basic-heartbeat/demo";
 import { DeadlineDemo } from "../basic-deadline/demo";
@@ -151,6 +156,7 @@ export interface DemoGuide {
 }
 
 export interface DemoCase {
+  readonly purpose: ExamplePurpose;
   readonly id: string;
   readonly label: string;
   readonly optionLabel: string;
@@ -182,6 +188,7 @@ function enrichCase(raw: RawDemoCase): DemoCase {
   const title = meta.title.ko;
   return {
     id: raw.id,
+    purpose: getExamplePurpose(raw.id),
     guide: raw.guide,
     create: raw.create,
     label: title,
@@ -201,13 +208,35 @@ function enrichCase(raw: RawDemoCase): DemoCase {
 
 const rawDemoCases: readonly RawDemoCase[] = [
   {
+    id: "mobility-analytics",
+    guide: {
+      summary: "합성 이동 데이터의 구역·시간·거리 필터를 바꾸며 차트와 집계를 함께 확인합니다. 구역은 0~15이며 15는 공항입니다.",
+      steps: ["기본 10만 행을 유지하고 '데이터 준비'를 누르면 준비 후 전체 이동 수가 100,000으로 표시됩니다.", "07–10을 선택해 시간 범위를 줄인 뒤 '필터 초기화'를 누르면 0–24시간과 전체 100,000건으로 돌아옵니다. 구역·거리 필터도 초기화됩니다.", "'비교 실행' 뒤 엔진별 판정·표본과 요청·실제 경로·대체 사유를 확인합니다. 성공한 실행은 458개 집계값을 JS와 대조하고, 미지원 엔진은 속도 결과 대신 오류를 표시합니다. 시간은 장치에 따라 달라집니다."],
+      why: [{ code: "export function MobilityScreen(", text: "두 사례는 같은 화면과 분석 경로를 공유하고 benchmark 속성으로 비교 화면을 선택합니다. useSelection은 mobility-charts.tsx 내부에서 차트 대상을 연결합니다." }],
+    },
+    create() {
+      return { element: <MobilityScreen lang="ko" benchmark={false} />, dispose() {} };
+    },
+  },
+  {
+    id: "analytics-benchmark",
+    guide: {
+      summary: "대시보드와 같은 합성 데이터·질의로 JS·WASM SIMD·WebGPU·auto의 요청 경로와 실제 경로, 대체 사유와 관측 시간을 비교합니다.",
+      steps: ["기본 10만 행을 유지하고 '데이터 준비'를 누르면 준비 후 전체 이동 수가 100,000으로 표시됩니다.", "07–10을 선택해 시간 범위를 줄인 뒤 '필터 초기화'를 누르면 0–24시간과 전체 100,000건으로 돌아옵니다. 구역·거리 필터도 초기화됩니다.", "'비교 실행' 뒤 엔진별 판정·표본과 요청·실제 경로·대체 사유를 확인합니다. 성공한 실행은 458개 집계값을 JS와 대조하고, 미지원 엔진은 속도 결과 대신 오류를 표시합니다. 시간은 장치에 따라 달라집니다."],
+      why: [{ code: "export function MobilityScreen(", text: "두 사례는 같은 화면과 분석 경로를 공유하고 benchmark 속성으로 비교 화면을 선택합니다. useSelection은 mobility-charts.tsx 내부에서 차트 대상을 연결합니다." }],
+    },
+    create() {
+      return { element: <MobilityScreen lang="ko" benchmark={true} />, dispose() {} };
+    },
+  },
+  {
     id: "basic-state",
     guide: {
       summary: "초기값 읽기, 함수형 증가, 증가량 변경 뒤 다시 시작, 일반 값 대 함수형 연속 호출 차이를 한 화면에서 확인합니다.",
       steps: [
         "'한 번 증가'를 누르면 초기값 0에서 1이 됩니다.",
         "'증가량 2로 바꾸고 다시 시작'을 누른 뒤 '한 번 증가'를 누르면 2가 됩니다.",
-        "'초기화' 뒤 '일반 값 2회 호출'과 '함수형 2회 호출'을 비교해 배칭 누적을 확인합니다.",
+        "'초기화'(값 0, 증가량 1) 뒤 '일반 값 2회 호출'은 값 1입니다. 다시 '초기화'한 뒤 '함수형 2회 호출'은 값 2입니다. 두 비교는 각각 0에서 시작합니다.",
       ],
       why: [
         {
@@ -247,9 +276,9 @@ const rawDemoCases: readonly RawDemoCase[] = [
     guide: {
       summary: "의존성 배열에 포함된 검색어가 바뀔 때만 파생 목록을 다시 계산하고, 무관한 상태 변경에서는 이전 배열 참조를 유지합니다.",
       steps: [
-        "\"'ap'로 필터\"를 눌러 파생 목록과 목록 변경 횟수가 갱신되는지 확인합니다.",
+        "\"'ap'로 필터\"를 누르면 목록이 apple, apricot으로 바뀌고 목록 변경 횟수가 한 번 증가합니다.",
         "'무관한 상태 변경'을 여러 번 눌러도 목록 변경 횟수는 그대로인지 확인합니다.",
-        "\"'be'로 필터\"를 눌러 의존성이 바뀔 때만 다시 계산되는지 확인합니다.",
+        "\"'be'로 필터\"를 누르면 berry만 남고 목록 변경 횟수가 한 번 더 증가합니다.",
       ],
       why: [
         {
@@ -351,9 +380,9 @@ const rawDemoCases: readonly RawDemoCase[] = [
     guide: {
       summary: "상위 Model이 useModel로 하위 세율 Model의 출력을 읽고 setChildInput으로 하위 입력을 바꿉니다.",
       steps: [
-        "'기본 금액 +50'을 눌러 상위 상태 변경만으로 총액이 다시 계산되는지 확인합니다.",
-        "'기본 세율 20%'를 눌러 상위가 하위 입력을 바꾸고 총액이 갱신되는지 확인합니다.",
-        "'가산율 +1%'를 눌러 하위 내부 상태 변경이 상위로 전파되는지 확인합니다.",
+        "'기본 금액 +50'을 누르면 기본 금액 150, 세율 10%로 총액 165가 됩니다.",
+        "'기본 세율 20%'를 누르면 하위 입력이 20으로 바뀌고 상위 총액은 180이 됩니다.",
+        "'가산율 +1%'를 누르면 하위 실효 세율은 21, 상위 총액은 181.5가 됩니다.",
       ],
       why: [
         {
@@ -442,13 +471,13 @@ const rawDemoCases: readonly RawDemoCase[] = [
   },
   {
     id: "basic-heartbeat",
-    guide: { summary: "시작하면 두 수신자가 같은 순번을 받고 정지하면 둘 다 멈춥니다.", steps: ["시작하면 두 수신자가 같은 순번을 받고 정지하면 둘 다 멈춥니다.", "정지 후 다시 시작해 순번을 확인하세요."],
+    guide: { summary: "시작하면 두 수신자가 같은 순번을 받고 정지하면 둘 다 멈춥니다.", steps: ["시작을 누르고 1초 기다리면 1 / 1입니다. 다음 틱 전에 정지를 누르면 4초가 지나도 1 / 1 그대로입니다.", "다시 시작하면 1초 뒤 1 / 1, 2초 뒤 2 / 2입니다. 순번을 1부터 새로 시작합니다."],
       why: [{ code: "Behavon.useListen(source.tick, receive)", text: "시작하면 두 수신자가 같은 순번을 받고 정지하면 둘 다 멈춥니다." }] },
     create() { return { element: <HeartbeatDemo />, dispose() {} }; },
   },
   {
     id: "basic-deadline",
-    guide: { summary: "결제 요청 후 3초 안에 승인하면 만료가 취소됩니다.", steps: ["결제 요청 후 3초 안에 승인하면 만료가 취소됩니다.", "재요청해 기한을 교체하고 만료까지 기다리세요."],
+    guide: { summary: "결제 요청 후 3초 안에 승인하면 만료가 취소됩니다.", steps: ["결제 요청 뒤 3초 안에 승인을 누르면 승인 완료가 되고 원래 기한이 지나도 유지됩니다.", "결제 요청 뒤 2초 기다렸다 다시 결제 요청을 누릅니다. 1초 뒤에도 승인 요청이고, 두 번째 요청부터 3초가 지나면 기한 만료입니다. 두 번째 요청이 첫 기한을 교체합니다."],
       why: [{ code: "Behavon.useListen(source.expired, receive)", text: "결제 요청 후 3초 안에 승인하면 만료가 취소됩니다." }] },
     create() { return { element: <DeadlineDemo />, dispose() {} }; },
   },
@@ -663,10 +692,10 @@ const rawDemoCases: readonly RawDemoCase[] = [
   {
     id: "counter",
     guide: {
-      summary: "숫자 하나를 올리고 내리는 가장 작은 Model입니다.",
+      summary: "Port와 Snapshot으로 Model을 React에 연결합니다. +1을 누른 뒤 초기화하면 숫자가 0으로 돌아오는지 확인합니다.",
       steps: [
-        "+1과 -1을 눌러 숫자를 바꿉니다.",
-        "+5를 누르면 한 번에 5가 오릅니다.",
+        "+1을 누르면 0에서 1, -1을 누르면 다시 0이 됩니다.",
+        "+5를 누르면 0에서 5가 됩니다.",
         "초기화를 누르면 처음 값 0으로 돌아갑니다.",
       ],
       why: [
@@ -682,21 +711,44 @@ const rawDemoCases: readonly RawDemoCase[] = [
     },
   },
   {
+    id: "selection-totals",
+    guide: {
+      summary: "20을 B로 옮겨 A=10, B=50, 전체 60을 확인합니다. B만 표시하고 전체 분모 60과 표시 분모 50을 비교합니다.",
+      steps: ["'20 이동 → B'를 누르면 A=10, B=50, 전체 60입니다. A는 10/60 (16.7%), B는 50/60 (83.3%)입니다.", "'B만 표시'를 선택해도 B는 50/60 (83.3%)입니다. '표시된 합계를 분모로 사용'을 선택하면 B는 50/50 (100.0%)이고 전체는 60 그대로입니다. 두 선택을 해제하고 '20 이동 → A'를 누르면 A와 B가 각각 30/60 (50.0%)으로 돌아옵니다."],
+      why: [{ code: 'await tool.aggregate(rows, group, amount, { backend, precision: "f32" })', text: "실제 실행 경로와 미지원 오류를 함께 관측합니다." }],
+    },
+    create() {
+      const model = Behavon.createModel(SelectionTotals, undefined);
+      return { element: <TotalsScreen model={model} lang="ko" />, dispose: () => model.dispose() };
+    },
+  },
+  {
     id: "selection-lab",
     guide: {
       summary: "원본 데이터로 문자 조인, 연령 순위, 트리, 관계망, 시계열을 비교합니다.",
-      steps: ["Object Constancy의 연령을 바꾸고 Collapsible Tree에서 analytics를 펼칩니다.", "Force-Directed Graph에서 인물을 드래그하고 Realtime Horizon Chart의 밴드 수를 바꿉니다."],
-      why: [{ code: "branches.selectAll().data(region => region.sites, d => d.id).join(enter => enter.append(() => ({})));", text: "순위 조인 결과를 지역별로 다시 연결합니다." }],
+      steps: ["General Update Pattern에서 ABC 뒤 BCD를 누르면 B/C 노드 유지, D 추가, 750ms 뒤 A 제거를 확인합니다.", "Object Constancy에서 18–24를 14–17로 바꾸면 Alaska가 5위에서 1위로 이동합니다. Collapsible Tree에서 analytics를 두 번 누르면 부모를 유지하며 노드 수가 35→42→35로 바뀝니다.", "Force-Directed Graph의 77명·254개 관계에서 인물을 드래그한 뒤 놓으면 물리 이동이 재개됩니다. Realtime Horizon Chart에서 밴드를 3으로 바꾸면 Bands 3 표시와 20행의 250ms 갱신을 확인합니다."],
+      why: [{ code: "selectAll().data(input, letter => letter)", text: "같은 키의 문자를 유지합니다." }],
+    },
+    create() {
+      return { element: <LabScreen lang="ko" />, dispose: () => {} };
+    },
+  },
+  {
+    id: "selection-observatory",
+    guide: {
+      summary: "같은 시점의 순위·지역·인접 관계와 선택 지점의 추이를 관찰합니다.",
+      steps: ["순위·트리·관계망에서 B를 선택하고 다음 관측을 눌러 70→95와 2→1위를 확인합니다.", "네 번째 관측의 결측과 다섯 번째 재진입에도 B 선택이 유지되는지 확인합니다.", "연속 재생·일시정지·재개를 누른 뒤 선택을 해제합니다. 정지 중에도 다음 관측은 가능합니다."],
+      why: [{ code: 'Behavon.useSignal(port, "select", select);', text: "선택은 관측 시점을 진행시키지 않습니다." }],
     },
     create() {
       const model = Behavon.createModel(SelectionLab, undefined);
-      return { element: <LabScreen model={model} lang="ko" />, dispose: () => model.dispose() };
+      return { element: <ObservatoryScreen model={model} lang="ko" />, dispose: () => model.dispose() };
     },
   },
   {
     id: "todo-list",
     guide: {
-      summary: "할 일을 더하고, 끝내고, 걸러 보는 목록입니다.",
+      summary: "할 일을 추가하고 완료한 뒤 목록을 걸러 봅니다. 완료 필터로 새 할 일이 숨겨져도 남은 개수는 늘어나는지 확인합니다.",
       steps: [
         "글을 적고 추가를 누릅니다.",
         "체크 상자를 눌러 끝냅니다. 아래의 'n개 남음'이 줄어듭니다.",
@@ -721,9 +773,9 @@ const rawDemoCases: readonly RawDemoCase[] = [
     guide: {
       summary: "팀원을 고르고 그 사람에게 할 일을 주는 보드입니다. 팀원, 할 일, 진행률이 서로 다른 Model입니다.",
       steps: [
-        "팀원 이름을 누릅니다. 추가 버튼의 글자가 '김에게 추가'로 바뀝니다. 한 번 고르면 고르지 않은 상태로는 돌아갈 수 없습니다.",
-        "할 일을 적고 추가합니다.",
-        "체크하면 아래 진행률이 바뀝니다.",
+        "김을 누르면 추가 버튼이 '김에게 추가'로 바뀝니다. 한 번 고르면 고르지 않은 상태로는 돌아갈 수 없습니다.",
+        "할 일을 적고 추가하면 김에게 배정된 할 일 한 개와 진행률 0/1 완료 (0%)가 나옵니다.",
+        "체크하면 진행률이 1/1 완료 (100%)가 됩니다.",
         "'서버에서 다시 불러오기'를 누르면 서버에 저장된 목록으로 돌아갑니다. 체크는 서버에 저장되지 않아서 모두 풀립니다.",
       ],
       why: [
@@ -1071,7 +1123,7 @@ const rawDemoCases: readonly RawDemoCase[] = [
       summary: "참·거짓 식을 논리 법칙으로 줄입니다. !는 '아니다', &는 '그리고', |는 '또는'이고, p와 q는 값을 모르는 명제입니다.",
       steps: [
         "'한 단계'를 누를 때마다 법칙 하나가 적용되고, 아래에 '법칙 이름: 그 뒤의 식'이 기록됩니다.",
-        "'끝까지'를 누르면 더 줄일 것이 없을 때까지 갑니다.",
+        "'끝까지'를 누르면 ((false | p) & !!(q | true))가 p로 줄어들고 두 버튼이 비활성화됩니다.",
         "'한 단계'만 누를 때는, 더 줄일 것이 없는지를 한 번 더 눌러 봐야 알 수 있습니다. 그때 버튼이 꺼집니다.",
       ],
       why: [
@@ -1321,16 +1373,16 @@ const rawDemoCases: readonly RawDemoCase[] = [
   {
     id: "rule-compiler",
     guide: {
-      summary: "규칙을 검사하고 뒤집는 일도 리라이팅 규칙이 합니다. 만든 규칙은 대상 머신에 설치됩니다. 대상 머신의 처음 항은 g(42)입니다.",
+      summary: "규칙을 뒤집어도 잃어버린 입력을 복원할 수 있는지가 문제입니다. 규칙을 데이터 항으로 검사한 뒤 안전한 역규칙만 대상 머신에 설치합니다. 처음 항은 g(42)입니다.",
       steps: [
         "'f(X) → g(X) 반전'을 누릅니다. undo 규칙이 생성되어 설치되고, 대상 머신의 규칙에 undo가 나옵니다.",
         "'대상 한 단계'를 누릅니다. 대상 머신의 항이 f(42)가 됩니다.",
-        "'f(X, Y) → g(X) 반전'을 누릅니다. 뒤집으면 Y가 어디서 오는지 알 수 없어 거부됩니다.",
+        "'f(X, Y) → g(X) 반전'을 누릅니다. 뒤집으면 Y가 어디서 오는지 알 수 없어 거부됩니다. 대상은 f(42), 규칙 목록은 undo 그대로이며 undo-lossy는 설치되지 않습니다.",
       ],
       why: [
         {
           code: `const lossy = rl("lossy", term("f", v("X"), v("Y")), term("g", v("X")));`,
-          text: "뒤집은 규칙의 오른쪽 변수가 왼쪽에 모두 있는지를 컴파일러 머신의 규칙이 검사합니다. 이 규칙을 뒤집으면 Y가 왼쪽에 없으므로 거부됩니다.",
+          text: "검사와 역변환을 별도 컴파일러 머신에 두어 대상 머신에는 검증된 undo만 설치합니다. f(X) → g(X)는 g(42)를 f(42)로 되돌리지만, f(X, Y) → g(X)는 역방향에서 Y를 결정할 수 없어 거부합니다.",
         },
       ],
     },
@@ -1342,16 +1394,16 @@ const rawDemoCases: readonly RawDemoCase[] = [
   {
     id: "reflective-interpreter",
     guide: {
-      summary: "리라이팅 규칙을 해석하는 인터프리터를 순수 rl 규칙만으로 만들었습니다. 화면의 규칙 두 개와 처음 항을 인코딩해 인터프리터 머신에서 실행합니다.",
+      summary: "pair(X, X)의 두 자리가 다를 때 규칙을 적용하면 잘못된 결과가 됩니다. 규칙과 항을 데이터로 인코딩하고 순수 rl 규칙으로 매칭·적용을 해석해 반복 변수 비교와 적용 경로를 관찰합니다.",
       steps: [
         "'연료 10으로 실행'을 누릅니다. 상태가 stuck이고 결과 항이 wrap(same(k), diff(x, y))입니다.",
         "적용 순서에 dup @ [0], other @ [1]이 차례로 나옵니다.",
-        "'연료 1로 실행'을 누릅니다. 한 번만 적용하고 상태가 limit이 됩니다.",
+        "'연료 1로 실행'을 누르면 dup @ [0]만 적용해 상태 limit, 결과 wrap(same(k), pair(x, y))가 됩니다. 이전 결과가 아닌 초기 항에서 다시 실행합니다.",
       ],
       why: [
         {
           code: `rl("dup", term("pair", v("X"), v("X")), term("same", v("X"))),`,
-          text: "같은 변수 X가 두 번 나오는 규칙입니다. 인터프리터 규칙이 두 자리를 구조 비교해 같을 때만 적용합니다. 그래서 pair(k, k)는 same이 되고 pair(x, y)는 diff가 됩니다.",
+          text: "매칭을 인터프리터 규칙으로 표현해 반복 변수의 구조 비교를 관찰합니다. pair(k, k)에는 dup이 적용되어 same(k)가 되고, pair(x, y)는 dup이 거부된 뒤 other로 diff(x, y)가 됩니다. 연료는 실행 한도를 구분합니다.",
         },
       ],
     },
@@ -1363,7 +1415,7 @@ const rawDemoCases: readonly RawDemoCase[] = [
   {
     id: "strategy-language",
     guide: {
-      summary: "어떤 규칙을 언제 적용할지를 전략 Term으로 적고 규칙으로 해석합니다. 최적화도 전략 Term을 리라이팅하는 별도 머신입니다. 대상 머신은 a → b → c입니다.",
+      summary: "같은 a → b → c 규칙도 적용 순서와 예산에 따라 결과가 달라집니다. 실행 정책을 전략 Term으로 분리하고 별도 머신에서 최적화해 결과와 예산 소진 여부를 비교합니다.",
       steps: [
         "'repeat(step)'을 누릅니다. 더 적용할 것이 없을 때까지 적용해 success: c, 2번 적용입니다.",
         "'seq(skip, seq(apply(ab), skip))'을 누릅니다. 최적화한 전략은 apply(ab)이고, 두 실행 모두 success: b입니다.",
@@ -1372,7 +1424,7 @@ const rawDemoCases: readonly RawDemoCase[] = [
       why: [
         {
           code: `{ name: "limit(1, seq(skip, apply(ab)))", strategy: sLimit(1, sSeq(sSkip(), sApply("ab"))) },`,
-          text: "limit 안에서는 생성자에 들어갈 때마다 예산이 줄어듭니다. skip을 없애면 결과가 달라지므로 최적화는 limit 본문을 고치지 않습니다.",
+          text: "전략을 데이터로 분리하면 규칙을 바꾸지 않고 순서·반복·예산을 바꿀 수 있습니다. limit 내부는 생성자 진입마다 예산을 쓰므로 그대로 보존합니다. limit(1, seq(skip, apply(ab)))는 exhausted: a지만 skip과 seq를 제거한 limit(1, apply(ab))는 success: b입니다.",
         },
       ],
     },
@@ -1384,7 +1436,7 @@ const rawDemoCases: readonly RawDemoCase[] = [
   {
     id: "mv-patterns",
     guide: {
-      summary: "하나의 도메인 Model(Thermostat)에 MVP(Passive View), MVVM(ViewModel), MVA(Adapter)를 동시에 붙여 비교합니다.",
+      summary: "화면 연결 방식을 비교하면서 도메인 동작까지 바꾸면 차이의 원인을 구분하기 어렵습니다. 같은 Thermostat 인스턴스에 MVP·MVVM·MVA를 붙여 연결 구조만 비교합니다.",
       steps: [
         "MVP 패널에서 '절전 (19°C)'을 누릅니다. 세 패널이 모두 19°C 냉방 상태로 함께 바뀝니다.",
         "MVVM 패널에서 '+1°C'를 누릅니다. 세 패널이 모두 20°C 유지(대기) 상태로 바뀝니다.",
@@ -1393,7 +1445,7 @@ const rawDemoCases: readonly RawDemoCase[] = [
       why: [
         {
           code: "const viewModel = Behavon.createModel(ThermostatViewModel, thermostat);",
-          text: "도메인 Model을 고치지 않고도 MVP(명령형 Passive View), MVVM(useModel+Snapshot), MVA(양방향 Adapter)를 같은 인스턴스에 붙일 수 있습니다.",
+          text: "하나의 Thermostat을 재사용하므로 세 패널은 같은 온도와 모드를 보여 줍니다. MVP는 명령형 Passive View, MVVM은 Snapshot을 노출하는 ViewModel, MVA는 양방향 Adapter로 연결합니다. 19→20→21°C 조작으로 공유 상태와 연결 차이를 관찰합니다.",
         },
       ],
     },
@@ -1420,7 +1472,7 @@ const rawDemoCases: readonly RawDemoCase[] = [
         "상태 전환에서 중심과 반경을 정해 영역 전환을 누르세요. 한 번 더 누르면 활성 상태가 돌아옵니다.",
         "한 틱 실행으로 한 번 진행하거나 재생과 일시 정지로 자동 진행을 조작하세요.",
         "체크포인트를 저장하고 갱신 전략을 바꾼 뒤 복원하세요. 저장한 틱에서 다음 틱을 실행할 수 있습니다.",
-        "킥볼이나 보이드 생태계 등 다른 시뮬레이션을 고르고 해당 조작을 사용해 보세요.",
+        "장면별 목표와 결과를 확인하세요. 공장은 앞 6틱 병목, 뒤 2틱 해제로 생산물 보존과 소비 재개를 확인합니다. 저장 후 5틱 네 전략 비교에서 매 틱 상태·최초 차이·행/열 기록·평균 완료시간을 확인하세요. ECS 검증은 별도의 72틱 대조입니다.",
       ],
       why: [
         {
@@ -1457,7 +1509,7 @@ const rawDemoCases: readonly RawDemoCase[] = [
     guide: {
       summary: "운영 빌드에서 Behavon, Zustand, Redux Toolkit을 기본 21개와 확장 39개 조건으로 비교합니다.",
       steps: [
-        "부하와 반복 횟수를 선택하고 21개 모두 실행을 누릅니다.",
+        "부하와 반복 횟수를 선택하고 21개 모두 실행을 누르면 측정별 검증값과 PASS·FAIL이 나옵니다. PASS는 기대 검증값 일치와 오류 0을 뜻하며 빠른 FAIL은 성공이 아닙니다.",
         "1번의 최종 발행과 2번의 단일 구독·최종 조회·이중 구독을 비교합니다.",
         "3·4번의 준비 시간과 리스너 검사 횟수를 비교하고, 5번은 집계 방식별로 같은 표 안에서 비교합니다.",
         "6A에서 계좌별 중간 불일치와 완료 판정을 따로 확인하고, 7번의 비대상 렌더 횟수를 확인합니다.",
@@ -1530,16 +1582,16 @@ const rawDemoCases: readonly RawDemoCase[] = [
   {
     id: "subject-oriented-editor",
     guide: {
-      summary: "서로를 모르는 편집·버전·읽기전용 Subject 세 개를 부모 Weaving Model이 Correspondence·Merge·Override로 합성합니다.",
+      summary: "편집·버전·잠금을 서로 직접 연결하면 저장 정책을 바꿀 때 각 기능까지 수정하기 쉽습니다. 독립 Subject 세 개를 부모 Weaving Model에서 합성해 저장 시 기록과 잠금 차단을 정합니다.",
       steps: [
-        "'내용 추가'를 누른 뒤 '저장'을 누르면 저장 Signal이 버전 기록 Slot과 병합되어 v2가 기록됩니다.",
-        "'읽기 전용 잠금'을 누른 뒤 '내용 추가'를 누르면 Override 규칙이 편집을 막고 차단된 시도에 edit을 남깁니다.",
-        "'잠금 해제'를 누르고 'v1 복원'을 누르면 처음 본문으로 돌아가고 새 버전이 기록됩니다.",
+        "'내용 추가' 뒤 '저장'을 누르면 본문 Hello!, 버전 v2가 됩니다. 저장 Signal이 버전 기록 Slot으로 연결됩니다.",
+        "'읽기 전용 잠금' 뒤 '내용 추가'를 누르면 본문 Hello!, 버전 v2가 유지되고 차단된 시도에 edit이 남습니다.",
+        "'잠금 해제' 뒤 'v1 복원'을 누르면 본문 Hello로 돌아가고 이전 버전을 보존하며 복원한 본문을 v3로 기록합니다.",
       ],
       why: [
         {
           code: "const view = useSyncExternalStore(Behavon.subscribe(doc.view), Behavon.getSnapshot(doc.view));",
-          text: "두 Subject를 한 줄도 고치지 않고 Weaving Model의 단일 DocumentPort만으로 편집·버전·잠금 상태를 합성해 구독합니다.",
+          text: "세 Subject를 고치지 않고 Weaving Model의 DocumentPort에서 정책을 합성합니다. saved→record 연결은 Hello!를 v2로 기록하고, 잠금은 이 Port를 통한 편집을 차단합니다. 잠금 해제 후 복원은 Hello를 v3로 기록합니다.",
         },
       ],
     },
@@ -1551,16 +1603,16 @@ const rawDemoCases: readonly RawDemoCase[] = [
   {
     id: "role-oriented-bank",
     guide: {
-      summary: "순수 계좌(Player)는 역할을 모르고, BankContext와 TransactionContext가 저축·출금·입금 Role을 동적으로 바인딩·전환합니다.",
+      summary: "저축 역할을 해제해도 계좌와 잔액은 살아 있어야 합니다. Account와 Role의 수명을 분리하고 BankContext가 저축 역할, 일시적인 TransactionContext가 이체 역할을 관리합니다.",
       steps: [
         "'저축 바인딩 (10%)' 뒤 '이자 지급'을 눌러 A-1 계좌 잔액이 1000에서 1100으로 오르는지 확인합니다.",
         "'역할 이체 실행'을 눌러 A-1에서 B-1로 300을 이체하고 두 계좌가 800, 800이 되는지 확인합니다.",
-        "한도를 100으로 낮춘 뒤 '역할 이체 실행'을 누르면 한도 초과로 원자적 롤백되고, '저축 해제'를 눌러도 잔액은 유지됩니다.",
+        "한도를 100으로 낮춘 뒤 '역할 이체 실행'을 누르면 transfer-failed가 표시되고 잔액 800/800, 확정 이력 한 건이 유지됩니다. '저축 해제'를 누르면 저축 표시만 사라지고 A-1과 B-1은 각각 800 그대로입니다.",
       ],
       why: [
         {
           code: "onClick={() => bank.bindSavings(targetAccount, 0.1)}",
-          text: "Account 본체를 고치지 않고 Context가 Role 인스턴스를 동적으로 생성·해제하며 다중 구독 Snapshot으로 상태를 동기화합니다.",
+          text: "Context가 Role을 생성·해제하고 Account는 잔액을 유지합니다. 10% 이자로 1000→1100, 300 이체로 800/800을 확인한 뒤 저축 해제로 역할만 사라지는지 관찰합니다. 이체 역할은 작업 동안만 존재하며 한도 위반은 원자적으로 롤백됩니다.",
         },
       ],
     },

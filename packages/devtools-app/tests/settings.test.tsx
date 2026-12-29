@@ -213,6 +213,17 @@ describe("Behavon DevTools App settings, snippets, and DesktopApp modes", () => 
     }
   });
 
+  it("BUG-244: validates both block count boundaries before IPC", () => {
+    for (const field of ["blockAfterDelayedFailures", "blockAfterPermanentFailures"] as const) {
+      for (const count of [1, 1_000_000]) {
+        expect(validateSettings(makeSettings({ [field]: count }))).toBeNull();
+      }
+      for (const count of [1_000_001, 4_294_967_296, 0, 1.5]) {
+        expect(validateSettings(makeSettings({ [field]: count }))).toMatch(/1.*1,000,000/);
+      }
+    }
+  });
+
   it("FEAT-047: the settings window sets both block counts, which must be at least 1", async () => {
     expect(validateSettings(makeSettings({ blockAfterDelayedFailures: 0 }))).toMatch(/Block counts/);
     expect(validateSettings(makeSettings({ blockAfterPermanentFailures: 1.5 }))).toMatch(/Block counts/);
@@ -240,6 +251,14 @@ describe("Behavon DevTools App settings, snippets, and DesktopApp modes", () => 
       const permanent = container.querySelector<HTMLInputElement>("input[aria-label='Block After Permanent Failures']")!;
       expect(delayed.value).toBe("3");
       expect(permanent.value).toBe("1");
+      const applyButton = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("Save & Apply"))!;
+      await act(async () => {
+        setter?.call(delayed, "4294967296");
+        delayed.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => { applyButton.click(); });
+      expect(onApply).not.toHaveBeenCalled();
+      expect(container.textContent).toContain("Block counts must be integers between 1 and 1,000,000.");
       await act(async () => {
         setter?.call(delayed, "5");
         delayed.dispatchEvent(new Event("input", { bubbles: true }));

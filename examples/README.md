@@ -1,8 +1,8 @@
 # Behavon 예제 · Examples
 
-한국어와 영어로 작성된 61개 공개 API 예제 패키지입니다. 에디터에서 폴더로 바로 읽거나, 브라우저 데모 앱을 띄워 관심 키워드별로 필터링하며 실행해 볼 수 있습니다.
+한국어와 영어로 작성된 62개 공개 API 예제 패키지입니다. 에디터에서 폴더로 바로 읽거나, 브라우저 데모 앱을 띄워 관심 키워드별로 필터링하며 실행해 볼 수 있습니다.
 
-61 bilingual examples built solely on the public `behavon` package API. Browse them in your editor via the theme indexes below, or run the interactive demo app in your browser to filter by domain and theme keywords.
+62 bilingual examples built solely on the public `behavon` package API. Browse them in your editor via the theme indexes below, or run the interactive demo app in your browser to filter by domain and theme keywords.
 
 - **한국어 전체 목차 및 키워드별 찾아보기**: [ko/README.md](./ko/README.md)
 - **English full index & keyword finder**: [en/README.md](./en/README.md)
@@ -37,10 +37,10 @@ npm run demo:en   # English demo app (Overview map + 14 keyword chips)
 
 | 경로 / Path | 역할 / Purpose |
 | --- | --- |
-| [ko/](./ko/) · [en/](./en/) | 61개 예제별 폴더(`ko/<id>/`, `en/<id>/`)와 브라우저 탐색 앱(`ko/demo/`, `en/demo/`). 모든 예제는 동일한 고정 `<id>`를 공유합니다. |
-| [catalog.ts](./catalog.ts) | 61개 예제의 공식 한·영 제목, 진입 이유(`whenToRead`), 14개 테마 키워드(`EXAMPLE_TAGS`), 핵심 파일 경로, 공개 API 전수 대응표의 단일 원본. |
+| [ko/](./ko/) · [en/](./en/) | 62개 예제별 폴더(`ko/<id>/`, `en/<id>/`)와 브라우저 탐색 앱(`ko/demo/`, `en/demo/`). 모든 예제는 동일한 고정 `<id>`를 공유합니다. |
+| [catalog.ts](./catalog.ts) | 62개 예제의 공식 한·영 제목, 진입 이유(`whenToRead`), 14개 테마 키워드(`EXAMPLE_TAGS`), 핵심 파일 경로, 공개 API 전수 대응표의 단일 원본. |
 | [demo-overview.tsx](./demo-overview.tsx) | 한·영 데모 앱이 공유하는 첫 길잡이(Overview) 화면과 다중 태그 필터링 로직. |
-| `d3-originals*`, `selection-*`, [d3-data/](./d3-data/) | `selection-lab` 예제의 한·영 데모가 함께 쓰는 D3 데이터 조인 5종 및 관측소 공용 Model·React 뷰. |
+| `d3-originals*`, `selection-*`, [d3-data/](./d3-data/) | `selection-lab`의 D3 학습 갤러리와 별도 `selection-observatory`의 관측 Model·React 뷰를 한·영 데모가 공유합니다. |
 | [ecs/](./ecs/) | `ecs` 예제의 한·영 공용 물리·군집 시뮬레이션 월드와 배열 전략. |
 | [ecs-verification/](./ecs-verification/) | `ecs-verification` 예제의 한·영 공용 검증 부하(대전략 게임 형태의 월드, R0·R1 구현, 정답 검사, 측정 실행기). |
 | [benchmark/](./benchmark/) | `benchmark` 예제의 한·영 공용 측정·통계 모듈. |

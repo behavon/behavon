@@ -168,6 +168,10 @@ timer.dispose()
 
 You can also replace the default clock with your test runner's fake timers. The [test of the Deadline example](../../examples/en/basic-deadline/demo.test.tsx) fakes `setTimeout`, `clearTimeout` and `performance` to move time.
 
+Inspector cache tests freeze only `performance.now()` to distinguish reuse within the bucket at 100 and 199 ms from refresh at 200 ms. Future elapsed times use exact comparisons for integer timestamps and six-decimal precision for fractional timestamps. Separate checks cover the stalled boundary at 4999 and 5000 ms and removal after completion. Observe the Promise returned by `start()` so cancellation during failure cleanup is handled.
+
+The array unsafe randomized oracle has a finite 10-second budget for that case alone, allowing headroom over the observed 5671 ms under concurrent CLI load. Seed 12345, all 4000 steps, 2500 comparisons, and array length boundaries remain unchanged. This budget allows scheduling headroom and is not a performance threshold. The bottleneck and the upper bound under heavier concurrent load remain unverified.
+
 ## Example tests
 
 For concise step-by-step output assertions, scheduled error capture, and virtual-clock timer driving, see `createTestDriver`, `createVirtualClock`, and `drain` in [`behavon/testing`](./api/testing.md).

@@ -139,7 +139,7 @@ if (import.meta.env.DEV) {
 | `getAnomalies(options?)`, `getPendingOperations(options?)` | 실험 기능. 중복을 묶은 이상 현상과 끝나지 않은 비동기 작업. [이상 현상과 미완료 작업](#이상-현상과-미완료-작업실험) 참고 |
 | `startLongTermStats(options?)`, `stopLongTermStats()`, `resetLongTermStats()`, `getLongTermStatsStatus()`, `getLongTermStats(options?)` | 실험 기능. 장기 누적 실행 분포·IO 대기·관리 대상 누수 추세 제어 및 조회 |
 | `getConfig()`, `setConfig({ maxEvents?, maxDepth?, trackDisposedAccess? })` | 런타임 링 버퍼 크기(`1..100000`)·직렬화 깊이(`1..32`)·종료 후 접근 추적 조회/변경(오프라인 collector 거부, `captureValues: false`·`mask` 보존) |
-| `getHookSites(id)` | Model의 Hook별 호출 스택 또는 해석된 변수 이름(`ModelHookSites`)을 돌려줍니다. 브리지 능력은 `hook-sites-v1`이며 `getHookSites` 조회로 노출됩니다. |
+| `getHookSites(id)` | Model의 Hook별 호출 스택 또는 해석된 변수 이름(`ModelHookSites`)을 돌려줍니다. 브리지 능력은 `hook-sites-v1`이며 `getHookSites` 조회로 노출됩니다. 종료 후 위치 정보는 종료 Model의 보관 수명(`maxDisposedModels`)을 따릅니다. 보관 0·일시정지·필터·연결 해제 중 종료는 남기지 않으며, 재연결해도 복원하지 않습니다. |
 | `exportSession()` | 기록을 파일로 저장할 수 있는 값으로 내보냅니다. [오프라인 형식](#오프라인-형식) 참고 |
 
 `useListen`의 연결은 `listener`, `useRules` 입력의 연결은 `rule-input` 관계로 나옵니다. `null`로 끊은 입력에는 관계가 없습니다. `useRules`는 Model 상세에 `rules` Hook으로 나오며 연결된 Signal, 규칙별 Fact, 판단, 시계를 담습니다. take와 window의 항목에는 Signal의 첫 인수만 담깁니다.
@@ -168,6 +168,10 @@ Listener 호출은 `listener-delivered`, `listener-returned`, `listener-thrown` 
 Model과 Hook의 이름, Hook 호출 위치와 스크립트 주소, Signal 이름, 규칙·Fact·판단 이름, id, 시각 같은 구조 정보는 가리지 않습니다. collector가 모르는 종류의 이벤트는 값이 없는 공통 필드만 남깁니다. `devtools-ui`에서 내보낸 세션 JSON(`ExportedInspectionSession.hookNames`)에는 해석된 Hook 변수 이름만 들어가며 로컬 파일 경로와 호출 스택은 저장되지 않습니다.
 
 데스크톱 Devtools가 라이브 세션에서 `getHookSites`를 조회하면 UI 서버는 호출 스택과 소스맵에서 확인한 위치를 `locations`에 Hook 순서로 돌려줍니다. 각 위치에는 파일과 1부터 시작하는 줄·칸이 있습니다. 웹앱 경로는 `origin`에 연결된 프로젝트 폴더를 기준으로 합니다. 위치를 찾지 못한 슬롯은 `null`입니다. 값 가리기는 경로에 포함된 사용자 이름을 가리지 않습니다.
+
+첫 Model 생성이 실패해 일부 Hook 위치만 기록돼도 같은 함수의 다음 정상 생성에서 누락 위치를 보충합니다. 복합 Hook의 내부 슬롯은 별도 호출 위치 대신 `null`로 표시될 수 있습니다. 오프라인 세션의 `hookNames`는 기록된 변수 이름을 그대로 유지합니다.
+
+Causality UI는 최근 이벤트 400건 밖의 연산도 그래프 노드·이벤트·원인에서 참조한 Hook 이름을 우선 조회합니다. 라이브·오프라인 모두 세션/runtime 캐시를 유지하며 스냅샷당 캐시에 없는 Model을 최대 32개 조회합니다. 한도를 넘거나 이름이 보존되지 않은 Model은 Hook 번호만 표시될 수 있습니다.
 
 읽는 도중 예외가 난 값(Proxy 트랩이나 접근자가 던진 값)과 collector의 `mask`·`captureValues` 함수가 예외를 던진 값은 `{ __behavonInspect__: "Unreadable" }`로 기록되고, 그 주변의 값은 그대로 직렬화됩니다. Map·Set·Date·RegExp는 내장 동작으로 읽으므로 서브클래스가 재정의한 메서드와 접근자가 실행되지 않고, Error의 `name`·`message`가 접근자이면 그 필드는 기본값(`"Error"`, `""`)이 되며 `stack`은 담기지 않습니다. `__behavonInspect__`와 `__behavonTruncatedKeys__`는 직렬화 형식이 쓰는 이름이라 같은 이름의 사용자 키는 표시로 읽힙니다. 객체 자신의 `__proto__` 키는 값이 기록되지 않고 보이지 않는 키 수(`__behavonTruncatedKeys__`)에 들어갑니다.
 
@@ -217,7 +221,10 @@ MCP가 제공한 `uiPath`를 웹이나 데스크톱의 명령 팔레트에서 Op
 
 두 호스트는 주소에 자기 토큰(`?token=...`, **최소 8자 이상**)이 있는 연결만 받습니다. 토큰은 호스트를 띄울 때마다 32자 임의 값으로 새로 만들어지고, 호스트가 토큰이 붙은 주소를 출력합니다. 기본 주소에는 토큰이 없으므로 그대로는 거부됩니다. 주소는 `ws://127.0.0.1:9229/?token=...`처럼 스킴이 붙은 절대 주소로 넘깁니다. `/bridge?token=...` 같은 상대 주소는 해석할 기준 주소가 없어, `connectInspectionBridge`가 경고를 한 번 남기고 그 호스트에는 연결하지 않습니다.
 
-- **전송 암호화**: `connectInspectionBridge`는 WebSocket Upgrade URL에서 `?token=`을 제거하며 원문 토큰이나 무솔트 해시를 URL에 싣지 않습니다(서버는 `?token=`이 남아 있는 Upgrade 요청을 즉시 거부합니다). `ws://`(기본)와 `wss://`(선택적, 예: TLS 리버스 프록시 경유)를 모두 지원합니다. 연결 직후 **X25519 + ML-KEM-768(FIPS 203)** 하이브리드 키 교환과 **핸드셰이크별 랜덤 32바이트 salt `scrypt`** PSK 바인딩으로 상호 인증을 마친 뒤, 모든 `hello`·질의·응답 프레임을 방향별 키와 단조 증가 64-bit 카운터 논스를 쓰는 **ChaCha20-Poly1305**로 암호화합니다. 미인증 핸드셰이크는 동시 대기 상한과 IP별 접속 차단으로 보호됩니다. 인증 전에는 64 KiB를 넘는 프레임을 받지 않고 1009로 닫으며, 인증이 끝난 연결의 프레임 한도는 32 MiB입니다. 인증 전에 받은 바이트가 모두 합쳐 129 KiB를 넘어도 프레임이 끝나기를 기다리지 않고 바로 끊습니다.
+- **전송 암호화**: `connectInspectionBridge`는 WebSocket Upgrade URL에서 `?token=`을 제거하며 원문 토큰이나 무솔트 해시를 URL에 싣지 않습니다(서버는 `?token=`이 남아 있는 Upgrade 요청을 즉시 거부합니다). `ws://`(기본)와 `wss://`(선택적, 예: TLS 리버스 프록시 경유)를 모두 지원합니다.
+  - 연결 직후 **X25519 + ML-KEM-768(FIPS 203)** 하이브리드 키 교환과 **핸드셰이크별 랜덤 32바이트 salt `scrypt`** PSK 바인딩으로 상호 인증을 마친 뒤, 모든 `hello`·질의·응답 프레임을 방향별 키와 단조 증가 64-bit 카운터 논스를 쓰는 **ChaCha20-Poly1305**로 암호화합니다.
+  - 미인증 핸드셰이크는 동시 대기 상한과 IP별 접속 차단으로 보호됩니다.
+  - 인증 전에는 64 KiB를 넘는 프레임을 받지 않고 1009로 닫으며, 인증이 끝난 연결의 프레임 한도는 32 MiB입니다. 인증 전에 받은 바이트가 모두 합쳐 129 KiB를 넘어도 프레임이 끝나기를 기다리지 않고 바로 끊습니다.
 - **운영 빌드 및 오프라인 제외**: PQC 암호 코드는 `dist/inspector.js`·`dist/dev/inspector.js`·`dist/qa/inspector.js`에만 인라인 번들되며 운영 빌드(`dist/prod/`)에는 포함되지 않습니다. 오프라인 JSON 파일(`exportSession`)은 전송계층 PQC 대상이 아닙니다.
 
 ```ts
@@ -263,7 +270,9 @@ Behavon과 호스트가 쓰는 bridge 프로토콜 버전이 다르면 서로의
 
 - 영구 차단 대상: Behavon이 보내지 않는 것입니다. 우리 형식이 아닌 첫 메시지, 인증 전 프레임 한도(64 KiB)나 누적 한도(129 KiB)를 넘는 것이 여기에 듭니다. 기본값으로 1회면 그 IP를 차단 목록에 올립니다.
 - 지연 차단 대상: 형식은 맞지만 실패한 접속입니다. 버전 불일치, 틀린 토큰, 인증 시간 초과가 여기에 듭니다. 한 번마다 그 IP를 잠시 막고(처음 60초, 다음 10분) 응답은 `429`입니다. 기본값으로 연달아 3회면 차단 목록에 올립니다. 그 IP에서 인증이 한 번 성공하면 횟수를 다시 셉니다.
-- 차단 목록은 사용자 설정 폴더(`BEHAVON_DEVTOOLS_CONFIG_DIR`, 없으면 `%APPDATA%`·`~/Library/Application Support`·`$XDG_CONFIG_HOME` 또는 `~/.config`) 아래 `behavon-devtools/blocked-ips.txt`에 IP 한 줄씩 들어갑니다. 목록에 있는 IP의 업그레이드는 `403`으로 거부되고 기록하지 않습니다. 그 줄을 지우면 풀립니다. 같은 PC의 앱은 모두 `127.0.0.1`이므로 로컬 포트에서 걸린 차단은 그 PC의 모든 앱을 막습니다.
+- 차단 목록은 사용자 설정 폴더(`BEHAVON_DEVTOOLS_CONFIG_DIR`, 없으면 `%APPDATA%`·`~/Library/Application Support`·`$XDG_CONFIG_HOME` 또는 `~/.config`) 아래 `behavon-devtools/blocked-ips.txt`에 IP 한 줄씩 들어갑니다.
+  - 목록에 있는 IP의 업그레이드는 `403`으로 거부되고 기록하지 않습니다. 그 줄을 지우면 풀립니다.
+  - 같은 PC의 앱은 모두 `127.0.0.1`이므로 로컬 포트에서 걸린 차단은 그 PC의 모든 앱을 막습니다.
 - 두 횟수는 CLI의 `--block-after-delayed <n>`·`--block-after-permanent <n>`과 Devtools 앱 설정 창에서 바꿉니다.
 - 거부한 접속은 같은 폴더의 `connection-log.jsonl`에 한 줄씩 남습니다. 한 줄에는 시각, 포트, IP, Origin, 거부 사유, 상대가 보낸 값의 앞 128자와 원래 길이, 횟수가 들어갑니다. 60초 안에 똑같이 반복된 거부는 한 줄로 묶어 횟수를 적고, 파일이 1 MiB를 넘으면 `connection-log.1.jsonl`로 옮기고 새로 씁니다.
 - 피어 포트는 인증된 원격 연결이 하나 있는 동안 새 연결을 `503`으로 거부하고, 그 연결이 끊기면 다시 받습니다. 응답 없이 끊긴 연결은 keepalive가 끊겼다고 판단하는 때에 자리를 비웁니다.
@@ -329,6 +338,7 @@ npx behavon-devtools-ui --token my-dev-token
 | `events` | 보관 중인 이벤트 |
 | `drops` | 버린 이벤트의 범위 |
 | `modelInspections` | 살아 있던 Model의 상세. `captureValues`가 적용된 값입니다. |
+| `hookNames` | (선택) Model ID 문자열을 Hook 순서의 `readonly (string \| null)[]` 이름에 대응시킵니다. UI가 해석한 변수 이름이며 모르는 이름은 `null`입니다. 로컬 경로와 호출 스택은 담지 않으며 예전 파일에는 없습니다. |
 | `longTermStats` | (선택) 내보낸 시점에 누적 중이거나 보관된 장기 실행 분포·누수 추세 보고서(`LongTermStatsReport`). `getLongTermStats()`의 기본 `limit`과 달리 범주마다 모든 시리즈(최대 512개 키와 `(overflow)` 버킷 — 범주마다 1개, `io`는 종류별로 최대 3개)를 담습니다. |
 
 `createOfflineInspectionCollector(session)`은 내보낸 기록을 다시 읽어 collector와 같은 방법으로 조회하게 해 줍니다. 살아 있는 런타임에 연결하지 않으므로 `connect()`는 아무 일도 하지 않고, `exportSession()`은 받은 기록을 그대로 돌려줍니다. 형식이 맞지 않으면 `TypeError`입니다: `session.events`가 배열이 아닐 때, `schemaVersion`이 있는데 1부터 현재 버전까지의 정수가 아닐 때, `valuesTransformed`가 있는데 불리언이 아닐 때, `models`·`relations`·`drops`가 있는데 배열이 아닐 때, `events`·`models`의 원소가 객체가 아니거나 필드의 타입이 틀릴 때입니다. `schemaVersion`이 없는 기록은 예전 파일로 읽습니다.
@@ -388,12 +398,28 @@ Inspector가 켜져 있을 때 `timeoutMs`는 1~2,147,483,647의 정수여야 �
 
 ## 진단, Diff, 경로 조회, 런타임 설정 및 opt-in Signal 발화
 
-- `diffInspectionValues(before, after, options?)`: 직렬화된 인스펙션 스냅샷에서 `added` / `removed` / `changed` 항목을 계산합니다(`__behavonInspect__` 센티넬과 `__behavonTruncatedKeys__`는 원자 값으로 취급. Map·Set 센티넬은 직렬화된 내용으로 비교하고 차이는 그 경로의 항목 하나로 보고하며, 잘린 센티넬을 비교한 결과는 `partial: true`). `maxEntries`(기본 200)와 `maxDepth`에 `NaN`을 주면 생략한 것과 같고, 수집기 조회의 `limit`도 `NaN`이면 기본값을 씁니다. `EvaluationRecord.previousOutput`이 `model-committed` 이벤트에서 보존되며, `collector.getEvaluationHistory`는 시퀀스 범위(`fromSequence`/`toSequence`) 필터를 지원하고 브리지 RPC `getEvaluationHistory` 및 MCP `get_evaluation_reasons`는 `includeDiff: true`도 지원합니다.
+### 값 비교와 평가 이력
+
+- `diffInspectionValues(before, after, options?)`: 직렬화된 스냅샷의 `added` / `removed` / `changed` 항목을 계산합니다.
+  - `__behavonInspect__` 센티넬과 `__behavonTruncatedKeys__`는 원자 값으로 취급합니다. Map·Set은 직렬화된 내용으로 비교하여 해당 경로의 차이 하나로 보고합니다. 잘린 센티넬의 비교는 `partial: true`입니다.
+  - `maxEntries`는 기본 200입니다. `maxEntries`와 `maxDepth`의 `NaN`은 생략한 것과 같습니다.
   - `basePath`(기본 빈 문자열)는 결과의 `path` 앞에 붙는 접두사입니다. `{ a: 1, b: [1, 2] }`와 `{ a: 1, b: [1, 3] }`을 비교하면 변경 경로가 기본에서는 `b[1]`, `basePath: "output"`이면 `output.b[1]`입니다. 비교할 부분을 고르는 필터가 아니므로 `basePath: "b"`를 줘도 전체 값을 비교하고 경로만 `b.b[1]`이 됩니다.
-- `lookupInspectionPath(root, path)`: 점·인덱스·따옴표 키 경로(예: `output["a.b"][0]`, `hooks[0].value.count`)로 하위 값을 추출하며, 프로토타입 키(`__proto__`, `constructor`, `prototype`)를 차단하고 `captureValues: false`일 때 `omitted: true`를 반환합니다. `inspectModel({ modelId, path })`에서도 동일하게 사용할 수 있습니다.
+- `collector.getEvaluationHistory(options?)`: `fromSequence`/`toSequence`로 범위를 고릅니다. `EvaluationRecord.previousOutput`은 `model-committed` 이벤트에서 보존됩니다. 조회의 `limit`이 `NaN`이면 기본값을 씁니다.
+- 브리지 RPC `getEvaluationHistory`와 MCP `get_evaluation_reasons`의 `includeDiff: true`는 부가 Diff를 요청합니다. 생략하면 부가 Diff를 계산하지 않습니다. 코어 조회 옵션과 구분합니다.
+
+### 경로 조회
+
+- `lookupInspectionPath(root, path)`: 점·인덱스·따옴표 키 경로(예: `output["a.b"][0]`, `hooks[0].value.count`)로 하위 값을 추출합니다. 프로토타입 키(`__proto__`, `constructor`, `prototype`)를 차단하고 `captureValues: false`일 때 `omitted: true`를 반환합니다.
+- `inspectModel({ modelId, path })`: 같은 경로 문법으로 Model의 하위 값을 조회합니다.
+
+### 진단과 런타임 설정
 - `collector.getDiagnosticsSummary(options?)`: 전체 버퍼를 기준으로 느린 Model, 낭비 확정(`outputChanged === false`), 재시도, 평가 오류, 활성/수동 중복 Signal→Slot 연결, 중첩을 포함한 Signal 호출 빈도를 집계합니다(`truncated`·`droppedEventCount` 포함).
-- `collector.getConfig()` / `collector.setConfig({ maxEvents?, maxDepth?, trackDisposedAccess? })`: 런타임에 링 버퍼 크기(`maxEvents` 축소 시 즉시 eviction)와 직렬화 `maxDepth`를 조회·변경합니다. `captureValues: false`와 사용자 `mask` 함수는 항상 보호되며, 오프라인 collector에서는 변경이 거부됩니다.
-- `connectInspectionBridge({ allowDispatch: true })`: 기본값이 `false`인 opt-in 옵션으로, 활성화 시 `hello.capabilities`에 `"dispatch-signal"`을 싣고 **활성 라이브 Model의 공개(`exported`) Signal 전용** `dispatchSignal` / MCP `dispatch_signal` 호출을 허용합니다. 호출은 `withInspectionReason("devtools-dispatch", ...)`로 감싸지며 예외 발생 시에도 외부 `operationId`와 직렬화 오류를 함께 반환합니다. 관련 코드는 `dist/prod/`에서 완전히 제거됩니다.
+- `collector.getConfig()`: 현재 런타임 설정을 조회합니다.
+- `collector.setConfig({ maxEvents?, maxDepth?, trackDisposedAccess? })`: 링 버퍼 크기와 직렬화 깊이를 변경합니다. `maxEvents`를 줄이면 즉시 오래된 이벤트를 버립니다. `captureValues: false`와 사용자 `mask`는 보호하며 오프라인 collector의 변경은 거부합니다.
+
+### opt-in Signal 발화
+- `connectInspectionBridge({ allowDispatch: true })`: 기본값이 `false`인 opt-in 옵션으로, 활성화 시 `hello.capabilities`에 `"dispatch-signal"`을 싣고 **활성 라이브 Model의 공개(`exported`) Signal 전용** `dispatchSignal` / MCP `dispatch_signal` 호출을 허용합니다.
+- `dispatchSignal`: 호출은 `withInspectionReason("devtools-dispatch", ...)`로 감싸지며 예외 발생 시에도 외부 `operationId`와 직렬화 오류를 함께 반환합니다. 관련 코드는 `dist/prod/`에서 완전히 제거됩니다.
 
 ## 조건을 처음 만족한 확정 찾기
 
@@ -417,6 +443,8 @@ const history = executeInspectionQuery(collector, "getValueHistory", {
 
 일치한 적이 없다고 결론짓기 전에 `completeness`와 `undecidedCommitCount`를 확인하세요. 키가 없는 경우(`missing`)와 직렬화 한도에 걸린 경우(`cut`)를 구분합니다. 기록 공백, 값 미수집, 비교할 수 없는 값 때문에 더 이른 일치를 놓칠 수 있습니다. MCP 도구는 `get_value_history`, 브리지 능력은 `value-history-v1`입니다.
 
+직렬화는 `undefined`를 `{ __behavonInspect__: "Undefined" }`, 배열 빈칸을 `{ __behavonInspect__: "Hole" }`로 기록해 JSON 내보내기에서도 구분을 유지합니다. 값 이력에서 undefined는 `unsupported`이며 미변경 중복 행을 생략하고 `null` 조건에 일치하지 않습니다. 빈칸은 `missing`입니다. 구형 JSON 내보내기에서 이미 사라진 undefined 속성이나 `null`로 바뀐 배열 원소는 복원할 수 없습니다. 새 이벤트가 보관되지 않아도 drop 범위 병합 후 분석과 값 이력의 완전성 수치는 갱신됩니다.
+
 `completeness.complete`는 보관된 기록이 그 Model의 생성부터 조회 시점까지를 빠짐없이 덮을 때만 `true`입니다. 오프라인 세션에서는 내보낸 시점까지입니다. `fromSequence`나 `toSequence`를 줘도 범위를 좁히지 않고 전체 기록을 기준으로 판정하며, `where`를 준 조회에서 그 구간에 보관된 확정을 모두 판별했는지는 `undecidedCommitCount`로 확인합니다. 다음 경우에는 `false`입니다.
 
 - `connect()` 전에 만든 Model이거나 `clear()`로 생성 기록이 지워진 Model
@@ -429,6 +457,8 @@ const history = executeInspectionQuery(collector, "getValueHistory", {
 값을 바꾼 Collector가 내보낸 세션도 라이브와 같이 조건을 평가하지 않고 그 확정을 `undecidedCommitCount`에 셉니다.
 
 DevTools UI의 Watch History는 일치한 확정이 없을 때 `complete`가 `true`이고 `undecidedCommitCount`가 0이면 `No match`, 아니면 `Match unknown`으로 표시합니다.
+
+Watch History는 오래된 순서로 페이지당 최대 200개 변경을 표시합니다. **Next page**는 마지막 표시 sequence의 다음 번호부터 조회하고, **First page**와 **Apply**는 현재 조건으로 처음부터 조회합니다. 전체 이력을 미리 읽거나 누적하지 않고 현재 페이지를 교체합니다. 표시된 sequence 범위와 잘림 여부는 현재 페이지 기준이며, 기록 공백과 값 미수집 알림은 별도로 유지됩니다. 세션·Model·감시 경로가 바뀌면 이력이 초기화되고 늦은 응답이 현재 결과를 덮어쓰지 않습니다. 세션이나 runtime 전환 시 Inspector의 Diff, Signal 초안·결과와 열린 라이브 드로어도 초기화되며, 같은 세션의 일반 폴링에서는 Diff를 유지합니다.
 
 ## 이상 현상과 미완료 작업(실험)
 
@@ -444,7 +474,7 @@ DevTools UI의 Watch History는 일치한 확정이 없을 때 `complete`가 `tr
 | `snapshot-churn` | 한 snapshot 경로가 1000ms 안에 25번 발행됨. 요약에 구독자 없는 발행 수를 적음 | `snapshotChurnCount` 25 |
 | `propagation-cascade` | 한 루트 작업이 순방향 인과 깊이 12 또는 Model 20개에 닿음(최근 루트 작업 50개를 검사) | `propagationDepth` 12, `propagationModelCount` 20 |
 | `wasted-evaluation-streak` | 출력이 바뀌지 않은 확정이 연속 8번(32번이면 warning) | `wastedStreakCount` 8 (warning은 이 값의 4배) |
-| `unstable-reference-churn` | 내용은 같고 참조만 새로운 출력의 확정이 연속 3번. 값 감추기나 캡처 한도로 생략·절단된 값은 같음을 증명할 수 없어 세지 않음. 어느 깊이에든 빈 객체(private 필드와 Symbol 키는 `{}`로 직렬화됨)나 접근자가 들어 있는 출력도 세지 않고, 함수는 이전 출력의 같은 자리와 같은 함수일 때만 같다고 봄 | `unstableReferenceCount` 3 |
+| `unstable-reference-churn` | 내용은 같고 참조만 새로운 출력의 확정이 연속 3번. 값 감추기나 캡처 한도로 생략·절단된 값은 같음을 증명할 수 없어 세지 않음. 어느 깊이에든 빈 객체(private 필드와 Symbol 키는 `{}`로 직렬화됨), 접근자, `Unreadable`·`Symbol` 표식이 들어 있는 출력도 세지 않고, 함수는 이전 출력의 같은 자리와 같은 함수일 때만 같다고 봄. 이 규칙은 mask·캡처 함수를 쓰는 세션과 값 변형 여부 메타데이터가 없는 구형 세션도 제외함 | `unstableReferenceCount` 3 |
 | `slow-evaluation` | 평가 한 번이 16ms(50ms면 critical) | `slowEvaluationMs` 16ms, `slowEvaluationCriticalMs` 50ms |
 | `slow-flush-or-effect` | flush 한 번 또는 Effect setup/cleanup 한 번이 16ms | `slowFlushMs` 16ms |
 | `instance-growth` | 버퍼 안에서 한 Model 이름의 생성이 종료보다 60개 많고, 종료 비율이 10% 미만이며, (라이브에서) 60개가 살아 있음 | `instanceGrowthNetCount` 60 |
@@ -499,7 +529,8 @@ bridge 호스트는 `getAnomalies`, `getPendingOperations`로 부릅니다. brid
 
 `useState`·`useLabelState`의 setter, `useReducer`의 `dispatch`, `useArrayState`의 setter는 Model이 종료 중이거나 종료된 뒤에는 아무것도 하지 않습니다. 정리하지 않은 타이머·리스너·Promise 콜백이 이를 계속 불러도 드러나지 않습니다. disposed-access 추적을 켜면 그 호출을 볼 수 있습니다.
 
-- `createInspectionCollector({ trackDisposedAccess: true })`나 `collector.setConfig({ trackDisposedAccess: true })`. bridge `control`의 `configure` 동작에 `trackDisposedAccess`, MCP 도구 `control_recording`, devtools-ui Diagnostics 탭의 "Track Disposed Access" 스위치도 같습니다. 지금 값은 `getConfig()`와 세션 상태에 나옵니다. 기본값은 `false`입니다.
+- `createInspectionCollector({ trackDisposedAccess: true })`나 `collector.setConfig({ trackDisposedAccess: true })`.
+- bridge `control`의 `configure` 동작에 `trackDisposedAccess`, MCP 도구 `control_recording`, devtools-ui Diagnostics 탭의 "Track Disposed Access" 스위치도 같습니다. 지금 값은 `getConfig()`와 세션 상태에 나옵니다. 기본값은 `false`입니다.
 - 켜져 있는 동안 버려진 호출마다 `disposed-access` 이벤트가 `modelId`, `modelName`, `api`, `hookIndex`, `phase`(`"disposing"`이나 `"disposed"`), `accessCount`와 함께 기록됩니다. 한 핸들의 처음 세 호출에는 호출 스택 상단 프레임인 `callerStack`이 붙어 어디서 불렀는지 보여 줍니다(앞쪽 몇 프레임은 런타임 프레임입니다). 세 번째 이후에는 2의 거듭제곱 번째 호출만 기록해 타이머가 부르는 핸들이 버퍼를 채우지 않게 합니다.
 - 이 설정은 런타임의 모든 collector가 함께 씁니다. 연결된 collector 하나라도 요청하면 켜져 있고, 마지막 요청자가 끄거나 연결을 끊으면 꺼집니다. collector가 없으면 기록하지 않습니다.
 - 나머지 연산(`useMutable`, `useFuture`, `useResource`, `useMachine` 핸들, Input setter)은 종료 뒤 예외를 던져 스택에 호출 지점이 이미 드러나므로 추적하지 않습니다.
@@ -541,36 +572,51 @@ bridge 호스트는 `getFailureContext`, `getPerformanceProfile`로 부릅니다
 
 단기 링 버퍼(`maxEvents`)는 오래된 이벤트를 밀어내므로 몇 시간·며칠 동안 가끔 튀는 지연이나 관리 대상의 느린 누수를 버퍼만으로는 볼 수 없습니다. 장기 누적 통계는 collector 안에서 이벤트를 스트리밍으로 고정 크기 버킷에 집계해 메모리를 일정하게 유지합니다.
 
-- `collector.startLongTermStats(options?)` / `collector.stopLongTermStats()` / `collector.resetLongTermStats()`: 기록을 시작·중지·초기화하고 `LongTermStatsStatus`를 돌려줍니다. 기본값은 `lightweightCapture: true`로, 켜져 있는 동안 링 버퍼 이벤트에서 사용자 값의 깊은 직렬화를 생략해 계측 오버헤드를 줄입니다(`lightweightCapture: false`면 값 캡처를 유지합니다).
+- `collector.startLongTermStats(options?)`: 기록을 시작하고 `LongTermStatsStatus`를 돌려줍니다. 기본 `lightweightCapture: true`는 링 버퍼 이벤트에서 사용자 값의 깊은 직렬화를 생략합니다. `false`면 값 캡처를 유지합니다.
+- `collector.stopLongTermStats()`: 누적을 중지하고 상태를 돌려줍니다.
+- `collector.resetLongTermStats()`: 누적을 초기화하고 상태를 돌려줍니다.
 - `collector.clear()`와의 분리: `clear()`는 단기 타임라인 버퍼만 비우고 장기 누적 통계는 건드리지 않습니다. `pause()`나 필터로 빠진 이벤트는 각각 `excludedPausedCount`, `excludedFilteredCount`에 따로 셉니다.
-- `collector.getLongTermStats(options?)`: `LongTermStatsReport`를 돌려줍니다(`limit` 기본 50, 최대 515 — 범주가 가질 수 있는 전부인 512개 키와 `(overflow)` 버킷. 버킷은 범주마다 1개이고 `io`는 종류(`future`·`resource`·`external`)별로 1개씩 최대 3개). `limit`은 돌려주는 보고서만 자르며, `exportSession()`과 devtools-ui의 디스크 보관은 `limit`과 무관하게 모든 시리즈를 담습니다.
+- 제외된 이벤트도 Model·Future·자원의 종료와 transaction의 수명을 반영하지만, 해당 이벤트의 실행 횟수·성공 횟수·시간 표본은 집계하지 않습니다. `openTransactions`는 독립 root transaction 수이며 합류 범위는 root와 같은 수명으로 셉니다. root의 commit·rollback은 다른 독립 transaction을 닫지 않습니다.
+- `collector.getLongTermStats(options?)`: `LongTermStatsReport`를 돌려줍니다(`limit` 기본 50, 최대 515 — 범주가 가질 수 있는 전부인 512개 키와 `(overflow)` 버킷. 버킷은 범주마다 1개이고 `io`는 종류(`future`·`resource`·`external`)별로 1개씩 최대 3개).
+  - `limit`은 돌려주는 보고서만 자르며, `exportSession()`과 devtools-ui의 디스크 보관은 `limit`과 무관하게 모든 시리즈를 담습니다.
   - **고정 메모리 분포(`LongTermDurationStats`)**: `longTermHistogramBoundsMs`(유한 경계 31개와 초과 구간을 포함한 32개 구간, `0ms`와 `<=0.1ms` 타이머 해상도 한계 구간 `subResolutionCount` 분리) 히스토그램과 정확한 `count`, `totalMs`, `sumSqMs`, `meanMs`, `stdDevMs`, `minMs`, `maxMs`, 히스토그램 추정 `p50Ms`·`p90Ms`·`p95Ms`, 그리고 인과 추적용 상위 5개 스파이크(`spikes`, `operationId`와 벽시계 `wallTimeMs` 포함)를 담습니다.
-  - **집계 대상**: 스케줄러·트랜잭션 단계별 시간(`phases`: `"flush"` | `"schedule-latency"` | `"transaction-lock"` 3종), 부모→자식 계층 경로 키(`ParentModel > ChildModel`)로 묶은 `models`·`signals`·`slots`·`effects`, IO·비동기 대기(`io`: `useFuture`, `useResource`, 외부 연산), 그리고 관리 대상 수 추세(`resourceTrend`: 최대 360점 다운샘플 시계열 `LongTermResourceTrendPoint[]` — `liveModels`, `activeConnections`, `snapshotSubscribers`, `pendingFutures`, `openResources`, `openTransactions`; `resourceTrendSummary`: 표본 수 `sampleCount`, `firstWallTimeMs`, `lastWallTimeMs`, `baseline`, `current`, `peak`, `netDelta`). 각 범주는 상위 512개 키를 넘기면 `(overflow)` 버킷으로 합쳐져 다일 실행에서도 키 수가 무한히 늘지 않습니다.
-- `mergeLongTermStatsReports(older, newer, options?)`: 여러 실행의 `LongTermStatsReport`를 결합 법칙이 성립하는 방식으로 병합합니다(히스토그램 버킷 합산, 정확한 평균·표준편차 재계산, 상위 스파이크 재선별, 관리 대상 추세 재요약). 합친 키가 범주당 512개를 넘으면 정렬 순서상 뒤쪽 시리즈와 입력에 있던 `(overflow)` 시리즈를 같은 병합 산술로 `(overflow)` 버킷에 합치고 `status.seriesOverflow`를 `true`로 둡니다. 따라서 범주 합계는 병합 순서와 무관하게 보존됩니다. `limit`은 그 뒤 돌려주는 보고서만 자릅니다.
-- **단일 기록자 로컬 파일 영속화**: `behavon-devtools-ui`(및 `behavon-devtools-app`의 내장 UI 사이드카)는 세션별 보고서를 사용자 설정 폴더 아래 `behavon-devtools/long-term-stats/<key>.jsonl`과 원자적 체크포인트 `<key>.checkpoint.json`에 단독으로 기록·압축하며(손상된 마지막 줄은 건너뛰고 `corruptLineCount`에 표시, 30일·200회 보존), `behavon-devtools-mcp`는 라이브 브리지와 디스크 기록을 읽기 전용으로 병합해 조회합니다. `<key>`는 세션의 `sessionLabel`에서 정해지므로 라벨이 통계 파일을 가릅니다. 영문·숫자와 `._-`만으로 된 64자 이하 라벨은 그대로 키가 되고, 그 밖의 라벨(한글·공백 등 다른 문자, 양끝의 `._-`, 64자 초과)은 읽을 수 있는 부분 뒤에 라벨 전체의 해시 12자를 붙인 키가 됩니다(예: `app-주문` → `app-b81461520427`, 읽을 수 있는 부분이 없으면 `label-…`). 라벨이 없으면 `default`입니다. 대소문자를 구분하지 않는 디스크(Windows·macOS 기본값)에서는 대소문자만 다른 라벨(`App`과 `app`)이 한 통계 파일을 씁니다.
+  - **집계 대상**: 스케줄러·트랜잭션 단계별 시간(`phases`: `"flush"` | `"schedule-latency"` | `"transaction-lock"` 3종).
+  - 부모→자식 계층 경로 키(`ParentModel > ChildModel`)로 묶은 `models`·`signals`·`slots`·`effects`.
+  - IO·비동기 대기(`io`: `useFuture`, `useResource`, 외부 연산).
+  - 관리 대상 수 추세(`resourceTrend`: 최대 360점 다운샘플 시계열 `LongTermResourceTrendPoint[]` — `liveModels`, `activeConnections`, `snapshotSubscribers`, `pendingFutures`, `openResources`, `openTransactions`; `resourceTrendSummary`: 표본 수 `sampleCount`, `firstWallTimeMs`, `lastWallTimeMs`, `baseline`, `current`, `peak`, `netDelta`). 각 범주는 상위 512개 키를 넘기면 `(overflow)` 버킷으로 합쳐져 다일 실행에서도 키 수가 무한히 늘지 않습니다.
+- `mergeLongTermStatsReports(older, newer, options?)`: 여러 실행의 `LongTermStatsReport`를 결합 법칙이 성립하는 방식으로 병합합니다(히스토그램 버킷 합산, 정확한 평균·표준편차 재계산, 상위 스파이크 재선별, 관리 대상 추세 재요약).
+  - 합친 키가 범주당 512개를 넘으면 정렬 순서상 뒤쪽 시리즈와 입력에 있던 `(overflow)` 시리즈를 같은 병합 산술로 `(overflow)` 버킷에 합치고 `status.seriesOverflow`를 `true`로 둡니다.
+  - 따라서 범주 합계는 병합 순서와 무관하게 보존됩니다. `limit`은 그 뒤 돌려주는 보고서만 자릅니다.
+로컬 파일 저장·압축·보존 기간과 라벨 키 규칙은 [Devtools UI의 장기 통계 저장](../../../packages/devtools-ui/README.ko.md#장기-통계-저장)을 참고하세요. MCP는 이 파일을 읽기 전용으로 조회합니다.
 - bridge 호스트는 `getLongTermStats` 쿼리와 `control`의 `startLongTermStats`·`stopLongTermStats`·`resetLongTermStats` 동작으로 제어하며, bridge는 `hello.capabilities`에 `long-term-stats-v1`을 알립니다.
 
 ## 외부 인과, 직렬화, 쿼리 및 PQC 전송 공개 export
 
-- **외부 인과 연동(예: `behavon-query`)**:
-  - `getCurrentCauseToken()`: 현재 실행 중인 Behavon 연산의 `CauseToken`을 반환하고, 연산 밖이면 `undefined`를 반환합니다.
-  - `getCauseTokenForSignal(signal)`: 등록된 시그널 객체(예: `AbortSignal`)에 연결된 `CauseToken`을 반환하고, 기록이 없으면 `undefined`를 반환합니다.
-  - `withCauseToken(token, fn)` / `withExternalCause(input, fn)`: 상위 `CauseToken` 또는 외부 연산에 연결된 인과 문맥 안에서 `fn`을 실행합니다.
-  - `recordExternalEvent(event)`: 활성 런타임 인스펙터에 구조화된 외부 타임라인·인과 이벤트(`source`, `eventKind`, `label`, `status`, `data` 등)를 기록합니다. 장기 통계 `io`는 `"progress"` 이벤트를 완료 건수나 대기 시간 표본으로 세지 않습니다. status가 없는 이벤트는 타임라인에만 남고 `io` 건수와 대기 시간에 세지 않습니다. 한 번에 끝난 연산은 `status: "completed"`와 `durationMs`로 기록합니다.
-  - `recordQaMarker(step, phase)`는 앱에서 단계 시작과 결과를 표시합니다. step에는 민감하지 않은 scenarioId, inputVersion, runId, stepId와 1부터 시작하는 attempt를 사용합니다. 기록을 켜지 않으며 토큰 반환이 이력 보존을 보장하지 않습니다.
-  - `runQaCheckpoint({ ...step, timeoutMs: 3000 }, signal => waitForRefund(signal))`는 앱이 제공한 완료 조건을 한 번 호출합니다. true, false, undefined는 각각 passed, failed, unavailable입니다. 취소와 시간 초과는 cancelled와 timeout입니다. 콜백에서 signal을 처리해야 대기 작업도 멈춥니다. 예외는 다시 던집니다. Inspector가 없는 운영 빌드에서는 콜백을 실행하지 않습니다.
-- **직렬화·스키마·쿼리 헬퍼**:
-  - `INSPECTION_SESSION_SCHEMA_VERSION`: `ExportedInspectionSession.schemaVersion`에 기록되는 현재 스키마 버전 번호.
-  - `serializeInspectionValue(value, options?)`, `serializeInspectionValueWithIds(value, options?)`: 값을 인스펙션 형식으로 직렬화하거나 경로 → `objectId` 맵을 담은 `{ value, objectIds }`를 반환합니다.
-  - `diffInspectionValues(before, after, options?)`, `lookupInspectionPath(root, path)`: 직렬화된 인스펙션 값 사이의 구조적 Diff와 안전한 점·인덱스·따옴표 경로 조회 헬퍼.
-  - `inspectionBridgeProtocol`, `inspectionQueryCapabilities`: 현재 브리지 프로토콜 문자열(`"behavon-devtools-bridge/v2"`)과 확장 쿼리 capability 목록.
-  - `executeInspectionQuery(collector, method, params?, options?)`: 라이브·오프라인 collector에 브리지 RPC 쿼리를 직접 실행합니다.
-  - `longTermHistogramBoundsMs`, `mergeLongTermStatsReports(older, newer, options?)`: 장기 누적 히스토그램 경계 상수 배열과 다중 실행 `LongTermStatsReport` 병합 헬퍼.
-- **PQC `v2` 전송 헬퍼 및 상수**(브리지 클라이언트·호스트용, `dist/prod/`에서 제거):
-  - `inspectionBridgePqcSuite`, `inspectionBridgeMinTokenLength`, `inspectionBridgeHandshakeTimeoutMs`: 전송 스위트 이름, 최소 토큰 길이(`8`), 핸드셰이크 타임아웃 상수.
-  - `inspectionBridgePreAuthMaxFrameBytes`, `inspectionBridgePreAuthMaxTotalBytes`, `inspectionBridgeMaxFrameBytes`, `isInspectionBridgeProtocolString(value)`: 인증 전 프레임 한도(64 KiB), 인증 전 누적 바이트 한도(129 KiB), 인증 뒤 프레임 한도(32 MiB), 값이 `behavon-devtools-bridge/v<숫자>` 꼴인지 판정.
-  - `validateBridgeToken(token)`, `prepareBridgeConnectUrl(url)`, `isSafeBridgeUpgradeUrl(requestUrl)`, `createBridgeHandshakeRateLimiter(options?)`: 토큰 검증, URL `?token=` 제거(`?tokenId=` 미전송. 상대 주소처럼 해석할 수 없는 주소와 8자보다 짧은 토큰에서는 `RangeError`를 던짐), Upgrade 시점 원문 토큰 차단, 미인증 핸드셰이크 동시 상한·IP별 rate-limit.
-  - `createBridgePqcServerHandshake(token)` / `createBridgePqcClientHandshake(token)`: 서버·클라이언트 측 하이브리드 `X25519 + ML-KEM-768 + scrypt + ChaCha20-Poly1305` 핸드셰이크 상태 머신.
-  - `DEVTOOLS_PEER_PROTOCOL_V2`, `getPeerRoleForMode(mode)`, `isPeerConnectMode(mode)`, `isPeerListenMode(mode)`: 원격 PQC `v2` 피어 프로토콜 상수와 피어 모드 판별 헬퍼.
-  - `parsePeerPairingUri(uri)`, `computePeerPairingSas(peerToken)`: 일회용 페어링 URI 파서와 양측 확인용 6자리 SAS 코드 계산기.
-  - `validatePeerConfig(config)`, `preparePeerConnectUrl(url, token)`, `createDevToolsPeerController(options)`: 원격 PQC `v2` 피어 설정 검증(`ws://` 및 선택적 `wss://`), 깨끗한 피어 접속 URL 생성, 정방향·역방향 피어 연결 제어기.
+### 외부 인과 연동(예: `behavon-query`)
+
+- `withInspectionReason(reason, callback)`: 동기 실행 중 작업에 이유를 붙입니다. callback의 반환값과 예외를 그대로 전달하고 `finally`에서 이전 이유를 복원합니다. 운영 빌드에서도 callback은 실행되며 `await` 이후까지 이유를 유지하지 않습니다.
+- `getCurrentCauseToken()`: 현재 실행 중인 Behavon 연산의 `CauseToken`을 반환하고, 연산 밖이면 `undefined`를 반환합니다.
+- `getCauseTokenForSignal(signal)`: 등록된 시그널 객체(예: `AbortSignal`)에 연결된 `CauseToken`을 반환하고, 기록이 없으면 `undefined`를 반환합니다.
+- `withCauseToken(token, fn)` / `withExternalCause(input, fn)`: 상위 `CauseToken` 또는 외부 연산에 연결된 인과 문맥 안에서 `fn`을 실행합니다.
+- `recordExternalEvent(event)`: 활성 런타임 인스펙터에 구조화된 외부 타임라인·인과 이벤트(`source`, `eventKind`, `label`, `status`, `data` 등)를 기록합니다. 장기 통계 `io`는 `"progress"` 이벤트를 완료 건수나 대기 시간 표본으로 세지 않습니다. status가 없는 이벤트는 타임라인에만 남고 `io` 건수와 대기 시간에 세지 않습니다. 한 번에 끝난 연산은 `status: "completed"`와 `durationMs`로 기록합니다.
+- `recordQaMarker(step, phase)`는 앱에서 단계 시작과 결과를 표시합니다. step에는 민감하지 않은 scenarioId, inputVersion, runId, stepId와 1부터 시작하는 attempt를 사용합니다. 기록을 켜지 않으며 토큰 반환이 이력 보존을 보장하지 않습니다.
+- `runQaCheckpoint({ ...step, timeoutMs: 3000 }, signal => waitForRefund(signal))`는 앱이 제공한 완료 조건을 한 번 호출합니다. true, false, undefined는 각각 passed, failed, unavailable입니다. 취소와 시간 초과는 cancelled와 timeout입니다. 콜백에서 signal을 처리해야 대기 작업도 멈춥니다. 예외는 다시 던집니다. Inspector가 없는 운영 빌드에서는 콜백을 실행하지 않습니다.
+
+### 직렬화·스키마·쿼리 헬퍼
+
+- `INSPECTION_SESSION_SCHEMA_VERSION`: `ExportedInspectionSession.schemaVersion`에 기록되는 현재 스키마 버전 번호.
+- `serializeInspectionValue(value, options?)`, `serializeInspectionValueWithIds(value, options?)`: 값을 인스펙션 형식으로 직렬화하거나 경로 → `objectId` 맵을 담은 `{ value, objectIds }`를 반환합니다.
+- `diffInspectionValues(before, after, options?)`, `lookupInspectionPath(root, path)`: 직렬화된 인스펙션 값 사이의 구조적 Diff와 안전한 점·인덱스·따옴표 경로 조회 헬퍼.
+- `inspectionBridgeProtocol`, `inspectionQueryCapabilities`: 현재 브리지 프로토콜 문자열(`"behavon-devtools-bridge/v2"`)과 확장 쿼리 capability 목록.
+- `executeInspectionQuery(collector, method, params?, options?)`: 라이브·오프라인 collector에 브리지 RPC 쿼리를 직접 실행합니다.
+- `longTermHistogramBoundsMs`, `mergeLongTermStatsReports(older, newer, options?)`: 장기 누적 히스토그램 경계 상수 배열과 다중 실행 `LongTermStatsReport` 병합 헬퍼.
+
+### PQC `v2` 전송 헬퍼 및 상수(브리지 클라이언트·호스트용, `dist/prod/`에서 제거)
+
+- `inspectionBridgePqcSuite`, `inspectionBridgeMinTokenLength`, `inspectionBridgeHandshakeTimeoutMs`: 전송 스위트 이름, 최소 토큰 길이(`8`), 핸드셰이크 타임아웃 상수.
+- `inspectionBridgePreAuthMaxFrameBytes`, `inspectionBridgePreAuthMaxTotalBytes`, `inspectionBridgeMaxFrameBytes`, `isInspectionBridgeProtocolString(value)`: 인증 전 프레임 한도(64 KiB), 인증 전 누적 바이트 한도(129 KiB), 인증 뒤 프레임 한도(32 MiB), 값이 `behavon-devtools-bridge/v<숫자>` 꼴인지 판정.
+- `validateBridgeToken(token)`, `prepareBridgeConnectUrl(url)`, `isSafeBridgeUpgradeUrl(requestUrl)`, `createBridgeHandshakeRateLimiter(options?)`: 토큰 검증, URL `?token=` 제거(`?tokenId=` 미전송. 상대 주소처럼 해석할 수 없는 주소와 8자보다 짧은 토큰에서는 `RangeError`를 던짐), Upgrade 시점 원문 토큰 차단, 미인증 핸드셰이크 동시 상한·IP별 rate-limit.
+- `createBridgePqcServerHandshake(token)` / `createBridgePqcClientHandshake(token)`: 서버·클라이언트 측 하이브리드 `X25519 + ML-KEM-768 + scrypt + ChaCha20-Poly1305` 핸드셰이크 상태 머신.
+- `DEVTOOLS_PEER_PROTOCOL_V2`, `getPeerRoleForMode(mode)`, `isPeerConnectMode(mode)`, `isPeerListenMode(mode)`: 원격 PQC `v2` 피어 프로토콜 상수와 피어 모드 판별 헬퍼.
+- `parsePeerPairingUri(uri)`, `computePeerPairingSas(peerToken)`: 일회용 페어링 URI 파서와 양측 확인용 6자리 SAS 코드 계산기.
+- `validatePeerConfig(config)`, `preparePeerConnectUrl(url, token)`, `createDevToolsPeerController(options)`: 원격 PQC `v2` 피어 설정 검증(`ws://` 및 선택적 `wss://`), 깨끗한 피어 접속 URL 생성, 정방향·역방향 피어 연결 제어기.

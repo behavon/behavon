@@ -888,9 +888,9 @@ describe("CLI options --block-after-delayed and --block-after-permanent (FEAT-04
 
   it("rejects a count below 1", async () => {
     const result = await runCli(["--block-after-delayed=0"]);
-    expect(result.exit).toMatch(/--block-after-delayed must be an integer of at least 1/);
+    expect(result.exit).toMatch(/--block-after-delayed must be an integer between 1 and 1,000,000/);
     const other = await runCli(["--block-after-permanent", "x"]);
-    expect(other.exit).toMatch(/--block-after-permanent must be an integer of at least 1/);
+    expect(other.exit).toMatch(/--block-after-permanent must be an integer between 1 and 1,000,000/);
   }, 30_000);
 
   it("--block-after-delayed 1 lists the IP on the first wrong token", async () => {

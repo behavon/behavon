@@ -105,7 +105,7 @@
     "verify:types:package": "tsc -p tests/types/package-consumer/tsconfig.json && tsc -p tests/types/package-consumer/tsconfig.verify.json",
     "test:scripts": "npm run build:lib && npm run verify:scripts",
     "verify:scripts": "node --test \"scripts/**/*.test.mjs\"",
-    "test:qa": "node scripts/run-vitest.mjs --qa run tests/core/selection.test.ts tests/core/selection-snapshot.test.ts tests/core/rules-time.test.ts tests/core/listen.test.ts tests/core/time.test.ts tests/core/testing.test.ts tests/core/inspection- tests/core/inspector.test.ts tests/core/bridge-pqc-security.test.ts tests/core/flush-order.test.ts tests/core/array-state.test.ts tests/core/machine-runtime.test.ts",
+    "test:qa": "node scripts/run-vitest.mjs --qa run tests/core/dimension.test.ts tests/core/dimension-wasm.test.ts tests/core/dimension-gpu.test.ts tests/core/selection.test.ts tests/core/selection-snapshot.test.ts tests/core/rules-time.test.ts tests/core/listen.test.ts tests/core/time.test.ts tests/core/testing.test.ts tests/core/inspection- tests/core/inspector.test.ts tests/core/bridge-pqc-security.test.ts tests/core/flush-order.test.ts tests/core/array-state.test.ts tests/core/array-state-unsafe.test.ts tests/core/resource.test.ts tests/core/machine-runtime.test.ts",
     "check:tracked": "node scripts/check-release-guards.mjs --check-tracked-deps",
     "test:all": "npm run check:versions && npm run check:tracked && npm test && npm run verify:scripts && npm run test:qa && npm --prefix examples test && npm --prefix packages/devtools-mcp test && npm --prefix packages/devtools-ui test && npm --prefix packages/devtools-app test && npm run verify:pack",
     "test:watch": "node scripts/run-vitest.mjs",
@@ -144,7 +144,12 @@
     "repomix": "1.19.0",
     "tsx": "^4.23.15",
     "typescript": "7.0.2",
-    "vite": "8.3.0",
+    "vite": "8.3.7",
     "vitest": "5.0.0"
+  },
+  "overrides": {
+    "repomix": {
+      "tar": "8.0.2"
+    }
   }
 }

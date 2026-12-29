@@ -1,3 +1,4 @@
+import { EXAMPLE_PURPOSE_LABELS } from "../../example-purpose";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -81,7 +82,7 @@ function buildLearningGuideBlock(lang: keyof typeof LANGS, item: DemoCase, allCa
       "## 학습 가이드",
       "",
       `- **분류**: ${TIER_TEXT.ko[item.tier]} · **주제**: ${item.topic}${envNote}`,
-      `1. **목적** — ${item.guide.summary}`,
+      `1. **목적** — ${EXAMPLE_PURPOSE_LABELS[item.purpose][lang]}: ${item.guide.summary}`,
       `2. **사용 기능** — ${apis}`,
       `3. **선행 지식** — ${linkList(item.prerequisites, "없음 (첫 실습으로 바로 시작할 수 있습니다)")}`,
       `4. **실행과 관찰** — ${stepsSummary}`,
@@ -98,7 +99,7 @@ function buildLearningGuideBlock(lang: keyof typeof LANGS, item: DemoCase, allCa
     "## Learning guide",
     "",
     `- **Tier**: ${TIER_TEXT.en[item.tier]} · **Topic**: ${item.topic}${envNote}`,
-    `1. **Purpose** — ${item.guide.summary}`,
+    `1. **Purpose** — ${EXAMPLE_PURPOSE_LABELS[item.purpose][lang]}: ${item.guide.summary}`,
     `2. **APIs used** — ${apis}`,
     `3. **Prerequisites** — ${linkList(item.prerequisites, "None (start right here)")}`,
     `4. **Run and observe** — ${stepsSummary}`,
@@ -287,26 +288,26 @@ export function buildCatalogIndexMarkdown(lang: "ko" | "en"): string {
     }
   }
 
-  // 3. Complete 61-case reference by tier
+  // 3. Complete catalog reference by tier; counts follow registrations.
   const tierMeta: readonly { tier: ExampleTier; heading: string }[] = [
     {
       tier: "basic",
-      heading: ko ? "## 1. Basic · 기능별 기초 (22)" : "## 1. Basic · Single-feature exercises (22)",
+      heading: ko ? "## 1. Basic · 기능별 기초" : "## 1. Basic · Single-feature exercises",
     },
     {
       tier: "integrated",
-      heading: ko ? "## 2. Integrated · 간단한 통합 (18)" : "## 2. Integrated · Small flows (18)",
+      heading: ko ? "## 2. Integrated · 간단한 통합" : "## 2. Integrated · Small flows",
     },
     {
       tier: "showcase",
-      heading: ko ? "## 3. Showcase · 테마별 응용 (21)" : "## 3. Showcase · Domain themes (21)",
+      heading: ko ? "## 3. Showcase · 테마별 응용" : "## 3. Showcase · Domain themes",
     },
   ];
 
   for (const { tier, heading } of tierMeta) {
     const items = CASE_CATALOG.filter((entry) => entry.tier === tier);
     lines.push(
-      heading,
+      `${heading} (${items.length})`,
       "",
       ko
         ? "| 예제 (`id` · 제목) | 언제 보는가 | 키워드 |"
@@ -338,6 +339,14 @@ function withCatalogIndex(text: string, block: string): string {
 }
 
 describe("root examples README and bilingual catalog index tables", () => {
+  it.each(["ko", "en"] as const)("%s index headings report actual catalog tier counts", (lang) => {
+    const markdown = buildCatalogIndexMarkdown(lang);
+    for (const [index, tier] of (["basic", "integrated", "showcase"] as const).entries()) {
+      const heading = markdown.split("\n").find(line => line.startsWith(`## ${index + 1}. `));
+      expect(heading, `${lang}/${tier}`).toMatch(new RegExp(`\\(${CASE_CATALOG.filter(entry => entry.tier === tier).length}\\)$`));
+    }
+  });
+
   it("provides examples/README.md as an editor/GitHub entrypoint with starter links and demo commands", () => {
     if (WRITE || WRITE_INDEX) return;
     const rootReadmePath = join(examples, "README.md");

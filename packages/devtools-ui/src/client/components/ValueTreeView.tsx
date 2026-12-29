@@ -39,6 +39,7 @@ export function joinTreePath(base: string | undefined, segment: string | number)
 export function sentinelDisplayText(value: Readonly<Record<string, unknown>>): string | undefined {
   const tag = value.__behavonInspect__;
   switch (tag) {
+    case "Undefined": return "undefined";
     case "ModelRef": {
       const status = typeof value.status === "string" && value.status !== "unknown" ? ` (${value.status})` : "";
       return `${typeof value.modelName === "string" ? value.modelName : "Model"} #${String(value.modelId)}${status}`;
@@ -58,6 +59,7 @@ export function sentinelDisplayText(value: Readonly<Record<string, unknown>>): s
     case "Circular":
     case "MaxDepth":
     case "Getter":
+    case "Hole":
     case "Unreadable":
     case "Omitted": return `[${tag}]`;
     case "Error": return `${String(value.name ?? "Error")}: ${String(value.message ?? "")}`;
@@ -828,7 +830,7 @@ export function ValueTreeView({
         </div>
       );
     }
-    if (tag === "Circular" || tag === "MaxDepth" || tag === "Getter" || tag === "Unreadable" || tag === "Omitted") {
+    if (tag === "Circular" || tag === "MaxDepth" || tag === "Getter" || tag === "Unreadable" || tag === "Undefined" || tag === "Hole" || tag === "Omitted") {
       return (
         <div className="vt-branch">
           <div className={`vt-leaf ${rowClasses}`.trim()}>

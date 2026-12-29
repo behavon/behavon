@@ -4,11 +4,15 @@ A meta-circular interpreter example that interprets other rewrite rules using on
 
 The code is shared with the Korean example: [interpreter.ts](./interpreter.ts) re-exports `../../ko/reflective-interpreter/interpreter.ts` and `../../ko/reflective-interpreter/interpreter-demo.ts`, and only the screen text in [interpreter-view.tsx](./interpreter-view.tsx) is separate.
 
+## Problem and design choice
+
+Applying pair(X, X) when the two positions differ would be incorrect. Encode rules and terms as data and interpret matching and application with pure rl rules to observe repeated-variable checks and application paths. Expressing matching as interpreter rules exposes structural comparison of repeated variables. dup turns pair(k, k) into same(k), but rejects pair(x, y), which other turns into diff(x, y). Fuel distinguishes a bounded run.
+
 ## Learning guide
 
 <!-- catalog-meta:start (generated from catalog.ts; npm run docs:demo-guide) -->
 - **ID**: `reflective-interpreter` · **Tier**: Showcase · Domain theme · **Topic**: Language implementation and verification
-- **When to read**: When implementing a self-interpreting meta-circular rewrite engine and multi-level Reflective Tower in pure rl
+- **When to read**: When interpreting rules and terms as data to observe repeated-variable checks, subterm application paths, and fuel limits
 - **Keywords**: `#Logic, constraints & PL`
 <!-- catalog-meta:end -->
 
@@ -46,7 +50,7 @@ Open 'Meta-circular interpreter & Reflective Tower' in the demo app (`npm run de
 
 1. Press 'Run with fuel 10'. The status is stuck and the result term is wrap(same(k), diff(x, y)).
 2. The order of application lists dup @ [0], then other @ [1].
-3. Press 'Run with fuel 1'. It applies once and the status is limit.
+3. Press 'Run with fuel 1'. Only dup @ [0] applies: status limit, result wrap(same(k), pair(x, y)). This starts again from the initial term, not the previous result.
 <!-- demo-guide:end -->
 
 ## Files

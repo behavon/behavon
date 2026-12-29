@@ -1403,3 +1403,50 @@ async function TestingContract() {
   return { scheduler, count, countTo, next, pending, out, prev, changed };
 }
 void TestingContract;
+
+import type { Dimension, Measure, AggregateOptions, AggregateResult } from "behavon";
+function useDimensionContract() {
+  type Row = { group: string; value: number };
+  const tool = Behavon.useSelection<Row>();
+  const publish = Behavon.useCallback((next: AggregateResult<string>) => {
+    void next.groups.get("A");
+    // @ts-expect-error Group results are readonly inside managed publication too.
+    next.groups.set("A", 2);
+  }, []);
+  const run = Behavon.useCallback(() => {
+    const group: Dimension<Row, string> = tool.dimension(row => row.group);
+    const numeric: Dimension<Row, number> = tool.dimension(row => row.value);
+    const measure: Measure<Row> = tool.measure(row => row.value);
+    const options: AggregateOptions = { backend: "auto", precision: "f32", minRowsForWasm: 4096 };
+    const rows = tool.select([{ group: "A", value: 10 }]);
+    void tool.aggregate(rows, group, measure, { precision: "f32", minRowsForWebGPU: 2048, minRowsForWasm: 1024 });
+    const result: Promise<AggregateResult<string>> = tool.aggregate(rows, group, measure, options);
+    const derived = tool.derive([measure, measure], (a, b) => a + b);
+    const window = tool.window(rows, group, derived, { time: measure, from: 0, to: 10 });
+    const goal = tool.latestAggregate(publish);
+    void goal.run(() => tool.aggregate(rows, group, derived));
+    // @ts-expect-error Derived results must be numeric.
+    tool.derive([measure], () => "wrong");
+    // @ts-expect-error Dimensions are not numeric dependency references.
+    tool.derive([numeric], a => a);
+    // @ts-expect-error Window output is readonly.
+    window[0].rank = 2;
+    // @ts-expect-error Managed goals require aggregate result promises.
+    void goal.run(async () => 1);
+    const index = tool.index(row => row.group, group, measure);
+    index.upsert({ group: "A", value: 10 });
+    // @ts-expect-error A numeric dimension cannot be used as a measure.
+    const wrongMeasure: Measure<Row> = numeric;
+    // @ts-expect-error A measure cannot be used as a dimension.
+    const wrongDimension: Dimension<Row, number> = measure;
+    // @ts-expect-error aggregate requires a measure reference.
+    tool.aggregate(rows, group, numeric);
+    // @ts-expect-error aggregate requires a dimension reference.
+    tool.aggregate(rows, measure, measure);
+    // @ts-expect-error index requires a measure reference.
+    tool.index(row => row.group, group, numeric);
+    return { result, index, wrongMeasure, wrongDimension };
+  }, [tool, publish]);
+  return run;
+}
+void useDimensionContract;

@@ -168,6 +168,10 @@ timer.dispose()
 
 테스트 러너의 가짜 타이머로 기본 시계를 바꾸는 방법도 있습니다. [Deadline 예제의 테스트](../../examples/ko/basic-deadline/demo.test.tsx)는 `setTimeout`, `clearTimeout`, `performance`를 가짜로 바꿔 시간을 움직입니다.
 
+Inspector 캐시 테스트는 `performance.now()`만 고정해 100·199ms의 같은 버킷 재사용과 200ms의 갱신을 구분합니다. Future 경과 시간은 정수 시각에서는 정확히 비교하고, 분수 시각에서는 소수점 6자리 정밀도로 비교합니다. 4999·5000ms의 stalled 경계와 완료 후 목록 제거도 별도로 확인하며, 실패 정리 중 취소를 놓치지 않도록 `start()`의 반환 Promise를 관측합니다.
+
+배열 unsafe 난수 대조 테스트는 동시 CLI 부하에서 관측된 5671ms 초과를 고려해 해당 사례에만 10초의 유한 예산을 둡니다. 고정 시드 12345, 4000단계, 2500회 대조와 배열 길이 경계는 유지합니다. 이 예산은 스케줄링 지연의 여유이며 성능 기준이 아닙니다. 병목 원인과 더 큰 동시 부하에서의 상한은 확인되지 않았습니다.
+
 ## 예제 테스트
 
 Model의 결과값·예약된 오류 포착·가상 시계 구동을 더 간결하게 작성하려면 [`behavon/testing`](./api/testing.md)의 `createTestDriver`, `createVirtualClock`, `drain`을 쓸 수 있습니다.

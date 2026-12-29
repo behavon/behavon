@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, describe, expect, it } from "vitest";
 import { serializeInspectionValueWithIds } from "behavon/inspector";
-import { ValueTreeView } from "../src/client/components/ValueTreeView.js";
+import { collectSearchMatchPaths, ValueTreeView } from "../src/client/components/ValueTreeView.js";
 
 async function render(
   value: unknown,
@@ -31,6 +31,16 @@ async function render(
     },
   };
 }
+
+it("renders and searches offline undefined and sparse slots as distinct leaves", async () => {
+  const values = [{ __behavonInspect__: "Undefined" }, { __behavonInspect__: "Hole" }, null];
+  const text = await textOf(values);
+  expect(text).toContain("undefined");
+  expect(text).toContain("[Hole]");
+  expect(text).not.toContain("__behavonInspect__");
+  expect([...collectSearchMatchPaths(values, "m", "undefined").matched]).toEqual(["m[0]"]);
+  expect([...collectSearchMatchPaths(values, "m", "[Hole]").matched]).toEqual(["m[1]"]);
+});
 
 async function textOf(value: unknown): Promise<string> {
   const view = await render(value);

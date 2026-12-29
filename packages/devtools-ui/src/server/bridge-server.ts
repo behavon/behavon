@@ -1187,8 +1187,12 @@ export function createDevToolsUiServer(options?: DevToolsUiServerOptions): DevTo
         method === "getLongTermStats" ? { ...params, limit: FULL_LONG_TERM_SERIES_LIMIT } : params;
       let data = await sendLiveRpc(target, method, rpcParams);
       if ((method === "ping" || method === "control") && typeof data === "object" && data !== null) {
+        const previousStatus = target.status;
         target.status = data as InspectionBridgeSessionStatus;
         target.lastPingAt = Date.now();
+        if (method === "ping" && previousStatus?.recording?.revision !== target.status.recording?.revision) {
+          peerController?.notifyLocalSessionStatusChanged(target.sessionId, target.status);
+        }
         if (method === "control") {
           if (params?.action === "resetLongTermStats" && params?.keepPersisted !== true) {
             lastLongTermReportBySession.delete(target.sessionId);
@@ -1205,7 +1209,7 @@ export function createDevToolsUiServer(options?: DevToolsUiServerOptions): DevTo
               // Ignore if socket closed mid-stop.
             }
           }
-          notifyPeerLocalSessions();
+          peerController?.notifyLocalSessionStatusChanged(target.sessionId, target.status);
         }
       } else if (method === "getLongTermStats" && typeof data === "object" && data !== null) {
         const liveReport = data as LongTermStatsReport;
@@ -1241,6 +1245,7 @@ export function createDevToolsUiServer(options?: DevToolsUiServerOptions): DevTo
           lastLongTermReportBySession.set(target.sessionId, latest);
           await statsStore.recordLiveSnapshot(target.label, latest, { force: true });
         }
+        peerController?.notifyLocalSessionStatusChanged(target.sessionId, data as InspectionBridgeSessionStatus);
       } else if (method === "getLongTermStats" && typeof data === "object" && data !== null) {
         const liveReport = data as LongTermStatsReport;
         lastLongTermReportBySession.set(target.sessionId, liveReport);
@@ -1273,7 +1278,9 @@ export function createDevToolsUiServer(options?: DevToolsUiServerOptions): DevTo
         params ?? {},
       );
       return Object.freeze({
-        session: toRemoteSessionInfo(resolved.remote),
+        session: toRemoteSessionInfo((method === "ping" || method === "control") && typeof data === "object" && data !== null
+          ? { ...resolved.remote, descriptor: { ...resolved.remote.descriptor, status: data as InspectionBridgeSessionStatus } }
+          : resolved.remote),
         data,
       });
     }
@@ -1392,8 +1399,12 @@ export function createDevToolsUiServer(options?: DevToolsUiServerOptions): DevTo
           try {
             const status = await sendLiveRpc(live, "ping", undefined, Math.min(requestTimeoutMs, 500));
             if (typeof status === "object" && status !== null) {
+              const previousStatus = live.status;
               live.status = status as InspectionBridgeSessionStatus;
               live.lastPingAt = Date.now();
+              if (previousStatus?.recording?.revision !== live.status.recording?.revision) {
+                peerController?.notifyLocalSessionStatusChanged(live.sessionId, live.status);
+              }
             }
           } catch {
             // Keep previous status if busy/closing.
@@ -1406,6 +1417,13 @@ export function createDevToolsUiServer(options?: DevToolsUiServerOptions): DevTo
             s.pqcChannel?.established === true,
         );
         const targetId = requestedTarget ?? activeSessionId;
+        if (targetId?.startsWith("remote:") === true) {
+          try {
+            await query("ping", {}, targetId);
+          } catch {
+            // Keep the last known status for disconnected or busy peers.
+          }
+        }
         const targetBridgeId = targetId?.startsWith("bridge:") ? targetId.slice(7) : undefined;
         const foreground: LiveSocketSession[] = [];
         for (const live of openLiveSessions) {

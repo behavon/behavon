@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import Behavon, { ResourceActionSupersededError } from "behavon";
-import type { ResourceAbortSignal } from "behavon";
+import type { ResourceAbortSignal, ResourceRequest } from "behavon";
 import { inspectModelInstanceForTests, inspectRetainedOperationForTests } from "../../src/internal/model-inspection";
 import { waitFor } from "../helpers";
 
@@ -19,6 +19,125 @@ function deferred<Value>() {
 }
 
 describe("useResource", () => {
+  for (const event of ["opened", "openFailed", "closed", "closeFailed", "lost"] as const) {
+    for (const asynchronous of event === "lost" ? [false] : [false, true]) {
+      for (const variant of ["undefined", "null", "Error", "no exception"] as const) {
+        it(`preserves ${variant} from ${asynchronous ? "async" : "sync"} ${event} listeners and advances the queue`, async () => {
+          const failure = variant === "Error" ? new Error("listener failed") : variant === "null" ? null : undefined;
+          const adapterFailure = new Error("adapter failed");
+          const pendingOpen = deferred<object>();
+          const pendingClose = deferred<void>();
+          const reports: unknown[] = [];
+          vi.stubGlobal("reportError", (error: unknown) => { reports.push(error); });
+          let terminate!: (reason?: unknown) => void;
+          let cleaned = 0;
+          const resource = {};
+          let firstOpen = true;
+          const Resource = Behavon.createResource({
+            open: ({ terminated }) => {
+              terminate = terminated;
+              if (!firstOpen) return resource;
+              firstOpen = false;
+              if (event === "opened" || event === "openFailed") {
+                if (asynchronous) return pendingOpen.promise;
+                if (event === "openFailed") throw adapterFailure;
+              }
+              return resource;
+            },
+            close: () => {
+              if (event === "closed" || event === "closeFailed") {
+                if (asynchronous) return pendingClose.promise;
+                if (event === "closeFailed") throw adapterFailure;
+              }
+            },
+            abort: ({ resource: aborted }) => { expect(aborted).toBe(resource); cleaned++; },
+          });
+          function Model() { const resource = Behavon.useResource(Resource, undefined); return resource; }
+          const root = Behavon.createModel(Model, undefined);
+          const controller = outputOf<ReturnType<typeof Model>>(root)[1];
+          let request: ResourceRequest | undefined;
+          let queued: ResourceRequest | undefined;
+          let calls = 0;
+          try {
+            if (event !== "opened" && event !== "openFailed") controller.open();
+            const stop = controller[event].subscribe(() => {
+              calls++;
+              stop();
+              queued = event === "opened" || event === "openFailed" ? controller.close() : controller.open();
+              if (variant !== "no exception") throw failure;
+            });
+            if (event !== "lost") {
+              const start = event === "opened" || event === "openFailed" ? "openStarted" : "closeStarted";
+              controller[start].subscribe(() => {
+                request = start === "openStarted" ? controller.open() : controller.close();
+              });
+            }
+            let caught = false;
+            let caughtValue: unknown;
+            try {
+              if (event === "lost") terminate("disconnected");
+              else if (event === "opened" || event === "openFailed") controller.open();
+              else controller.close();
+            } catch (error) { caught = true; caughtValue = error; }
+            if (asynchronous) {
+              if (event === "openFailed") pendingOpen.reject(adapterFailure);
+              else if (event === "closeFailed") pendingClose.reject(adapterFailure);
+              else if (event === "opened") pendingOpen.resolve(resource);
+              else pendingClose.resolve();
+              await Promise.resolve();
+              await Promise.resolve();
+            }
+            expect(caught).toBe(!asynchronous && variant !== "no exception");
+            expect(caughtValue).toBe(failure === undefined || asynchronous || variant === "no exception" ? undefined : failure);
+            expect(reports).toEqual(asynchronous && variant !== "no exception" ? [failure] : []);
+            expect(calls).toBe(1);
+            if (event !== "lost") {
+              expect(request?.getResult()).toEqual(event === "openFailed" || event === "closeFailed"
+                ? { status: "failed", error: adapterFailure }
+                : { status: "succeeded", outcome: event === "opened" ? "opened" : "closed" });
+            }
+            expect(queued?.getResult()).toEqual({ status: "succeeded", outcome:
+              event === "opened" ? "closed" : event === "openFailed" ? "alreadyClosed" : "opened" });
+            expect(cleaned).toBe(event === "closeFailed" ? 1 : 0);
+          } finally {
+            root.dispose();
+            vi.unstubAllGlobals();
+          }
+        });
+      }
+    }
+  }
+
+  for (const event of ["abortRequested", "aborted"] as const) {
+    for (const failure of [undefined, null, new Error("abort listener failed")]) {
+      it(`preserves ${String(failure)} from ${event} while finishing abort cleanup`, async () => {
+        let cleaned = 0;
+        let terminalCalls = 0;
+        const Resource = Behavon.createResource({
+          open: () => ({}), close: () => undefined, abort: () => { cleaned++; },
+        });
+        function Model() { const resource = Behavon.useResource(Resource, undefined); return resource; }
+        const root = Behavon.createModel(Model, undefined);
+        const controller = outputOf<ReturnType<typeof Model>>(root)[1];
+        controller.open();
+        controller.aborted.subscribe(() => { terminalCalls++; });
+        controller[event].subscribe(() => { throw failure; });
+        let caught = false;
+        let value: unknown;
+        try { controller.abort("stop"); }
+        catch (error) { caught = true; value = error; }
+        try {
+          expect(caught).toBe(true);
+          expect(value).toBe(failure);
+          expect(cleaned).toBe(1);
+          expect(terminalCalls).toBe(1);
+          await waitFor(() => outputOf<ReturnType<typeof Model>>(root)[0].phase === "closed");
+          expect(outputOf<ReturnType<typeof Model>>(root)[0]).toEqual({ phase: "closed", closedBy: "abort", reason: "stop" });
+        } finally { root.dispose(); }
+      });
+    }
+  }
+
   it("exposes a small immutable snapshot and a stable frozen controller", async () => {
     const Resource = Behavon.createResource({
       open: () => ({ value: 1 }),
@@ -902,7 +1021,7 @@ describe("useResource", () => {
     expect(() => Behavon.createModel(Broken, undefined)).toThrow(failure);
     expect(abort).toHaveBeenCalledTimes(1);
     expect(() => escaped?.open()).toThrow(/stale during useResource open/);
-    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledTimes(process.env.BEHAVON_TEST_QA === "1" ? 0 : 1);
     warning.mockRestore();
   });
 

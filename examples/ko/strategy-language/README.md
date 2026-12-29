@@ -2,11 +2,15 @@
 
 실행 전략(`apply`, `step`, `seq`, `orElse`, `try`, `repeat`, `limit`, `skip`)을 Term으로 적고, 순수 `rl` 규칙과 `metaApply`/`metaStep`으로 해석하는 예제입니다. 전략 Term은 다른 리라이팅 머신으로 최적화합니다. 머신을 처음 본다면 [머신으로 상태 다루기](../../../docs/ko/machines.md)를 먼저 읽으세요.
 
+## 문제와 설계 선택
+
+같은 a → b → c 규칙도 적용 순서와 예산에 따라 결과가 달라집니다. 실행 정책을 전략 Term으로 분리하고 별도 머신에서 최적화해 결과와 예산 소진 여부를 비교합니다. 전략을 데이터로 분리하면 규칙을 바꾸지 않고 순서·반복·예산을 바꿀 수 있습니다. limit 내부는 생성자 진입마다 예산을 쓰므로 그대로 보존합니다. limit(1, seq(skip, apply(ab)))는 exhausted: a지만 skip과 seq를 제거한 limit(1, apply(ab))는 success: b입니다.
+
 ## 학습 가이드
 
 <!-- catalog-meta:start (generated from catalog.ts; npm run docs:demo-guide) -->
 - **ID**: `strategy-language` · **분류**: Showcase · 테마별 응용 · **주제**: 언어 구현과 검증
-- **언제 보는가**: 규칙 적용 순서·대안 분기(choice)·반복 한도(limit)를 제어하는 전략 언어를 정의하고 실행 전 대수적으로 최적화할 때
+- **언제 보는가**: 도메인 규칙과 실행 정책을 분리하고 전략 최적화가 적용 순서·결과·예산 소진 여부를 보존하는지 비교할 때
 - **테마 키워드**: `#논리·제약 해결·언어 구현`
 <!-- catalog-meta:end -->
 

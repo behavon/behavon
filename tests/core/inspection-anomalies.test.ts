@@ -50,6 +50,7 @@ function sessionOf(
   })) as unknown as InspectionEvent[];
   return {
     schemaVersion: 2,
+    valuesTransformed: false,
     runtimeId: "test-runtime",
     exportedAt: extra.exportedAt ?? (inputs.length > 0 ? inputs[inputs.length - 1]!.timestamp : 0),
     models: extra.models ?? [model(1, "Counter")],
@@ -187,6 +188,15 @@ describe("anomaly rules", () => {
   it("reports outputs that change only by reference, and never when values were omitted or cut", () => {
     const unstable = Array.from({ length: 3 }, (_, index) => commit(1, index, true, { items: [1, 2] }, { items: [1, 2] }));
     expect(incidentsOf(sessionOf(unstable), "unstable-reference-churn")[0]).toMatchObject({ peakValue: 3 });
+    for (const marker of ["Unreadable", "Symbol"]) {
+      const output = { value: { __behavonInspect__: marker, description: "same" } };
+      const events = Array.from({ length: 3 }, (_, index) => commit(1, index, true, output, output));
+      expect(incidentsOf(sessionOf(events), "unstable-reference-churn")).toEqual([]);
+    }
+    const session = sessionOf(unstable);
+    expect(incidentsOf({ ...session, valuesTransformed: true }, "unstable-reference-churn")).toEqual([]);
+    const { valuesTransformed: _transformed, ...legacy } = session;
+    expect(incidentsOf(legacy, "unstable-reference-churn")).toEqual([]);
 
     const mapOutput = (): unknown => ({ __behavonInspect__: "Map", size: 1, entries: [["k", 1]] });
     const sameMap = Array.from({ length: 3 }, (_, index) => commit(1, index, true, mapOutput(), mapOutput()));
@@ -224,7 +234,7 @@ describe("anomaly rules", () => {
     }
     const sameFn = (): number => 1;
     const port = Behavon.createPort<{ inc: Signal<[]> }>({ inc: Behavon.SignalType() });
-    const churnOf = async (out: (n: number) => unknown): Promise<number> => {
+    const churnOf = async (out: (n: number) => unknown, options?: Parameters<typeof createInspectionCollector>[0]): Promise<number> => {
       const Churner = (): unknown => {
         const [n, setN] = Behavon.useState(0);
         const inc = Behavon.useCallback(() => setN((p: number) => p + 1), [setN]);
@@ -232,7 +242,7 @@ describe("anomaly rules", () => {
         Behavon.useExport(port, "inc");
         return out(n);
       };
-      const collector = createInspectionCollector();
+      const collector = createInspectionCollector(options);
       const instance = Behavon.createModel(Churner as never, undefined) as unknown as { inc: () => void; dispose: () => void };
       await settle();
       for (let i = 0; i < 5; i += 1) {
@@ -240,6 +250,8 @@ describe("anomaly rules", () => {
         await settle();
       }
       const count = collector.getAnomalies({ ruleIds: ["unstable-reference-churn"] }).incidents.length;
+      const offline = createOfflineInspectionCollector(JSON.parse(JSON.stringify(collector.exportSession())));
+      expect(offline.getAnomalies({ ruleIds: ["unstable-reference-churn"] }).incidents.length).toBe(count);
       instance.dispose();
       collector.disconnect();
       return count;
@@ -252,6 +264,11 @@ describe("anomaly rules", () => {
     expect(await churnOf((n) => ({ v: n }))).toBe(0);
     expect(await churnOf(() => ({ v: 1 }))).toBe(1);
     expect(await churnOf(() => ({ run: sameFn, v: 1 }))).toBe(1);
+    expect(await churnOf(() => ({ value: Symbol("same") }))).toBe(0);
+    expect(await churnOf(() => new Proxy({}, { ownKeys() { throw new Error("unreadable"); } }))).toBe(0);
+    expect(await churnOf(n => ({ password: n }), { captureValues: { mask: (key, value) => key === "password" ? "hidden" : value } })).toBe(0);
+    expect(await churnOf(n => ({ password: n }), { captureValues: () => ({ password: "hidden" }) })).toBe(0);
+    expect(await churnOf(n => ({ password: n }), { captureValues: { mask: () => { throw new Error("mask"); } } })).toBe(0);
   });
 
   it("reports slow evaluations, flushes and Effects", () => {
@@ -426,12 +443,15 @@ describe("pending operations", () => {
     expect(anomalies).toEqual(["late-future-rejection", "stalled-transaction"]);
   });
 
-  it("uses the live Hook as the source of truth: a running Future is exact, a finished one is never reported", async () => {
+  it.each([100, 2399.8656])("uses the live Hook as the source of truth: a running Future is exact, a finished one is never reported (start %s)", async (timestamp) => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(timestamp);
     let release!: (value: number) => void;
+    let outcome!: Promise<unknown>;
     function Loader(): string {
       const future = Behavon.useFuture(() => new Promise<number>((resolve) => { release = resolve; }), { concurrency: "serial" });
       Behavon.useEffect(() => {
-        void future.start(undefined);
+        // Observe cancellation even if an assertion exits before release().
+        outcome = future.start(undefined).catch((error: unknown) => error);
       }, [future]);
       return future.snapshot().status;
     }
@@ -446,14 +466,25 @@ describe("pending operations", () => {
       const started = collector.getEvents().find((event) => event.type === "future-transition" && event.transition === "started")!;
       const running = collector.getPendingOperations({ referenceTimestamp: started.timestamp + 6000 });
       expect(running.operations).toEqual([
-        expect.objectContaining({ kind: "future", modelId, hookIndex: 0, elapsedMs: 6000, stalled: true, completeness: "exact", queuedRunCount: 0 }),
+        expect.objectContaining({ kind: "future", modelId, hookIndex: 0, stalled: true, completeness: "exact", queuedRunCount: 0 }),
       ]);
+      const elapsed = running.operations[0]!.elapsedMs!;
+      if (Number.isInteger(timestamp)) expect(elapsed).toBe(6000);
+      else expect(elapsed).toBeCloseTo(6000, 6);
+      expect(elapsed).not.toBeCloseTo(5999, 6);
+      expect(elapsed).not.toBeCloseTo(6001, 6);
+      for (const [elapsedMs, stalled] of [[4999, false], [5000, true]] as const) {
+        expect(collector.getPendingOperations({ referenceTimestamp: started.timestamp + elapsedMs }).operations[0]?.stalled).toBe(stalled);
+      }
       release(1);
+      expect(await outcome).toBe(1);
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(collector.getPendingOperations({ referenceTimestamp: started.timestamp + 7000 }).operations).toEqual([]);
     } finally {
       loader.dispose();
+      await outcome;
       collector.disconnect();
+      clock.mockRestore();
     }
   });
 });

@@ -1,3 +1,5 @@
+export { getExamplePurpose, EXAMPLE_PURPOSE_LABELS, type ExamplePurpose } from "./example-purpose";
+
 export type ExampleTier = "basic" | "integrated" | "showcase";
 export type ExampleEnvironment = "browser" | "node-simulated";
 export type ExampleTagGroup = "core" | "domain" | "specialty";
@@ -252,6 +254,34 @@ const TOPICS = {
 } as const;
 
 export const CASE_CATALOG: readonly CaseCatalogEntry[] = [
+  {
+    id: "mobility-analytics",
+    tier: "showcase",
+    title: { ko: "도시 이동 분석 대시보드", en: "Urban mobility analytics" },
+    whenToRead: { ko: "합성 이동 데이터의 필터·집계와 실제 실행 경로를 함께 확인할 때", en: "When exploring synthetic trip filters, aggregates and actual execution paths" },
+    tags: ["arrays-performance", "d3-viz", "ui-react"],
+    entryFiles: { ko: ["mobility-analytics-screen.tsx","mobility-charts.tsx","mobility-analytics.ts","mobility-worker.ts","mobility-data.ts","mobility-types.ts","mobility-wasm.ts","mobility-gpu.ts"], en: ["mobility-analytics-screen.tsx","mobility-charts.tsx","mobility-analytics.ts","mobility-worker.ts","mobility-data.ts","mobility-types.ts","mobility-wasm.ts","mobility-gpu.ts"] },
+    topic: TOPICS.showDesignPerf,
+    apis: ["useSelection"],
+    prerequisites: ["selection-totals"],
+    related: ["analytics-benchmark", "selection-totals"],
+    environment: "browser",
+    tryChanging: { ko: "기본 10만 행에서 '데이터 준비' 후 구역·시간·거리 필터를 바꾸고 '필터 초기화'로 복원하세요. '비교 실행'에서 요청·실제 경로와 대체 사유를 확인하세요.", en: "Start with the default 100,000 rows, select 'Prepare data', change zone, time and distance filters, then 'Reset filters'. Use 'Compare engines' to inspect requested and actual paths and fallback reasons." },
+  },
+  {
+    id: "analytics-benchmark",
+    tier: "showcase",
+    title: { ko: "도시 이동 분석 엔진 비교", en: "Mobility analytics engine comparison" },
+    whenToRead: { ko: "합성 이동 데이터의 필터·집계와 실제 실행 경로를 함께 확인할 때", en: "When exploring synthetic trip filters, aggregates and actual execution paths" },
+    tags: ["arrays-performance", "d3-viz", "ui-react"],
+    entryFiles: { ko: ["mobility-analytics-screen.tsx","mobility-charts.tsx","mobility-analytics.ts","mobility-worker.ts","mobility-data.ts","mobility-types.ts","mobility-wasm.ts","mobility-gpu.ts"], en: ["mobility-analytics-screen.tsx","mobility-charts.tsx","mobility-analytics.ts","mobility-worker.ts","mobility-data.ts","mobility-types.ts","mobility-wasm.ts","mobility-gpu.ts"] },
+    topic: TOPICS.showDesignPerf,
+    apis: ["useSelection"],
+    prerequisites: ["selection-totals"],
+    related: ["mobility-analytics", "selection-totals"],
+    environment: "browser",
+    tryChanging: { ko: "기본 10만 행에서 '데이터 준비' 후 구역·시간·거리 필터를 바꾸고 '필터 초기화'로 복원하세요. '비교 실행'에서 요청·실제 경로와 대체 사유를 확인하세요.", en: "Start with the default 100,000 rows, select 'Prepare data', change zone, time and distance filters, then 'Reset filters'. Use 'Compare engines' to inspect requested and actual paths and fallback reasons." },
+  },
   // =========================================================================
   // 1. Basic exercises (22)
   // =========================================================================
@@ -836,24 +866,55 @@ export const CASE_CATALOG: readonly CaseCatalogEntry[] = [
     },
   },
   {
+    id: "selection-totals",
+    tier: "integrated",
+    title: { ko: "Selection 그룹 합과 비율", en: "Selection group totals and ratios" },
+    whenToRead: { ko: "그룹 이동과 필터에 따른 합계·분모 및 실행 경로를 확인할 때", en: "When checking group moves, filtered denominators and aggregation backends" },
+    tags: ["d3-viz", "ui-react", "state-derivation"],
+    entryFiles: { ko: ["selection-totals.ts", "selection-totals-screen.tsx"], en: ["selection-totals.ts", "selection-totals-screen.tsx"] },
+    topic: TOPICS.intStateUi,
+    apis: ["useSelection", "useMemo", "useCallback", "useSignal", "useExport", "useSnapshot", "useEffect"],
+    prerequisites: ["basic-selection"],
+    related: ["selection-lab", "grid-rollup"],
+    environment: "browser",
+    tryChanging: { ko: "20을 B로 옮기고 B만 표시한 뒤 분모를 바꾸세요.", en: "Move 20 to B, show only B, then change the denominator." },
+  },
+  {
     id: "selection-lab",
     tier: "integrated",
-    title: { ko: "D3 데이터 조인 5종과 관측소", en: "Five D3 data joins & sensor lab" },
+    title: { ko: "D3 데이터 조인 5종 학습", en: "Five D3 data join lessons" },
     whenToRead: {
-      ko: "D3 대표 시각화 5종(문자·순위·트리·포스 그래프·호라이즌 차트)과 실시간 전환을 React+useSelection으로 구현할 때",
+      ko: "D3 대표 시각화 5종(문자·순위·트리·포스 그래프·호라이즌 차트)을 React+useSelection으로 학습할 때",
       en: "When implementing five classic D3 data joins (letters, constancy, tree, force, horizon) with React and useSelection",
     },
     tags: ["d3-viz", "ui-react"],
     entryFiles: {
-      ko: ["d3-originals.ts", "d3-originals-screen.tsx", "selection-lab.ts", "selection-lab-screen.tsx"],
-      en: ["d3-originals.ts", "d3-originals-screen.tsx", "selection-lab.ts", "selection-lab-screen.tsx"],
+      ko: ["selection-letters-model.ts", "selection-letters.tsx", "d3-originals.ts", "d3-originals-screen.tsx", "selection-lab-screen.tsx"],
+      en: ["selection-letters-model.ts", "selection-letters.tsx", "d3-originals.ts", "d3-originals-screen.tsx", "selection-lab-screen.tsx"],
     },
     topic: TOPICS.intStateUi,
     apis: ["useSelection", "useMutable", "useSignal", "useSnapshot", "useEffect"],
     prerequisites: ["basic-selection"],
-    related: ["basic-selection", "grid-rollup"],
+    related: ["selection-observatory", "basic-selection", "grid-rollup"],
     environment: "browser",
-    tryChanging: { ko: "북부 목록을 펼치고 B의 순위와 연속 횟수를 따라가세요.", en: "Expand North and track B's rank and streak." },
+    tryChanging: { ko: "다섯 탭에서 질문과 예상 변화를 확인하세요.", en: "Explore the questions and expected changes in all five tabs." },
+  },
+  {
+    id: "selection-observatory",
+    tier: "integrated",
+    title: { ko: "선택 지점 관측소", en: "Selected site observatory" },
+    whenToRead: { ko: "같은 시점의 순위·지역 합계·인접 관계와 선택 지점의 추이를 추적할 때", en: "When tracking synchronized ranks, regional totals, adjacency and selected site history" },
+    tags: ["d3-viz", "ui-react"],
+    entryFiles: {
+      ko: ["selection-lab.ts", "selection-observatory-data.ts", "selection-observatory-screen.tsx"],
+      en: ["selection-lab.ts", "selection-observatory-data.ts", "selection-observatory-screen.tsx"],
+    },
+    topic: TOPICS.intStateUi,
+    apis: ["useSelection", "useMutable", "useSignal", "useSnapshot", "useEffect"],
+    prerequisites: ["basic-selection"],
+    related: ["selection-lab", "grid-rollup"],
+    environment: "browser",
+    tryChanging: { ko: "B를 선택하고 결측·재진입·정지·재개를 확인하세요.", en: "Select B and follow missing data, reentry, pause and resume." },
   },
   {
     id: "todo-list",
@@ -1315,8 +1376,8 @@ export const CASE_CATALOG: readonly CaseCatalogEntry[] = [
     related: ["grid-rollup", "market-simulation", "benchmark", "ecs-verification"],
     environment: "browser",
     tryChanging: {
-      ko: "과제: 체크포인트를 저장한 뒤 plain·array·batch·ecs 네 전략으로 같은 장면을 각각 5틱 진행해 엔티티 상태와 열 변경 기록이 동일하게 수렴하는지 비교해 보세요.",
-      en: "Challenge: Save a checkpoint and advance the same scene 5 ticks under plain, array, batch, and ecs strategies to verify identical frame and column-dirty convergence.",
+      ko: "과제: 여덟 장면의 목표와 결과를 확인하세요. 체크포인트에서 네 전략을 5틱 비교해 매 틱 상태 일치와 최초 차이를 확인하세요. 행·열 기록은 전략별로 관찰하며 미지원은 0과 구분합니다.",
+      en: "Challenge: Save a checkpoint and advance the same scene 5 ticks under plain, array, batch, and ecs strategies to compare entity state at every tick and observe strategy-specific row/column records. Unsupported plain records differ from zero. Follow the eight scene tasks and results.",
     },
   },
   {
@@ -1347,8 +1408,8 @@ export const CASE_CATALOG: readonly CaseCatalogEntry[] = [
     tier: "showcase",
     title: { ko: "주체 지향(SOP) 문서 편집기 합성", en: "Subject-Oriented (SOP) document editor" },
     whenToRead: {
-      ko: "편집·버전 관리·읽기 권한처럼 독립 개발된 세 Subject Model을 코드 수정 없이 외부 위빙 규칙으로 합성할 때",
-      en: "When weaving independently authored Editing, Versioning, and Access Subjects without modifying their code",
+      ko: "편집·버전·잠금을 직접 결합하지 않고, 독립 Subject를 합성하는 DocumentPort에서 저장 시 버전 기록과 잠금 차단 정책을 정할 때",
+      en: "When composing independent editing, versioning, and locking Subjects through a DocumentPort that defines version-on-save and lock blocking",
     },
     tags: ["architecture-patterns", "composition-wiring"],
     entryFiles: {
@@ -1370,8 +1431,8 @@ export const CASE_CATALOG: readonly CaseCatalogEntry[] = [
     tier: "showcase",
     title: { ko: "역할 지향(ROP) 동적 계좌 컨텍스트", en: "Role-Oriented (ROP) dynamic bank context" },
     whenToRead: {
-      ko: "핵심 계좌 Model은 건드리지 않고 VIP·한도·동결 같은 역할(Role)을 실행 중 컨텍스트에서 동적으로 붙였다 뗄 때",
-      en: "When dynamically binding and unbinding Roles (VIP, limits, freeze) to core Account Models per Context",
+      ko: "계좌와 잔액을 유지하면서 Context에서 저축 역할을 붙였다 떼고 이체 역할의 수명을 작업 단위로 제한할 때",
+      en: "When Accounts and balances must survive savings-role unbinding while transfer roles live only for one operation",
     },
     tags: ["architecture-patterns", "transactions-history"],
     entryFiles: {
@@ -1393,8 +1454,8 @@ export const CASE_CATALOG: readonly CaseCatalogEntry[] = [
     tier: "showcase",
     title: { ko: "MVP · MVVM · MVA 뷰 아키텍처 대조", en: "MVP vs MVVM vs MVA architecture comparison" },
     whenToRead: {
-      ko: "똑같은 도메인 Model 하나에 MVP·MVVM·MVA 세 가지 UI 연결 패턴을 동시에 붙여 구조적 차이를 비교할 때",
-      en: "When comparing MVP, MVVM, and MVA side by side attached simultaneously to the exact same domain Model",
+      ko: "온도·모드의 도메인 동작을 고정하고 같은 Thermostat 인스턴스에 MVP·MVVM·MVA를 붙여 화면 연결 차이를 비교할 때",
+      en: "When holding temperature and mode behavior fixed on one Thermostat to compare MVP, MVVM, and MVA UI wiring",
     },
     tags: ["architecture-patterns", "ui-react", "composition-wiring"],
     entryFiles: {
@@ -1600,8 +1661,8 @@ export const CASE_CATALOG: readonly CaseCatalogEntry[] = [
     tier: "showcase",
     title: { ko: "메타 규칙 검증기·역규칙 컴파일러", en: "Meta-rule safety checker & inverse compiler" },
     whenToRead: {
-      ko: "규칙 자체를 데이터 항으로 다루어 자유 변수 안전성을 검사하고 역방향 규칙을 컴파일해 대상 머신에 설치할 때",
-      en: "When treating rewrite rules as first-class terms to verify variable safety and compile inverse rules",
+      ko: "규칙을 뒤집을 때 잃어버린 입력을 복원할 수 있는지 검사하고, 미결정 변수가 없는 역규칙만 대상 머신에 설치할 때",
+      en: "When checking whether inversion can recover lost input and installing only inverse rules without undetermined variables",
     },
     tags: ["pl-logic"],
     entryFiles: {
@@ -1623,8 +1684,8 @@ export const CASE_CATALOG: readonly CaseCatalogEntry[] = [
     tier: "showcase",
     title: { ko: "메타 순환 인터프리터와 Reflective Tower", en: "Meta-circular interpreter & Reflective Tower" },
     whenToRead: {
-      ko: "순수 재작성 규칙만으로 재작성 엔진 자기 자신을 해석하는 메타 순환 인터프리터와 다층 반사 탑을 구현할 때",
-      en: "When implementing a self-interpreting meta-circular rewrite engine and multi-level Reflective Tower in pure rl",
+      ko: "규칙과 항을 데이터로 해석해 반복 변수의 구조 비교, 하위 항 적용 경로와 연료 한도를 관찰할 때",
+      en: "When interpreting rules and terms as data to observe repeated-variable checks, subterm application paths, and fuel limits",
     },
     tags: ["pl-logic"],
     entryFiles: {
@@ -1646,8 +1707,8 @@ export const CASE_CATALOG: readonly CaseCatalogEntry[] = [
     tier: "showcase",
     title: { ko: "재작성 실행 전략 DSL과 최적화기", en: "Rewrite strategy DSL & optimizer" },
     whenToRead: {
-      ko: "규칙 적용 순서·대안 분기(choice)·반복 한도(limit)를 제어하는 전략 언어를 정의하고 실행 전 대수적으로 최적화할 때",
-      en: "When building and optimizing a term-level rewrite strategy DSL with choice combinators and fuel budgets",
+      ko: "도메인 규칙과 실행 정책을 분리하고 전략 최적화가 적용 순서·결과·예산 소진 여부를 보존하는지 비교할 때",
+      en: "When separating domain rules from execution policy and comparing whether strategy optimization preserves order, results, and budget exhaustion",
     },
     tags: ["pl-logic"],
     entryFiles: {

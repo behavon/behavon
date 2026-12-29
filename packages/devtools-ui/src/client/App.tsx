@@ -775,6 +775,7 @@ connectInspectionBridge({
               )}
               <FieldLocation.Provider value={{ selected: view.selectedField ?? null, select: (path) => appModel.selectField(path) }}>
                 <ModelInspectorPanel
+                  key={JSON.stringify([activeSessionId, activeRuntimeId])}
                   historySessionId={activeSessionId ?? undefined}
                   onValueHistory={activeSession && ((options) => fetchValueHistory(adapter, activeSession, options))}
                   showHistory={view.evaluationHistory ?? false}

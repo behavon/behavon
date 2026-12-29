@@ -1,5 +1,10 @@
+import { MobilityScreen } from "../../mobility-analytics-screen";
+import { getExamplePurpose, type ExamplePurpose } from "../../example-purpose";
+import { SelectionTotals } from "../../selection-totals";
+import { TotalsScreen } from "../../selection-totals-screen";
 import { SelectionLab } from "../../selection-lab";
 import { LabScreen } from "../../selection-lab-screen";
+import { ObservatoryScreen } from "../../selection-observatory-screen";
 import { Lines, SelectionDemo } from "../basic-selection/demo";
 import { HeartbeatDemo } from "../basic-heartbeat/demo";
 import { DeadlineDemo } from "../basic-deadline/demo";
@@ -150,6 +155,7 @@ export interface DemoGuide {
 }
 
 export interface DemoCase {
+  readonly purpose: ExamplePurpose;
   readonly id: string;
   readonly label: string;
   readonly optionLabel: string;
@@ -181,6 +187,7 @@ function enrichCase(raw: RawDemoCase): DemoCase {
   const title = meta.title.en;
   return {
     id: raw.id,
+    purpose: getExamplePurpose(raw.id),
     guide: raw.guide,
     create: raw.create,
     label: title,
@@ -200,13 +207,35 @@ function enrichCase(raw: RawDemoCase): DemoCase {
 
 const rawDemoCases: readonly RawDemoCase[] = [
   {
+    id: "mobility-analytics",
+    guide: {
+      summary: "Explore linked charts and aggregates with zone, time and distance filters on synthetic trips. Zones are 0–15; zone 15 is the airport.",
+      steps: ["Keep the default 100,000 rows and select 'Prepare data': the unfiltered trip count becomes 100,000 after preparation.", "Select 07–10 to restrict the time range, then 'Reset filters': the full 0–24 hour range and 100,000 trips return. Zone and distance filters also reset.", "Select 'Compare engines': inspect each engine's check and samples, plus the requested and actual paths and fallback reasons. Successful runs compare all 458 statistics against JS; an unsupported engine reports an error, not a speed result. Timings depend on the device."],
+      why: [{ code: "export function MobilityScreen(", text: "Both cases share the screen and analysis path; the benchmark prop selects the comparison view. useSelection binds chart targets inside mobility-charts.tsx." }],
+    },
+    create() {
+      return { element: <MobilityScreen lang="en" benchmark={false} />, dispose() {} };
+    },
+  },
+  {
+    id: "analytics-benchmark",
+    guide: {
+      summary: "Compare requested and actual JS, WASM SIMD, WebGPU and auto paths, fallback reasons and observed timings using the dashboard's synthetic data and query.",
+      steps: ["Keep the default 100,000 rows and select 'Prepare data': the unfiltered trip count becomes 100,000 after preparation.", "Select 07–10 to restrict the time range, then 'Reset filters': the full 0–24 hour range and 100,000 trips return. Zone and distance filters also reset.", "Select 'Compare engines': inspect each engine's check and samples, plus the requested and actual paths and fallback reasons. Successful runs compare all 458 statistics against JS; an unsupported engine reports an error, not a speed result. Timings depend on the device."],
+      why: [{ code: "export function MobilityScreen(", text: "Both cases share the screen and analysis path; the benchmark prop selects the comparison view. useSelection binds chart targets inside mobility-charts.tsx." }],
+    },
+    create() {
+      return { element: <MobilityScreen lang="en" benchmark={true} />, dispose() {} };
+    },
+  },
+  {
     id: "basic-state",
     guide: {
       summary: "Observe initial state reading, functional increments, changing the step size and restarting, and direct-value vs functional batching.",
       steps: [
         "Click 'Increment once' to advance from the initial 0 to 1.",
         "Click 'Set step to 2 and restart', then click 'Increment once' to get 2.",
-        "Click 'Reset', then compare 'Direct value twice' against 'Functional twice' to see batch accumulation.",
+        "Click 'Reset' (count 0, step 1), then 'Direct value twice': count 1. Reset again before 'Functional twice': count 2. Each comparison starts from 0.",
       ],
       why: [
         {
@@ -246,9 +275,9 @@ const rawDemoCases: readonly RawDemoCase[] = [
     guide: {
       summary: "Recomputes the filtered list only when the query dependency changes, preserving array reference identity across unrelated state updates.",
       steps: [
-        "Click \"Filter 'ap'\" to update the derived list and increment the list revision count.",
+        "Click \"Filter 'ap'\": the list becomes apple, apricot and the list revision count increases once.",
         "Click 'Change unrelated state' several times and verify the list revision count does not increase.",
-        "Click \"Filter 'be'\" to confirm recomputation happens only when a declared dependency changes.",
+        "Click \"Filter 'be'\": only berry remains and the list revision count increases once more.",
       ],
       why: [
         {
@@ -350,9 +379,9 @@ const rawDemoCases: readonly RawDemoCase[] = [
     guide: {
       summary: "A parent Model observes a child tax-rate Model's output and updates the child's input via useModel.",
       steps: [
-        "Click 'Base price +50' to recompute the total from parent state.",
-        "Click 'Base rate 20%' so the parent updates the child's input via setChildRate.",
-        "Click 'Surcharge +1%' on the child to watch its output change propagate upward to the parent.",
+        "Click 'Base price +50': base price 150 at 10% gives total 165.",
+        "Click 'Base rate 20%': the child receives 20 and the parent total becomes 180.",
+        "Click 'Surcharge +1%': the child effective rate becomes 21 and the parent total becomes 181.5.",
       ],
       why: [
         {
@@ -441,13 +470,13 @@ const rawDemoCases: readonly RawDemoCase[] = [
   },
   {
     id: "basic-heartbeat",
-    guide: { summary: "Start to see both observers receive the same sequence. Stop to freeze both counters.", steps: ["Start to see both observers receive the same sequence. Stop to freeze both counters.", "Restart and check the sequence."],
+    guide: { summary: "Start to see both observers receive the same sequence. Stop to freeze both counters.", steps: ["Press Start and wait one second: 1 / 1. Press Stop before the next tick; both values stay 1 / 1 even after four seconds.", "Press Start again: after one second it is 1 / 1, after two seconds 2 / 2. Restart begins a new sequence at 1."],
       why: [{ code: "Behavon.useListen(source.tick, receive)", text: "Start to see both observers receive the same sequence. Stop to freeze both counters." }] },
     create() { return { element: <HeartbeatDemo />, dispose() {} }; },
   },
   {
     id: "basic-deadline",
-    guide: { summary: "Approve within three seconds of requesting payment to cancel expiration.", steps: ["Approve within three seconds of requesting payment to cancel expiration.", "Request again to replace the deadline, then wait for expiration."],
+    guide: { summary: "Approve within three seconds of requesting payment to cancel expiration.", steps: ["Press Request, then Approve within three seconds: Approved remains visible past the original deadline.", "Press Request, wait two seconds, then Request again. One second later it is still Pending; three seconds after the second request it becomes Expired. The second request replaces the first deadline."],
       why: [{ code: "Behavon.useListen(source.expired, receive)", text: "Approve within three seconds of requesting payment to cancel expiration." }] },
     create() { return { element: <DeadlineDemo />, dispose() {} }; },
   },
@@ -662,10 +691,10 @@ const rawDemoCases: readonly RawDemoCase[] = [
   {
     id: "counter",
     guide: {
-      summary: "The smallest Model: one number that goes up and down.",
+      summary: "Connect a single Model to React through a Port and Snapshot: press +1, then reset and observe the count return to 0.",
       steps: [
-        "Click +1 and -1 to change the number.",
-        "+5 adds five at once.",
+        "Click +1: 0 becomes 1. Click -1: it returns to 0.",
+        "Click +5: 0 becomes 5.",
         "Reset goes back to the starting value, 0.",
       ],
       why: [
@@ -681,21 +710,44 @@ const rawDemoCases: readonly RawDemoCase[] = [
     },
   },
   {
+    id: "selection-totals",
+    guide: {
+      summary: "Move amount 20 to B and observe A=10, B=50 and the unchanged total 60. Filter to B and compare whole-data (60) and visible-data (50) denominators.",
+      steps: ["Click 'Move 20 → B': A=10, B=50, total 60. A is 10/60 (16.7%) and B is 50/60 (83.3%).", "Check 'Show B only': B stays 50/60 (83.3%). Check 'Use visible total as denominator': B becomes 50/50 (100.0%) while total stays 60. Uncheck both boxes and click 'Move 20 → A': A and B each return to 30/60 (50.0%)."],
+      why: [{ code: 'await tool.aggregate(rows, group, amount, { backend, precision: "f32" })', text: "Observe the actual backend and unsupported errors." }],
+    },
+    create() {
+      const model = Behavon.createModel(SelectionTotals, undefined);
+      return { element: <TotalsScreen model={model} lang="en" />, dispose: () => model.dispose() };
+    },
+  },
+  {
     id: "selection-lab",
     guide: {
       summary: "Compare letter joins, age rankings, a tree, a network and streaming series with the original data.",
-      steps: ["Change the age bracket in Object Constancy and expand analytics in Collapsible Tree.", "Drag a character in Force-Directed Graph and change the band count in Realtime Horizon Chart."],
-      why: [{ code: "branches.selectAll().data(region => region.sites, d => d.id).join(enter => enter.append(() => ({})));", text: "Rejoin the ranked sites under each region." }],
+      steps: ["In General Update Pattern choose ABC then BCD: B/C keep their nodes, D enters, A leaves after 750 ms.", "In Object Constancy change 18–24 to 14–17: Alaska moves from rank 5 to 1. In Collapsible Tree click analytics twice: 35→42→35 nodes while the parent remains.", "In Force-Directed Graph drag and release a character: motion resumes among 77 characters and 254 links. In Realtime Horizon Chart set Bands to 3: Bands 3 is displayed, with 20 rows updating every 250 ms."],
+      why: [{ code: "selectAll().data(input, letter => letter)", text: "Keep letters with the same key." }],
+    },
+    create() {
+      return { element: <LabScreen lang="en" />, dispose: () => {} };
+    },
+  },
+  {
+    id: "selection-observatory",
+    guide: {
+      summary: "Observe synchronized ranking, regions, adjacency and selected site history.",
+      steps: ["Select B from ranking, tree or network, then advance: 70→95 and rank 2→1.", "Advance to reading four (missing) and five (reentry); B stays selected.", "Play, pause, resume, then clear selection. Manual next remains available while paused."],
+      why: [{ code: 'Behavon.useSignal(port, "select", select);', text: "Selection preserves observation time." }],
     },
     create() {
       const model = Behavon.createModel(SelectionLab, undefined);
-      return { element: <LabScreen model={model} lang="en" />, dispose: () => model.dispose() };
+      return { element: <ObservatoryScreen model={model} lang="en" />, dispose: () => model.dispose() };
     },
   },
   {
     id: "todo-list",
     guide: {
-      summary: "A list where you add tasks, complete them, and filter them.",
+      summary: "Add a task, complete it, and filter the list. Observe the remaining count change even when the new task is hidden by the completed filter.",
       steps: [
         "Type a task and click Add.",
         "Tick a checkbox to complete a task. The 'n left' count below goes down.",
@@ -720,9 +772,9 @@ const rawDemoCases: readonly RawDemoCase[] = [
     guide: {
       summary: "A board where you pick a member and give them tasks. The members, the tasks, and the progress are separate Models.",
       steps: [
-        "Click a member. The add button changes to 'Add for Kim'. Once someone is picked you cannot go back to nobody.",
-        "Type a task and add it.",
-        "Tick it and the progress below changes.",
+        "Click Kim. The add button changes to 'Add for Kim'. Once someone is picked you cannot go back to nobody.",
+        "Type a task and add it: one task assigned to Kim appears, progress 0/1 done (0%).",
+        "Tick it: progress becomes 1/1 done (100%).",
         "Reload from server goes back to the list stored on the server. Ticks are not stored there, so they are all cleared.",
       ],
       why: [
@@ -1070,7 +1122,7 @@ const rawDemoCases: readonly RawDemoCase[] = [
       summary: "Simplifies a true/false expression with the laws of logic. ! is 'not', & is 'and', | is 'or', and p and q are propositions whose value is not known.",
       steps: [
         "Each click of One step applies one law and records 'law: the expression after it' below.",
-        "To the end goes on until nothing is left to simplify.",
+        "To the end reduces ((false | p) & !!(q | true)) to p and disables both buttons.",
         "With One step alone, whether nothing is left is only known after one more click. The buttons are disabled then.",
       ],
       why: [
@@ -1320,16 +1372,16 @@ const rawDemoCases: readonly RawDemoCase[] = [
   {
     id: "rule-compiler",
     guide: {
-      summary: "Rewriting rules also check and reverse rules. A generated rule is installed into the target machine, whose initial term is g(42).",
+      summary: "Reversing a rule may require input that was lost. Inspect rules as data terms and install only safe inverse rules into the target machine, initially at g(42).",
       steps: [
         "Press 'Reverse f(X) → g(X)'. An undo rule is generated and installed, and undo appears in the target machine's rules.",
         "Press 'Step the target'. The target machine's term becomes f(42).",
-        "Press 'Reverse f(X, Y) → g(X)'. Reversed, nothing says where Y comes from, so it is rejected.",
+        "Press 'Reverse f(X, Y) → g(X)'. Reversed, nothing says where Y comes from, so it is rejected. The target stays f(42) and the rule list stays undo; undo-lossy is not installed.",
       ],
       why: [
         {
           code: `const lossy = rl("lossy", term("f", v("X"), v("Y")), term("g", v("X")));`,
-          text: "Rules of the compiler machine check that every variable on the right of the reversed rule appears on its left. Reversing this rule leaves Y off the left, so it is rejected.",
+          text: "A separate compiler machine checks inversion before installing undo in the target machine. f(X) → g(X) can restore g(42) to f(42); f(X, Y) → g(X) is rejected because its inverse cannot determine Y.",
         },
       ],
     },
@@ -1341,16 +1393,16 @@ const rawDemoCases: readonly RawDemoCase[] = [
   {
     id: "reflective-interpreter",
     guide: {
-      summary: "An interpreter of rewriting rules, written with pure rl rules only. The two rules and the initial term on the screen are encoded and run on the interpreter machine.",
+      summary: "Applying pair(X, X) when the two positions differ would be incorrect. Encode rules and terms as data and interpret matching and application with pure rl rules to observe repeated-variable checks and application paths.",
       steps: [
         "Press 'Run with fuel 10'. The status is stuck and the result term is wrap(same(k), diff(x, y)).",
         "The order of application lists dup @ [0], then other @ [1].",
-        "Press 'Run with fuel 1'. It applies once and the status is limit.",
+        "Press 'Run with fuel 1'. Only dup @ [0] applies: status limit, result wrap(same(k), pair(x, y)). This starts again from the initial term, not the previous result.",
       ],
       why: [
         {
           code: `rl("dup", term("pair", v("X"), v("X")), term("same", v("X"))),`,
-          text: "A rule with the variable X twice. The interpreter rules compare both places structurally and apply it only when they are equal, so pair(k, k) becomes same and pair(x, y) becomes diff.",
+          text: "Expressing matching as interpreter rules exposes structural comparison of repeated variables. dup turns pair(k, k) into same(k), but rejects pair(x, y), which other turns into diff(x, y). Fuel distinguishes a bounded run.",
         },
       ],
     },
@@ -1362,7 +1414,7 @@ const rawDemoCases: readonly RawDemoCase[] = [
   {
     id: "strategy-language",
     guide: {
-      summary: "A strategy Term says which rule to apply when, and rules interpret it. Optimizing is a separate machine that rewrites the strategy Term. The target machine is a → b → c.",
+      summary: "The same a → b → c rules can yield different results under different orders and budgets. Separate execution policy into a strategy Term and optimize it in another machine to compare results and exhaustion.",
       steps: [
         "Press 'repeat(step)'. It applies until nothing is left: success: c, applied 2 times.",
         "Press 'seq(skip, seq(apply(ab), skip))'. The optimized strategy is apply(ab), and both runs give success: b.",
@@ -1371,7 +1423,7 @@ const rawDemoCases: readonly RawDemoCase[] = [
       why: [
         {
           code: `{ name: "limit(1, seq(skip, apply(ab)))", strategy: sLimit(1, sSeq(sSkip(), sApply("ab"))) },`,
-          text: "Inside a limit, every constructor entered spends budget. Removing a skip would change the result, so the optimizer does not rewrite a limit body.",
+          text: "Separating strategy as data changes order, repetition, and budget without changing domain rules. Preserve limit bodies because each constructor entry spends budget: limit(1, seq(skip, apply(ab))) yields exhausted: a, while removing skip and seq to get limit(1, apply(ab)) yields success: b.",
         },
       ],
     },
@@ -1383,7 +1435,7 @@ const rawDemoCases: readonly RawDemoCase[] = [
   {
     id: "mv-patterns",
     guide: {
-      summary: "Attaches MVP (Passive View), MVVM (ViewModel), and MVA (Adapter) simultaneously to one shared Thermostat domain Model.",
+      summary: "Changing domain behavior while comparing UI wiring obscures the cause of differences. Attach MVP, MVVM, and MVA to one Thermostat instance to compare their wiring.",
       steps: [
         "Click 'Eco (19°C)' in the MVP panel. All three panels switch together to 19°C cooling.",
         "Click '+1°C' in the MVVM panel. All three panels switch together to 20°C holding (idle).",
@@ -1392,7 +1444,7 @@ const rawDemoCases: readonly RawDemoCase[] = [
       why: [
         {
           code: "const viewModel = Behavon.createModel(ThermostatViewModel, thermostat);",
-          text: "Without changing the domain Model, you can attach MVP (imperative Passive View), MVVM (useModel + Snapshot), and MVA (two-way Adapter) to the same instance.",
+          text: "Reusing one Thermostat keeps temperature and mode shared across all panels. MVP drives an imperative Passive View, MVVM exposes a ViewModel Snapshot, and MVA mediates a two-way Adapter. The 19→20→21°C sequence exposes shared state through different wiring.",
         },
       ],
     },
@@ -1419,7 +1471,7 @@ const rawDemoCases: readonly RawDemoCase[] = [
         "In StateChange, set the center and radius, then click Toggle region. Click it again to restore the previous activity.",
         "Use Step to advance once, or Play and Pause to advance automatically.",
         "Save a checkpoint, change the update strategy, and restore the checkpoint. Step to continue from the saved tick.",
-        "Try another scene, such as Kickball or Boids ecosystem, and use its scene controls.",
+        "Follow each scene task and result. In Factory, block six ticks and release two to conserve output and resume consumption. Compare four strategies for 5 ticks from a checkpoint to inspect state, first differences, row/column records and mean completion time. ECS verification is a separate 72-tick comparison.",
       ],
       why: [
         {
@@ -1456,7 +1508,7 @@ const rawDemoCases: readonly RawDemoCase[] = [
     guide: {
       summary: "Compare Behavon, Zustand and Redux Toolkit across 21 core and 39 extended production workloads.",
       steps: [
-        "Pick a load and repetition count, then choose Run all 21.",
+        "Pick a load and repetition count, then choose Run all 21. Each measurement shows its checksum and PASS or FAIL: PASS requires the expected checksum and zero errors. A fast FAIL is not a successful result.",
         "Compare final publication in scenario 1 and the one, zero and two observers in scenario 2.",
         "Inspect setup and listener checks in 3 and 4. Compare implementations within each aggregate in 5.",
         "Check raw exposure separately from settlement in 6A, then inspect unrelated renders in 7.",
@@ -1529,16 +1581,16 @@ const rawDemoCases: readonly RawDemoCase[] = [
   {
     id: "subject-oriented-editor",
     guide: {
-      summary: "Composes three independent Subjects (Editing, Versioning, ReadOnly) via a parent Weaving Model using Correspondence, Merge, and Override.",
+      summary: "Directly coupling editing, versioning, and locking makes storage policy changes spread across features. Compose three independent Subjects in a parent Weaving Model that defines version-on-save and lock blocking.",
       steps: [
-        "Click 'Append text' and then 'Save' so the saved Signal merges with the versioning Slot to record v2.",
-        "Click 'Lock read-only' and then 'Append text' to see Override block the edit and record 'edit' under blocked attempts.",
-        "Click 'Unlock' and then 'Restore v1' to revert the content and record a new version.",
+        "Click 'Append text' and then 'Save': content Hello!, version v2. The saved Signal is wired to the versioning Slot.",
+        "Click 'Lock read-only' and then 'Append text': content stays Hello!, version stays v2, and blocked attempts includes edit.",
+        "Click 'Unlock' and then 'Restore v1': content returns to Hello and the restored content is recorded as v3, preserving the earlier versions.",
       ],
       why: [
         {
           code: "const view = useSyncExternalStore(Behavon.subscribe(doc.view), Behavon.getSnapshot(doc.view));",
-          text: "Without modifying any Subject, the Weaving Model exposes one unified DocumentPort composing editing, versioning, and lock overrides.",
+          text: "The Weaving Model composes policy through one DocumentPort without changing the three Subjects. Wiring saved to record stores Hello! as v2; the lock guard blocks edits. The lock applies to operations through this Port.",
         },
       ],
     },
@@ -1550,16 +1602,16 @@ const rawDemoCases: readonly RawDemoCase[] = [
   {
     id: "role-oriented-bank",
     guide: {
-      summary: "Pure Account Players know no roles; BankContext and TransactionContext dynamically bind, switch, and compose Savings, Source, and Target Roles.",
+      summary: "Accounts and balances must survive unbinding a savings role. Separate Account and Role lifetimes: BankContext manages savings roles and a temporary TransactionContext manages transfer roles.",
       steps: [
         "Click 'Bind savings (10%)' then 'Apply interest' to raise account A-1 from 1000 to 1100.",
         "Click 'Run role transfer' to move 300 from A-1 to B-1 so both accounts settle at 800.",
-        "Lower Limit to 100 and click 'Run role transfer' to see atomic rollback on limit breach, then click 'Unbind savings' while preserving balance.",
+        "Lower Limit to 100 and click 'Run role transfer': transfer-failed is shown, balances stay 800/800 and committed history stays at one entry. Click 'Unbind savings': the savings marker disappears while A-1 stays 800 and B-1 stays 800.",
       ],
       why: [
         {
           code: "onClick={() => bank.bindSavings(targetAccount, 0.1)}",
-          text: "Without altering Account, the Context creates and disposes Role Models dynamically while syncing via multi-subscriber Snapshots.",
+          text: "The Context creates and disposes Roles while Accounts retain their balances. Observe 1000→1100 with 10% interest, then 800/800 after transferring 300; unbinding savings removes only the role. Transfer roles live for the operation, and a limit breach rolls back atomically.",
         },
       ],
     },

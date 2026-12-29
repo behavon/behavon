@@ -211,7 +211,7 @@ Comparison against typical usage models of Zustand 5.x, Redux Toolkit 2.x, and X
 
 ## Example showcase
 
-[`examples/`](https://github.com/behavon/behavon/blob/main/examples/en/README.md) contains 61 bilingual examples (22 single-feature `Basic` · 18 `Integrated` flows · 21 domain `Showcase` cases) built solely on the public API and verified by typechecks, lint, and tests (run `cd examples && npm run demo:en` to filter by tier and search by API in the browser):
+[`examples/`](https://github.com/behavon/behavon/blob/main/examples/en/README.md) contains 62 bilingual examples (22 single-feature `Basic` · 19 `Integrated` flows · 21 domain `Showcase` cases) built solely on the public API and verified by typechecks, lint, and tests (run `cd examples && npm run demo:en` to filter by tier and search by API in the browser):
 
 - **[api-server](https://github.com/behavon/behavon/tree/main/examples/en/api-server)**: Handles Node.js HTTP requests as `Signal`s across service and repository Models without React, including ordered graceful shutdown.
 - **[bank-transfer](https://github.com/behavon/behavon/tree/main/examples/en/bank-transfer) & [library-circulation](https://github.com/behavon/behavon/tree/main/examples/en/library-circulation)**: Cascading multi-Model `transaction` rollbacks and per-operation Undo/Redo history.

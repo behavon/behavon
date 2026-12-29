@@ -2231,6 +2231,10 @@ export function withCauseToken<Value>(
   return withCauseTokenInternal(token, callback);
 }
 
+/** Runs the callback synchronously with a reason, preserving its result or exception.
+ * Restores the previous reason on exit; does not carry the reason across await.
+ * The callback still runs when inspection is disabled.
+ */
 export function withInspectionReason<Value>(reason: string, callback: () => Value): Value {
   return withInspectionReasonInternal(reason, callback);
 }

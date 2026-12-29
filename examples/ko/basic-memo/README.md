@@ -22,9 +22,9 @@
 <!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
 데모 앱(`npm run demo:ko`)에서 '기초: 파생 값 메모이제이션 (useMemo · useCallback)' 사례를 열고 다음을 해 봅니다.
 
-1. "'ap'로 필터"를 눌러 파생 목록과 목록 변경 횟수가 갱신되는지 확인합니다.
+1. "'ap'로 필터"를 누르면 목록이 apple, apricot으로 바뀌고 목록 변경 횟수가 한 번 증가합니다.
 2. '무관한 상태 변경'을 여러 번 눌러도 목록 변경 횟수는 그대로인지 확인합니다.
-3. "'be'로 필터"를 눌러 의존성이 바뀔 때만 다시 계산되는지 확인합니다.
+3. "'be'로 필터"를 누르면 berry만 남고 목록 변경 횟수가 한 번 더 증가합니다.
 <!-- demo-guide:end -->
 
 ## 구성

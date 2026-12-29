@@ -1,6 +1,6 @@
 # Behavon 예제
 
-사용 사례별 예제 61개(Basic 22 · Integrated 18 · Showcase 21)입니다. 이 디렉터리는 `behavon`과 별개의 package이며, 배포되는 `behavon` package의 공개 API만 씁니다. ([루트 안내판](../README.md) · [English](../en/README.md))
+사용 사례별 예제 62개(Basic 22 · Integrated 19 · Showcase 21)입니다. 이 디렉터리는 `behavon`과 별개의 package이며, 배포되는 `behavon` package의 공개 API만 씁니다. ([루트 안내판](../README.md) · [English](../en/README.md))
 
 ## 실행
 
@@ -48,7 +48,7 @@ npm test          # 타입 검사 · README 코드 추출 · lint · 카탈로�
 ### 핵심 메커니즘
 
 <details>
-<summary><strong>#상태와 파생 계산</strong> (9) — Model 내부의 상태 선언, 리듀서 전이, 메모이제이션과 비반응 버퍼</summary>
+<summary><strong>#상태와 파생 계산</strong> (10) — Model 내부의 상태 선언, 리듀서 전이, 메모이제이션과 비반응 버퍼</summary>
 
 - [`basic-state`](./basic-state/) **기초: 상태 갱신 (useState)** — React 밖의 Model에서 상태를 선언하고 일반 값 교체와 함수형 누적 갱신의 차이를 처음 확인할 때
 - [`basic-reducer`](./basic-reducer/) **기초: 리듀서 전이 (useReducer)** — 여러 명령의 상태 변경과 유효성 불변식을 하나의 순수 reducer 함수로 모으고 싶을 때
@@ -58,24 +58,29 @@ npm test          # 타입 검사 · README 코드 추출 · lint · 카탈로�
 - [`basic-array-state`](./basic-array-state/) **기초: 배열 경로 갱신과 dirty 추적 (useArrayState)** — 큰 배열이나 표에서 전체를 다시 돌지 않고 방금 바뀐 행·칸 인덱스만 찾아 처리하고 싶을 때
 - [`basic-effect`](./basic-effect/) **기초: 부수효과와 정리 순서 (useEffect)** — 상태 확정 뒤 외부 구독을 열고 의존성 변경이나 Model 종료 때 이전 구독을 먼저 정리하고 싶을 때
 - [`counter`](./counter/) **카운터** — Model 하나를 만들어 Port·Snapshot으로 React 버튼 화면에 연결하는 가장 작은 끝단 흐름을 볼 때
+- [`selection-totals`](./selection-totals/) **Selection 그룹 합과 비율** — 그룹 이동과 필터에 따른 합계·분모 및 실행 경로를 확인할 때
 - [`todo-list`](./todo-list/) **할 일 목록** — 도메인 리듀서와 Presenter Model을 분리하고 헤더·목록·하단 요약 영역별로 필요한 부분만 갱신할 때
 
 </details>
 
 <details>
-<summary><strong>#React 화면 연결</strong> (11) — Port로 명령과 Snapshot을 공개하고 필요한 영역의 컴포넌트만 선택 갱신</summary>
+<summary><strong>#React 화면 연결</strong> (15) — Port로 명령과 Snapshot을 공개하고 필요한 영역의 컴포넌트만 선택 갱신</summary>
 
+- [`mobility-analytics`](./mobility-analytics/) **도시 이동 분석 대시보드** — 합성 이동 데이터의 필터·집계와 실제 실행 경로를 함께 확인할 때
+- [`analytics-benchmark`](./analytics-benchmark/) **도시 이동 분석 엔진 비교** — 합성 이동 데이터의 필터·집계와 실제 실행 경로를 함께 확인할 때
 - [`basic-selection`](./basic-selection/) **기초: D3 행렬과 SVG 원 조인 (useSelection)** — 배열 데이터를 키 또는 중첩 행렬 위치 기준으로 화면 대상과 연결(Enter·Update·Exit)하는 기초를 볼 때
 - [`basic-port-snapshot`](./basic-port-snapshot/) **기초: Port 공개와 부분 Snapshot (createPort · useSnapshot)** — Model의 공개 인터페이스를 선언하고 바뀐 하위 영역의 React 컴포넌트만 골라 다시 그리고 싶을 때
 - [`basic-external-store`](./basic-external-store/) **기초: 외부 JS 스토어 구독 (useSyncExternalStore)** — 기존 외부 상태 저장소나 브라우저 API 변화를 Behavon Model 안으로 끌어와 반응시키고 싶을 때
 - [`counter`](./counter/) **카운터** — Model 하나를 만들어 Port·Snapshot으로 React 버튼 화면에 연결하는 가장 작은 끝단 흐름을 볼 때
-- [`selection-lab`](./selection-lab/) **D3 데이터 조인 5종과 관측소** — D3 대표 시각화 5종(문자·순위·트리·포스 그래프·호라이즌 차트)과 실시간 전환을 React+useSelection으로 구현할 때
+- [`selection-totals`](./selection-totals/) **Selection 그룹 합과 비율** — 그룹 이동과 필터에 따른 합계·분모 및 실행 경로를 확인할 때
+- [`selection-lab`](./selection-lab/) **D3 데이터 조인 5종 학습** — D3 대표 시각화 5종(문자·순위·트리·포스 그래프·호라이즌 차트)을 React+useSelection으로 학습할 때
+- [`selection-observatory`](./selection-observatory/) **선택 지점 관측소** — 같은 시점의 순위·지역 합계·인접 관계와 선택 지점의 추이를 추적할 때
 - [`todo-list`](./todo-list/) **할 일 목록** — 도메인 리듀서와 Presenter Model을 분리하고 헤더·목록·하단 요약 영역별로 필요한 부분만 갱신할 때
 - [`team-board`](./team-board/) **팀 보드** — 팀원·작업·요약처럼 역할이 다른 여러 Model을 Signal·Slot으로 조립하고 변경 시 비동기 저장까지 이을 때
 - [`search`](./search/) **실시간 검색과 이전 요청 취소** — 검색창에 글자를 연속 입력할 때 진행 중인 이전 API 요청을 자동 취소하고 경쟁 조건(race condition)을 없앨 때
 - [`upload-queue`](./upload-queue/) **순차 업로드 대기열** — 여러 파일 업로드를 대기열에 쌓아 한 번에 하나씩 순서대로 보내고 진행 중 항목만 골라 취소할 때
 - [`chat`](./chat/) **실시간 채팅과 WebSocket 수명** — WebSocket 연결 열기·닫기·예기치 않은 서버 끊김(lost) 감지와 재연결 상태를 깔끔하게 관리할 때
-- [`mv-patterns`](./mv-patterns/) **MVP · MVVM · MVA 뷰 아키텍처 대조** — 똑같은 도메인 Model 하나에 MVP·MVVM·MVA 세 가지 UI 연결 패턴을 동시에 붙여 구조적 차이를 비교할 때
+- [`mv-patterns`](./mv-patterns/) **MVP · MVVM · MVA 뷰 아키텍처 대조** — 온도·모드의 도메인 동작을 고정하고 같은 Thermostat 인스턴스에 MVP·MVVM·MVA를 붙여 화면 연결 차이를 비교할 때
 
 </details>
 
@@ -95,8 +100,8 @@ npm test          # 타입 검사 · README 코드 추출 · lint · 카탈로�
 - [`library-circulation`](./library-circulation/) **도서관 대출·반납·예약과 실행 취소** — 도서·회원·예약 대기열에 걸친 연쇄 변경을 한 트랜잭션으로 확정하고 작업 단위로 Undo/Redo를 지원할 때
 - [`api-server`](./api-server/) **회원 HTTP API 서버 아키텍처** — React 없이 Node.js HTTP 게이트웨이·인증 서비스·저장소를 Model로 조립하고 역순으로 안전 종료할 때
 - [`market-simulation`](./market-simulation/) **다중 투자자 거래소 시뮬레이션** — 시계·거래소·여러 투자자 Model 그래프를 조립해 시드 기반 결정적 체결 시뮬레이션과 원자적 정산을 돌릴 때
-- [`subject-oriented-editor`](./subject-oriented-editor/) **주체 지향(SOP) 문서 편집기 합성** — 편집·버전 관리·읽기 권한처럼 독립 개발된 세 Subject Model을 코드 수정 없이 외부 위빙 규칙으로 합성할 때
-- [`mv-patterns`](./mv-patterns/) **MVP · MVVM · MVA 뷰 아키텍처 대조** — 똑같은 도메인 Model 하나에 MVP·MVVM·MVA 세 가지 UI 연결 패턴을 동시에 붙여 구조적 차이를 비교할 때
+- [`subject-oriented-editor`](./subject-oriented-editor/) **주체 지향(SOP) 문서 편집기 합성** — 편집·버전·잠금을 직접 결합하지 않고, 독립 Subject를 합성하는 DocumentPort에서 저장 시 버전 기록과 잠금 차단 정책을 정할 때
+- [`mv-patterns`](./mv-patterns/) **MVP · MVVM · MVA 뷰 아키텍처 대조** — 온도·모드의 도메인 동작을 고정하고 같은 Thermostat 인스턴스에 MVP·MVVM·MVA를 붙여 화면 연결 차이를 비교할 때
 
 </details>
 
@@ -128,8 +133,10 @@ npm test          # 타입 검사 · README 코드 추출 · lint · 카탈로�
 ### 적용·시스템 영역
 
 <details>
-<summary><strong>#대규모 배열·고속 계산</strong> (7) — 다차원 배열·TypedArray 부분 경로 갱신, dirty 인덱스 추적, 실행 경계 성능 측정</summary>
+<summary><strong>#대규모 배열·고속 계산</strong> (9) — 다차원 배열·TypedArray 부분 경로 갱신, dirty 인덱스 추적, 실행 경계 성능 측정</summary>
 
+- [`mobility-analytics`](./mobility-analytics/) **도시 이동 분석 대시보드** — 합성 이동 데이터의 필터·집계와 실제 실행 경로를 함께 확인할 때
+- [`analytics-benchmark`](./analytics-benchmark/) **도시 이동 분석 엔진 비교** — 합성 이동 데이터의 필터·집계와 실제 실행 경로를 함께 확인할 때
 - [`basic-array-state`](./basic-array-state/) **기초: 배열 경로 갱신과 dirty 추적 (useArrayState)** — 큰 배열이나 표에서 전체를 다시 돌지 않고 방금 바뀐 행·칸 인덱스만 찾아 처리하고 싶을 때
 - [`basic-array-unsafe`](./basic-array-unsafe/) **기초: TypedArray 제자리 갱신 (setAt.unsafe)** — Float32Array 같은 숫자 버퍼를 복사 없이 제자리에서 고치면서 변경 인덱스만 수동 표시하고 싶을 때
 - [`grid-rollup`](./grid-rollup/) **격자 부분 합계 집계** — 2차원 표에서 한 칸만 고쳤을 때 전체 행을 다시 더하지 않고 바뀐 행만 재계산해 상위 그룹 합계로 올릴 때
@@ -148,15 +155,19 @@ npm test          # 타입 검사 · README 코드 추출 · lint · 카탈로�
 - [`bank-transfer`](./bank-transfer/) **다중 계좌 원자적 이체** — 출금·입금·수수료 계좌처럼 여러 독립 Model의 잔액을 한 트랜잭션으로 묶어 잔액 부족 시 전체 롤백할 때
 - [`library-circulation`](./library-circulation/) **도서관 대출·반납·예약과 실행 취소** — 도서·회원·예약 대기열에 걸친 연쇄 변경을 한 트랜잭션으로 확정하고 작업 단위로 Undo/Redo를 지원할 때
 - [`market-simulation`](./market-simulation/) **다중 투자자 거래소 시뮬레이션** — 시계·거래소·여러 투자자 Model 그래프를 조립해 시드 기반 결정적 체결 시뮬레이션과 원자적 정산을 돌릴 때
-- [`role-oriented-bank`](./role-oriented-bank/) **역할 지향(ROP) 동적 계좌 컨텍스트** — 핵심 계좌 Model은 건드리지 않고 VIP·한도·동결 같은 역할(Role)을 실행 중 컨텍스트에서 동적으로 붙였다 뗄 때
+- [`role-oriented-bank`](./role-oriented-bank/) **역할 지향(ROP) 동적 계좌 컨텍스트** — 계좌와 잔액을 유지하면서 Context에서 저축 역할을 붙였다 떼고 이체 역할의 수명을 작업 단위로 제한할 때
 
 </details>
 
 <details>
-<summary><strong>#데이터 시각화·D3 조인</strong> (2) — D3 General Update Pattern(Enter·Update·Exit)으로 데이터와 화면 대상을 키·그룹별로 연결</summary>
+<summary><strong>#데이터 시각화·D3 조인</strong> (6) — D3 General Update Pattern(Enter·Update·Exit)으로 데이터와 화면 대상을 키·그룹별로 연결</summary>
 
+- [`mobility-analytics`](./mobility-analytics/) **도시 이동 분석 대시보드** — 합성 이동 데이터의 필터·집계와 실제 실행 경로를 함께 확인할 때
+- [`analytics-benchmark`](./analytics-benchmark/) **도시 이동 분석 엔진 비교** — 합성 이동 데이터의 필터·집계와 실제 실행 경로를 함께 확인할 때
 - [`basic-selection`](./basic-selection/) **기초: D3 행렬과 SVG 원 조인 (useSelection)** — 배열 데이터를 키 또는 중첩 행렬 위치 기준으로 화면 대상과 연결(Enter·Update·Exit)하는 기초를 볼 때
-- [`selection-lab`](./selection-lab/) **D3 데이터 조인 5종과 관측소** — D3 대표 시각화 5종(문자·순위·트리·포스 그래프·호라이즌 차트)과 실시간 전환을 React+useSelection으로 구현할 때
+- [`selection-totals`](./selection-totals/) **Selection 그룹 합과 비율** — 그룹 이동과 필터에 따른 합계·분모 및 실행 경로를 확인할 때
+- [`selection-lab`](./selection-lab/) **D3 데이터 조인 5종 학습** — D3 대표 시각화 5종(문자·순위·트리·포스 그래프·호라이즌 차트)을 React+useSelection으로 학습할 때
+- [`selection-observatory`](./selection-observatory/) **선택 지점 관측소** — 같은 시점의 순위·지역 합계·인접 관계와 선택 지점의 추이를 추적할 때
 
 </details>
 
@@ -185,9 +196,9 @@ npm test          # 타입 검사 · README 코드 추출 · lint · 카탈로�
 
 - [`api-server`](./api-server/) **회원 HTTP API 서버 아키텍처** — React 없이 Node.js HTTP 게이트웨이·인증 서비스·저장소를 Model로 조립하고 역순으로 안전 종료할 때
 - [`ecs`](./ecs/) **ECS 물리·군집 시뮬레이션 실험실** — 게임·물리처럼 수많은 개체의 컴포넌트 열 배열을 매 프레임 고속 갱신하며 배열 전략과 체크포인트를 비교할 때
-- [`subject-oriented-editor`](./subject-oriented-editor/) **주체 지향(SOP) 문서 편집기 합성** — 편집·버전 관리·읽기 권한처럼 독립 개발된 세 Subject Model을 코드 수정 없이 외부 위빙 규칙으로 합성할 때
-- [`role-oriented-bank`](./role-oriented-bank/) **역할 지향(ROP) 동적 계좌 컨텍스트** — 핵심 계좌 Model은 건드리지 않고 VIP·한도·동결 같은 역할(Role)을 실행 중 컨텍스트에서 동적으로 붙였다 뗄 때
-- [`mv-patterns`](./mv-patterns/) **MVP · MVVM · MVA 뷰 아키텍처 대조** — 똑같은 도메인 Model 하나에 MVP·MVVM·MVA 세 가지 UI 연결 패턴을 동시에 붙여 구조적 차이를 비교할 때
+- [`subject-oriented-editor`](./subject-oriented-editor/) **주체 지향(SOP) 문서 편집기 합성** — 편집·버전·잠금을 직접 결합하지 않고, 독립 Subject를 합성하는 DocumentPort에서 저장 시 버전 기록과 잠금 차단 정책을 정할 때
+- [`role-oriented-bank`](./role-oriented-bank/) **역할 지향(ROP) 동적 계좌 컨텍스트** — 계좌와 잔액을 유지하면서 Context에서 저축 역할을 붙였다 떼고 이체 역할의 수명을 작업 단위로 제한할 때
+- [`mv-patterns`](./mv-patterns/) **MVP · MVVM · MVA 뷰 아키텍처 대조** — 온도·모드의 도메인 동작을 고정하고 같은 Thermostat 인스턴스에 MVP·MVVM·MVA를 붙여 화면 연결 차이를 비교할 때
 - [`benchmark`](./benchmark/) **Behavon · Zustand · RTK 실행 경계 벤치마크** — 단순 원시값 갱신부터 부분 배열 집계·트랜잭션·분리 렌더까지 Zustand·Redux Toolkit과 정량 성능을 비교할 때
 
 </details>
@@ -232,9 +243,9 @@ npm test          # 타입 검사 · README 코드 추출 · lint · 카탈로�
 - [`linear-logic-kitchen`](./linear-logic-kitchen/) **선형논리 자원 소비 레시피 추론** — 한 번 쓰면 사라지는 재료(선형 자원)와 계속 남는 도구를 구분해 가능한 조합 경로를 규칙으로 탐색할 때
 - [`reflective-order`](./reflective-order/) **정책 머신 기반 실시간 주문 규칙 변경** — 정책 머신이 실행 중인 주문 머신의 환불·배송 가능 규칙을 운영 중 실시간으로 켜고 끄게 만들 때
 - [`constraint-story-designer`](./constraint-story-designer/) **유한 도메인 제약 전파 이야기 설계기** — 인물·장소·결말 후보들 사이의 양립 불가 조건을 아크 일관성(Arc Consistency)으로 자동 가지치기하고 장르 규칙을 바꿀 때
-- [`rule-compiler`](./rule-compiler/) **메타 규칙 검증기·역규칙 컴파일러** — 규칙 자체를 데이터 항으로 다루어 자유 변수 안전성을 검사하고 역방향 규칙을 컴파일해 대상 머신에 설치할 때
-- [`reflective-interpreter`](./reflective-interpreter/) **메타 순환 인터프리터와 Reflective Tower** — 순수 재작성 규칙만으로 재작성 엔진 자기 자신을 해석하는 메타 순환 인터프리터와 다층 반사 탑을 구현할 때
-- [`strategy-language`](./strategy-language/) **재작성 실행 전략 DSL과 최적화기** — 규칙 적용 순서·대안 분기(choice)·반복 한도(limit)를 제어하는 전략 언어를 정의하고 실행 전 대수적으로 최적화할 때
+- [`rule-compiler`](./rule-compiler/) **메타 규칙 검증기·역규칙 컴파일러** — 규칙을 뒤집을 때 잃어버린 입력을 복원할 수 있는지 검사하고, 미결정 변수가 없는 역규칙만 대상 머신에 설치할 때
+- [`reflective-interpreter`](./reflective-interpreter/) **메타 순환 인터프리터와 Reflective Tower** — 규칙과 항을 데이터로 해석해 반복 변수의 구조 비교, 하위 항 적용 경로와 연료 한도를 관찰할 때
+- [`strategy-language`](./strategy-language/) **재작성 실행 전략 DSL과 최적화기** — 도메인 규칙과 실행 정책을 분리하고 전략 최적화가 적용 순서·결과·예산 소진 여부를 보존하는지 비교할 때
 - [`lolli-interpreter`](./lolli-interpreter/) **선형논리(Lolli) 목표 지향 증명 탐색기** — 선형 함의(-o)·곱(tensor)·선택(with)을 갖춘 Lolli 선형논리 언어를 순수 rl 규칙으로 증명 탐색하고 레시피를 확장할 때
 - [`lolli-verification`](./lolli-verification/) **선형논리 해석기 대조 검증(Differential Testing)** — 규칙으로 짠 언어 해석기가 정확한지 독립 TypeScript 오라클과 1,020개 질의 및 시드 기반 속성 검사로 교차 검증할 때
 
@@ -267,12 +278,14 @@ npm test          # 타입 검사 · README 코드 추출 · lint · 카탈로�
 | [`basic-machine-meta`](./basic-machine-meta/) · 기초: 런타임 머신 규칙 교체와 리플렉션 (meta*) | 실행 중인 머신의 규칙을 다른 감독 머신이 실시간으로 추가·삭제·교체하는 메타 리플렉션 기초를 볼 때 | `#논리·제약 해결·언어 구현` `#상태기계·업무 워크플로우` |
 | [`basic-inspector`](./basic-inspector/) · 기초: 변경 원인 추적과 Hook 린트 (inspector · eslint) | 상태가 왜 바뀌었는지 인과 이력·Diff·오프라인 재생으로 추적하고 ESLint Hook 검사 규칙을 확인할 때 | `#디버깅·검증·린트` |
 
-## 2. Integrated · 간단한 통합 (18)
+## 2. Integrated · 간단한 통합 (20)
 
 | 예제 (`id` · 제목) | 언제 보는가 | 키워드 |
 | --- | --- | --- |
 | [`counter`](./counter/) · 카운터 | Model 하나를 만들어 Port·Snapshot으로 React 버튼 화면에 연결하는 가장 작은 끝단 흐름을 볼 때 | `#상태와 파생 계산` `#React 화면 연결` |
-| [`selection-lab`](./selection-lab/) · D3 데이터 조인 5종과 관측소 | D3 대표 시각화 5종(문자·순위·트리·포스 그래프·호라이즌 차트)과 실시간 전환을 React+useSelection으로 구현할 때 | `#데이터 시각화·D3 조인` `#React 화면 연결` |
+| [`selection-totals`](./selection-totals/) · Selection 그룹 합과 비율 | 그룹 이동과 필터에 따른 합계·분모 및 실행 경로를 확인할 때 | `#데이터 시각화·D3 조인` `#React 화면 연결` `#상태와 파생 계산` |
+| [`selection-lab`](./selection-lab/) · D3 데이터 조인 5종 학습 | D3 대표 시각화 5종(문자·순위·트리·포스 그래프·호라이즌 차트)을 React+useSelection으로 학습할 때 | `#데이터 시각화·D3 조인` `#React 화면 연결` |
+| [`selection-observatory`](./selection-observatory/) · 선택 지점 관측소 | 같은 시점의 순위·지역 합계·인접 관계와 선택 지점의 추이를 추적할 때 | `#데이터 시각화·D3 조인` `#React 화면 연결` |
 | [`todo-list`](./todo-list/) · 할 일 목록 | 도메인 리듀서와 Presenter Model을 분리하고 헤더·목록·하단 요약 영역별로 필요한 부분만 갱신할 때 | `#상태와 파생 계산` `#React 화면 연결` `#다중 모델 조립·배선` |
 | [`team-board`](./team-board/) · 팀 보드 | 팀원·작업·요약처럼 역할이 다른 여러 Model을 Signal·Slot으로 조립하고 변경 시 비동기 저장까지 이을 때 | `#다중 모델 조립·배선` `#React 화면 연결` `#비동기·네트워크·자원` |
 | [`grid-rollup`](./grid-rollup/) · 격자 부분 합계 집계 | 2차원 표에서 한 칸만 고쳤을 때 전체 행을 다시 더하지 않고 바뀐 행만 재계산해 상위 그룹 합계로 올릴 때 | `#대규모 배열·고속 계산` `#다중 모델 조립·배선` |
@@ -290,18 +303,20 @@ npm test          # 타입 검사 · README 코드 추출 · lint · 카탈로�
 | [`elevator`](./elevator/) · 엘리베이터 층 선택 전략 | 여러 호출 층 후보 중 조건부 규칙(crl)과 사용자 정의 우선순위(strategy)로 가장 가까운 층부터 이동할 때 | `#상태기계·업무 워크플로우` |
 | [`media-player`](./media-player/) · 미디어 플레이어 중첩 상태 | 전원 켜짐(on) 안에 재생·일시정지 하위 상태를 중첩하고 전원 꺼짐 규칙 하나로 하위 상태를 통째로 정리할 때 | `#상태기계·업무 워크플로우` |
 
-## 3. Showcase · 테마별 응용 (21)
+## 3. Showcase · 테마별 응용 (23)
 
 | 예제 (`id` · 제목) | 언제 보는가 | 키워드 |
 | --- | --- | --- |
+| [`mobility-analytics`](./mobility-analytics/) · 도시 이동 분석 대시보드 | 합성 이동 데이터의 필터·집계와 실제 실행 경로를 함께 확인할 때 | `#대규모 배열·고속 계산` `#데이터 시각화·D3 조인` `#React 화면 연결` |
+| [`analytics-benchmark`](./analytics-benchmark/) · 도시 이동 분석 엔진 비교 | 합성 이동 데이터의 필터·집계와 실제 실행 경로를 함께 확인할 때 | `#대규모 배열·고속 계산` `#데이터 시각화·D3 조인` `#React 화면 연결` |
 | [`api-server`](./api-server/) · 회원 HTTP API 서버 아키텍처 | React 없이 Node.js HTTP 게이트웨이·인증 서비스·저장소를 Model로 조립하고 역순으로 안전 종료할 때 | `#서버·백엔드·세션` `#다중 모델 조립·배선` `#아키텍처·합성·벤치마크` |
 | [`reflective-workflow`](./reflective-workflow/) · 런타임 규칙 컴파일 주문 워크플로우 | 운영 중인 주문·결재 파이프라인에 감사·검수 단계를 서버 재시작 없이 정책 명령으로 실시간 삽입·제거할 때 | `#상태기계·업무 워크플로우` `#서버·백엔드·세션` `#논리·제약 해결·언어 구현` |
 | [`market-simulation`](./market-simulation/) · 다중 투자자 거래소 시뮬레이션 | 시계·거래소·여러 투자자 Model 그래프를 조립해 시드 기반 결정적 체결 시뮬레이션과 원자적 정산을 돌릴 때 | `#게임·시뮬레이션` `#트랜잭션·롤백·실행 취소` `#다중 모델 조립·배선` `#시간·주기·기한` |
 | [`ecs`](./ecs/) · ECS 물리·군집 시뮬레이션 실험실 | 게임·물리처럼 수많은 개체의 컴포넌트 열 배열을 매 프레임 고속 갱신하며 배열 전략과 체크포인트를 비교할 때 | `#게임·시뮬레이션` `#대규모 배열·고속 계산` `#아키텍처·합성·벤치마크` |
 | [`ecs-verification`](./ecs-verification/) · 대전략 게임 규모 ECS 검증 부하 | 프로빈스·국가·사단·장비 재고가 생기고 사라지는 대전략 게임 형태의 모델을 Behavon 위에 올려 기준 구현과 매 Tick 대조하고 규모별로 잴 때 | `#게임·시뮬레이션` `#대규모 배열·고속 계산` `#디버깅·검증·린트` |
-| [`subject-oriented-editor`](./subject-oriented-editor/) · 주체 지향(SOP) 문서 편집기 합성 | 편집·버전 관리·읽기 권한처럼 독립 개발된 세 Subject Model을 코드 수정 없이 외부 위빙 규칙으로 합성할 때 | `#아키텍처·합성·벤치마크` `#다중 모델 조립·배선` |
-| [`role-oriented-bank`](./role-oriented-bank/) · 역할 지향(ROP) 동적 계좌 컨텍스트 | 핵심 계좌 Model은 건드리지 않고 VIP·한도·동결 같은 역할(Role)을 실행 중 컨텍스트에서 동적으로 붙였다 뗄 때 | `#아키텍처·합성·벤치마크` `#트랜잭션·롤백·실행 취소` |
-| [`mv-patterns`](./mv-patterns/) · MVP · MVVM · MVA 뷰 아키텍처 대조 | 똑같은 도메인 Model 하나에 MVP·MVVM·MVA 세 가지 UI 연결 패턴을 동시에 붙여 구조적 차이를 비교할 때 | `#아키텍처·합성·벤치마크` `#React 화면 연결` `#다중 모델 조립·배선` |
+| [`subject-oriented-editor`](./subject-oriented-editor/) · 주체 지향(SOP) 문서 편집기 합성 | 편집·버전·잠금을 직접 결합하지 않고, 독립 Subject를 합성하는 DocumentPort에서 저장 시 버전 기록과 잠금 차단 정책을 정할 때 | `#아키텍처·합성·벤치마크` `#다중 모델 조립·배선` |
+| [`role-oriented-bank`](./role-oriented-bank/) · 역할 지향(ROP) 동적 계좌 컨텍스트 | 계좌와 잔액을 유지하면서 Context에서 저축 역할을 붙였다 떼고 이체 역할의 수명을 작업 단위로 제한할 때 | `#아키텍처·합성·벤치마크` `#트랜잭션·롤백·실행 취소` |
+| [`mv-patterns`](./mv-patterns/) · MVP · MVVM · MVA 뷰 아키텍처 대조 | 온도·모드의 도메인 동작을 고정하고 같은 Thermostat 인스턴스에 MVP·MVVM·MVA를 붙여 화면 연결 차이를 비교할 때 | `#아키텍처·합성·벤치마크` `#React 화면 연결` `#다중 모델 조립·배선` |
 | [`benchmark`](./benchmark/) · Behavon · Zustand · RTK 실행 경계 벤치마크 | 단순 원시값 갱신부터 부분 배열 집계·트랜잭션·분리 렌더까지 Zustand·Redux Toolkit과 정량 성능을 비교할 때 | `#대규모 배열·고속 계산` `#아키텍처·합성·벤치마크` `#디버깅·검증·린트` |
 | [`boolean-simplifier`](./boolean-simplifier/) · 부울 논리식 자동 간소화기 | 논리 대수 법칙을 항 재작성 규칙(rl)으로 적어 복합 논리식을 단계별로 줄이고 적용 법칙을 추적할 때 | `#논리·제약 해결·언어 구현` |
 | [`peano-arithmetic`](./peano-arithmetic/) · 페아노 구조적 자연수 산술 | 숫자 기본형 없이 zero와 s(N) 항 구조와 재작성 규칙 네 줄만으로 덧셈·곱셈 계산기를 정의해 볼 때 | `#논리·제약 해결·언어 구현` |
@@ -310,15 +325,15 @@ npm test          # 타입 검사 · README 코드 추출 · lint · 카탈로�
 | [`linear-logic-kitchen`](./linear-logic-kitchen/) · 선형논리 자원 소비 레시피 추론 | 한 번 쓰면 사라지는 재료(선형 자원)와 계속 남는 도구를 구분해 가능한 조합 경로를 규칙으로 탐색할 때 | `#논리·제약 해결·언어 구현` `#상태기계·업무 워크플로우` |
 | [`reflective-order`](./reflective-order/) · 정책 머신 기반 실시간 주문 규칙 변경 | 정책 머신이 실행 중인 주문 머신의 환불·배송 가능 규칙을 운영 중 실시간으로 켜고 끄게 만들 때 | `#상태기계·업무 워크플로우` `#논리·제약 해결·언어 구현` |
 | [`constraint-story-designer`](./constraint-story-designer/) · 유한 도메인 제약 전파 이야기 설계기 | 인물·장소·결말 후보들 사이의 양립 불가 조건을 아크 일관성(Arc Consistency)으로 자동 가지치기하고 장르 규칙을 바꿀 때 | `#논리·제약 해결·언어 구현` |
-| [`rule-compiler`](./rule-compiler/) · 메타 규칙 검증기·역규칙 컴파일러 | 규칙 자체를 데이터 항으로 다루어 자유 변수 안전성을 검사하고 역방향 규칙을 컴파일해 대상 머신에 설치할 때 | `#논리·제약 해결·언어 구현` |
-| [`reflective-interpreter`](./reflective-interpreter/) · 메타 순환 인터프리터와 Reflective Tower | 순수 재작성 규칙만으로 재작성 엔진 자기 자신을 해석하는 메타 순환 인터프리터와 다층 반사 탑을 구현할 때 | `#논리·제약 해결·언어 구현` |
-| [`strategy-language`](./strategy-language/) · 재작성 실행 전략 DSL과 최적화기 | 규칙 적용 순서·대안 분기(choice)·반복 한도(limit)를 제어하는 전략 언어를 정의하고 실행 전 대수적으로 최적화할 때 | `#논리·제약 해결·언어 구현` |
+| [`rule-compiler`](./rule-compiler/) · 메타 규칙 검증기·역규칙 컴파일러 | 규칙을 뒤집을 때 잃어버린 입력을 복원할 수 있는지 검사하고, 미결정 변수가 없는 역규칙만 대상 머신에 설치할 때 | `#논리·제약 해결·언어 구현` |
+| [`reflective-interpreter`](./reflective-interpreter/) · 메타 순환 인터프리터와 Reflective Tower | 규칙과 항을 데이터로 해석해 반복 변수의 구조 비교, 하위 항 적용 경로와 연료 한도를 관찰할 때 | `#논리·제약 해결·언어 구현` |
+| [`strategy-language`](./strategy-language/) · 재작성 실행 전략 DSL과 최적화기 | 도메인 규칙과 실행 정책을 분리하고 전략 최적화가 적용 순서·결과·예산 소진 여부를 보존하는지 비교할 때 | `#논리·제약 해결·언어 구현` |
 | [`lolli-interpreter`](./lolli-interpreter/) · 선형논리(Lolli) 목표 지향 증명 탐색기 | 선형 함의(-o)·곱(tensor)·선택(with)을 갖춘 Lolli 선형논리 언어를 순수 rl 규칙으로 증명 탐색하고 레시피를 확장할 때 | `#논리·제약 해결·언어 구현` |
 | [`lolli-verification`](./lolli-verification/) · 선형논리 해석기 대조 검증(Differential Testing) | 규칙으로 짠 언어 해석기가 정확한지 독립 TypeScript 오라클과 1,020개 질의 및 시드 기반 속성 검사로 교차 검증할 때 | `#논리·제약 해결·언어 구현` `#디버깅·검증·린트` |
 
 <!-- catalog-index:end -->
 
-- 탐색 앱: [demo](./demo/) — 위 61개 전체 사례를 한 React 앱에서 길잡이 홈·다중 키워드 칩·API 검색으로 실행합니다.
+- 탐색 앱: [demo](./demo/) — 위 62개 전체 사례를 한 React 앱에서 길잡이 홈·다중 키워드 칩·API 검색으로 실행합니다.
 
 ## 공통 규칙
 

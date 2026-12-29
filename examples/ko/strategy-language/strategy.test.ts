@@ -153,6 +153,10 @@ describe("Rewriting Strategy DSL", () => {
     expect(opt).toEqual(raw);
     expect(runStrategy(abRules, "a", raw)).toEqual({ status: "exhausted", term: "a", appliedCount: 0 });
     expect(runStrategy(abRules, "a", opt)).toEqual(runStrategy(abRules, "a", raw));
+    // Removing skip also removes the seq entry, so apply fits in the budget.
+    expect(runStrategy(abRules, "a", sLimit(1, sApply("ab")))).toEqual({
+      status: "success", term: "b", appliedCount: 1,
+    });
   });
 
   it("optimizes outside limits and leaves nested limit bodies as written", () => {

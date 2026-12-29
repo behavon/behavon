@@ -1,3 +1,4 @@
+import { EXAMPLE_PURPOSE_LABELS } from "../../example-purpose";
 import { EXAMPLE_TAG_BY_ID, type ExampleTagId } from "../../catalog";
 import type { DemoCase } from "./cases";
 
@@ -49,6 +50,7 @@ export function DemoGuideView({
         <code style={{ background: "#eaeef2", padding: "1px 6px", borderRadius: 4 }}>{demoCase.id}</code>
         <strong style={{ fontSize: "1.05rem" }}>{demoCase.label}</strong>
       </div>
+      <div data-guide-purpose>{EXAMPLE_PURPOSE_LABELS[demoCase.purpose].en}</div>
       <p style={{ margin: "6px 0" }}>{guide.summary}</p>
       <div data-guide-meta style={{ fontSize: "0.9rem", margin: "8px 0", display: "grid", gap: 4 }}>
         <div data-guide-when>

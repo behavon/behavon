@@ -24,6 +24,7 @@ import {
 } from "./inspection-pending.js";
 
 export interface AnomalyAnalysisSource extends InspectionAnalysisSource {
+  readonly valuesTransformed?: boolean;
   readonly relations: readonly ModelRelation[];
   readonly traceForward: (operationId: OperationId) => CausalityGraph;
 }
@@ -420,7 +421,7 @@ export function analyzeAnomaliesInternal(
           drafts.push({ rule, draft });
         }
       }
-      if (enabled("unstable-reference-churn")) {
+      if (enabled("unstable-reference-churn") && source.valuesTransformed === false) {
         const rule: RuleDescriptor = {
           ruleId: "unstable-reference-churn",
           unit: "count",
@@ -868,7 +869,7 @@ function containsUnprovableValue(
   }
   const record = value as Record<string, unknown>;
   const tag = record.__behavonInspect__;
-  if (tag === "Getter") return true;
+  if (tag === "Getter" || tag === "Unreadable" || tag === "Symbol") return true;
   if (tag === "Function") {
     const id = objectIds?.[path];
     const previousId = objectIds?.[`previousOutput${path.slice("output".length)}`];

@@ -22,7 +22,7 @@ Compare Behavon, Zustand and Redux Toolkit across 21 core and 39 extended produc
 <!-- demo-guide:start (generated from demo/cases.tsx; npm run docs:demo-guide) -->
 Open 'Behavon vs Zustand vs RTK boundary benchmark' in the demo app (`npm run demo:en`) and try the following.
 
-1. Pick a load and repetition count, then choose Run all 21.
+1. Pick a load and repetition count, then choose Run all 21. Each measurement shows its checksum and PASS or FAIL: PASS requires the expected checksum and zero errors. A fast FAIL is not a successful result.
 2. Compare final publication in scenario 1 and the one, zero and two observers in scenario 2.
 3. Inspect setup and listener checks in 3 and 4. Compare implementations within each aggregate in 5.
 4. Check raw exposure separately from settlement in 6A, then inspect unrelated renders in 7.

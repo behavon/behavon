@@ -2,11 +2,15 @@
 
 하나의 도메인 Model(`Thermostat`)을 한 줄도 고치지 않고, MVP·MVVM·MVA 세 가지 연결 방식을 동시에 붙여 비교합니다.
 
+## 문제와 설계 선택
+
+화면 연결 방식을 비교하면서 도메인 동작까지 바꾸면 차이의 원인을 구분하기 어렵습니다. 같은 Thermostat 인스턴스에 MVP·MVVM·MVA를 붙여 연결 구조만 비교합니다. 하나의 Thermostat을 재사용하므로 세 패널은 같은 온도와 모드를 보여 줍니다. MVP는 명령형 Passive View, MVVM은 Snapshot을 노출하는 ViewModel, MVA는 양방향 Adapter로 연결합니다. 19→20→21°C 조작으로 공유 상태와 연결 차이를 관찰합니다.
+
 ## 학습 가이드
 
 <!-- catalog-meta:start (generated from catalog.ts; npm run docs:demo-guide) -->
 - **ID**: `mv-patterns` · **분류**: Showcase · 테마별 응용 · **주제**: 설계와 성능 비교
-- **언제 보는가**: 똑같은 도메인 Model 하나에 MVP·MVVM·MVA 세 가지 UI 연결 패턴을 동시에 붙여 구조적 차이를 비교할 때
+- **언제 보는가**: 온도·모드의 도메인 동작을 고정하고 같은 Thermostat 인스턴스에 MVP·MVVM·MVA를 붙여 화면 연결 차이를 비교할 때
 - **테마 키워드**: `#아키텍처·합성·벤치마크` `#React 화면 연결` `#다중 모델 조립·배선`
 <!-- catalog-meta:end -->
 

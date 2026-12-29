@@ -75,7 +75,8 @@ function useResource(type: ResourceType, input: Input): readonly [snapshot: Reso
 
 ## 동작
 
-- 명령은 작업이 끝나기를 기다리지 않고 요청 객체를 반환합니다. `open` 등이 동기로 실패해도 throw하지 않고, 상태와 요청 결과로 알립니다.
+- 명령은 작업이 끝나기를 기다리지 않고 요청 객체를 반환합니다. `open`·`close` 어댑터의 실패는 동기 실패를 포함해 상태와 요청 결과로 알립니다.
+- 이벤트 리스너의 예외는 어댑터 실패와 별개이며 이미 확정된 요청 결과를 바꾸지 않습니다. 동기로 실행된 리스너의 예외는 `undefined`·`null`을 포함한 원래 값 그대로 호출자에게 전달됩니다. 비동기 `open`·`close`가 끝날 때 발생한 리스너 예외는 런타임의 미처리 오류 보고 경로로 전달됩니다. `terminated` 콜백도 `lost` 리스너의 예외를 그 호출자에게 전달합니다. 종료 이벤트 리스너가 예외를 던져도 대기 명령의 진행과 `closeFailed` 정리를 수행합니다.
 - 상태가 바뀌면 Model이 다시 평가됩니다.
 - 정상 `close()`는 진행 중인 action이 끝난 뒤 닫습니다. `abort`나 종료로 무효가 된 action의 Promise는 끝날 때 `ResourceActionSupersededError`로 reject되므로, action은 `signal`이 켜지면 끝내야 합니다. action을 기다리는 동안 자원이 끊기면 `lost`로 닫히고 기다리던 닫기 요청은 `alreadyClosed`로 끝납니다.
 - 진행 중인 작업이 있을 때 부른 명령은 그 뒤에 순서대로 실행됩니다. 바로 앞에 대기 중인 명령과 같은 명령은 그 명령에 합쳐집니다. `abort`는 대기 중인 명령을 모두 `superseded`로 끝냅니다.

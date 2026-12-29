@@ -6,6 +6,8 @@
 
 ## 설치
 
+원격 `ping`·`control`은 목록의 기록 revision을 갱신하고 응답 `session`에도 최신 상태를 반환합니다. 최신 호스트는 ping으로 발견한 기록 revision 변경을 전체 세션 목록 재전송 없이 전파합니다. 구버전 호스트에서는 제어 재시도 전에 기록 상태 또는 ping을 조회하고, 구버전 소비자는 목록 revision 복구를 위해 업그레이드가 필요할 수 있습니다.
+
 ```bash
 npm install -D behavon-devtools-mcp
 ```
@@ -114,8 +116,8 @@ npx behavon-devtools-mcp --stdio --token my-dev-token
 | `--peer-pair-uri <uri>` | URI의 리스너와 페어링하고, 발급된 키를 저장한 뒤 접속합니다(`host`는 역방향 접속, `consumer`는 접속) |
 | `--peer-forget` | 주어진 `--peer-listen` 또는 `--peer-connect` 주소의 저장된 키를 지우고 종료합니다 |
 | `--peer-label <name>` | 원격 세션 출처 표시용 선택 별칭 |
-| `--block-after-delayed <n>` | IP를 차단 목록에 올리기까지 연달아 허용하는 지연 차단 대상 실패(틀린 토큰, 다른 버전, 시간 초과) 횟수(기본 3) |
-| `--block-after-permanent <n>` | IP를 차단 목록에 올리는 영구 차단 대상 실패(Behavon 형식이 아닌 데이터) 횟수(기본 1) |
+| `--block-after-delayed <n>` | IP를 차단 목록에 올리기까지 연달아 허용하는 지연 차단 대상 실패(틀린 토큰, 다른 버전, 시간 초과) 횟수(기본 3); 1~1,000,000의 정수 |
+| `--block-after-permanent <n>` | IP를 차단 목록에 올리는 영구 차단 대상 실패(Behavon 형식이 아닌 데이터) 횟수(기본 1); 1~1,000,000의 정수 |
 | `--verbose` | `--session`으로 불러온 오프라인 세션 로그를 stderr에 씀 |
 
 표에 없는 인자와 값이 빠진 옵션은 stderr에 그 인자를 적고 종료 코드 1로 끝납니다. `--`로 시작하는 값은 `--opt=value` 꼴로 넘깁니다(토큰은 `BEHAVON_DEVTOOLS_TOKEN`으로도 넘길 수 있습니다).

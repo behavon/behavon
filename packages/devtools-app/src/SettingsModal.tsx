@@ -847,6 +847,7 @@ export function SettingsModal({
                   type="number"
                   min={1}
                   aria-label="Block After Delayed Failures"
+                  max={1_000_000}
                   value={draft.blockAfterDelayedFailures}
                   onChange={(e) => setDraft((prev) => ({ ...prev, blockAfterDelayedFailures: Number(e.target.value) }))}
                 />
@@ -857,6 +858,7 @@ export function SettingsModal({
                   type="number"
                   min={1}
                   aria-label="Block After Permanent Failures"
+                  max={1_000_000}
                   value={draft.blockAfterPermanentFailures}
                   onChange={(e) => setDraft((prev) => ({ ...prev, blockAfterPermanentFailures: Number(e.target.value) }))}
                 />

@@ -51,6 +51,11 @@ describe("DocumentEditorPanel", () => {
     expect(screen.text("[data-content]")).toBe("Hello!");
     expect(screen.text("[data-blocked]")).toContain("edit");
 
+    await screen.click("Unlock");
+    await screen.click("Restore v1");
+    expect(screen.text("[data-content]")).toBe("Hello");
+    expect(screen.text("[data-version]")).toBe("v3");
+
     await screen.unmount();
   });
 });

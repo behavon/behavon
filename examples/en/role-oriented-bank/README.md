@@ -4,11 +4,15 @@ A bank account example that builds the dynamic role binding and unbinding, multi
 
 The code is shared with the Korean example: [bank.ts](./bank.ts) re-exports `account.ts`, `roles.ts`, `transaction-context.ts` and `bank-context.ts` from `../../ko/role-oriented-bank/`.
 
+## Problem and design choice
+
+Accounts and balances must survive unbinding a savings role. Separate Account and Role lifetimes: BankContext manages savings roles and a temporary TransactionContext manages transfer roles. The Context creates and disposes Roles while Accounts retain their balances. Observe 1000?1100 with 10% interest, then 800/800 after transferring 300; unbinding savings removes only the role. Transfer roles live for the operation, and a limit breach rolls back atomically.
+
 ## Learning guide
 
 <!-- catalog-meta:start (generated from catalog.ts; npm run docs:demo-guide) -->
 - **ID**: `role-oriented-bank` · **Tier**: Showcase · Domain theme · **Topic**: Editors and role composition
-- **When to read**: When dynamically binding and unbinding Roles (VIP, limits, freeze) to core Account Models per Context
+- **When to read**: When Accounts and balances must survive savings-role unbinding while transfer roles live only for one operation
 - **Keywords**: `#Architecture & benchmarks` `#Transactions & Undo/Redo`
 <!-- catalog-meta:end -->
 
@@ -42,7 +46,7 @@ Open 'Role-Oriented (ROP) dynamic bank context' in the demo app (`npm run demo:e
 
 1. Click 'Bind savings (10%)' then 'Apply interest' to raise account A-1 from 1000 to 1100.
 2. Click 'Run role transfer' to move 300 from A-1 to B-1 so both accounts settle at 800.
-3. Lower Limit to 100 and click 'Run role transfer' to see atomic rollback on limit breach, then click 'Unbind savings' while preserving balance.
+3. Lower Limit to 100 and click 'Run role transfer': transfer-failed is shown, balances stay 800/800 and committed history stays at one entry. Click 'Unbind savings': the savings marker disappears while A-1 stays 800 and B-1 stays 800.
 <!-- demo-guide:end -->
 
 ## Files

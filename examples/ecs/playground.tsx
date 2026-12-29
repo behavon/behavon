@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { flockSystems, scenes, type FlockSystem, type Input, type Scene } from "./scenes";
 import { createWorld, strategies, type Frame, type Strategy } from "./world";
 import "./playground.css";
+import { compareCheckpoint } from "./compare";
+import { tasks, observeTask } from "./tasks";
 
 const copy = {
   en: {
@@ -84,9 +86,12 @@ interface Checkpoint {
   stateMode: StateMode;
   center: number;
   radius: number;
+  taskStart: Frame;
 }
 
-function Field({ frame, config, center, radius, labels, elapsed }: {
+function Field({ frame, config, center, radius, labels, elapsed, taskStart, language }: {
+  taskStart: Frame | undefined;
+  language: "ko" | "en";
   frame: Frame | undefined;
   config: Configuration;
   center: number;
@@ -105,7 +110,9 @@ function Field({ frame, config, center, radius, labels, elapsed }: {
   const showsApproach = scene === "traffic" || scene === "crowd";
   let active = 0;
   let approaching = 0;
-  const entities = rows.map((row) => {
+  const task = frame && taskStart ? observeTask(scene, taskStart, frame) : undefined;
+  const entities = rows.map((row, index) => {
+    task?.row(row, index);
     if (row.active) {
       active++;
       if (showsApproach && row.x < 0) approaching++;
@@ -120,6 +127,8 @@ function Field({ frame, config, center, radius, labels, elapsed }: {
   });
   return (
     <>
+      {task && <p data-ecs-task role="status">{tasks[scene][language]} {task.result().ticks} {labels.tick} · {task.result().passed ? (language === "ko" ? "달성" : "Achieved") : (language === "ko" ? "진행 중" : "In progress")}</p>}
+      {task && scene === "factory" && <p>{language === "ko" ? "처리량/틱 · 대기 · 유휴 · 미처리" : "Throughput/tick · waiting · idle · unprocessed"}: {task.result().throughput.toFixed(2)} · {task.result().waiting} · {task.result().idle} · {task.result().unprocessed}</p>}
       <div className="ecs-field" data-scene={scene} aria-hidden="true">
         {scene === "state" && (
           <span className="ecs-region" style={{
@@ -157,6 +166,10 @@ export function EcsPlayground({ language }: { language: "en" | "ko" }) {
   const labels = copy[language];
   const [config, setConfig] = useState<Configuration>({ scene: "state", load: 16, strategy: "plain" });
   const [frame, setFrame] = useState<Frame>();
+  const [taskStart, setTaskStart] = useState<Frame>();
+  const [comparing, setComparing] = useState(false);
+  const [comparison, setComparison] = useState<Awaited<ReturnType<typeof compareCheckpoint>>>();
+  const comparisonToken = useRef(0);
   const [checkpoint, setCheckpoint] = useState<Checkpoint>();
   const [playing, setPlaying] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -176,6 +189,10 @@ export function EcsPlayground({ language }: { language: "en" | "ko" }) {
     run.current = { world, busy: false };
     setConfig(next);
     setFrame(world.read());
+    setTaskStart(initial ?? world.read());
+    comparisonToken.current++;
+    setComparing(false);
+    setComparison(undefined);
     setPlaying(false);
     setBusy(false);
     setFailed(false);
@@ -189,6 +206,7 @@ export function EcsPlayground({ language }: { language: "en" | "ko" }) {
     return () => {
       run.current?.world.dispose();
       run.current = null;
+      comparisonToken.current++;
     };
   }, [replace]);
 
@@ -230,11 +248,32 @@ export function EcsPlayground({ language }: { language: "en" | "ko" }) {
   function restore() {
     if (!checkpoint) return;
     replace({ ...checkpoint.config, strategy: config.strategy }, checkpoint.frame);
+    setTaskStart(checkpoint.taskStart);
     setRules(checkpoint.rules);
     setOrder(checkpoint.order);
     setStateMode(checkpoint.stateMode);
     setCenter(checkpoint.center);
     setRadius(checkpoint.radius);
+  }
+
+  async function compare() {
+    if (!checkpoint || comparing) return;
+    const token = ++comparisonToken.current;
+    setPlaying(false);
+    setComparing(true);
+    setComparison(undefined);
+    setFailed(false);
+    const input: Input = checkpoint.config.scene === "state"
+      ? {stateMode: checkpoint.stateMode}
+      : checkpoint.config.scene === "boids" ? {...checkpoint.rules, systemOrder: checkpoint.order} : {};
+    try {
+      const result = await compareCheckpoint(checkpoint.config.scene, checkpoint.config.load, checkpoint.frame, [input,input,input,input,input]);
+      if (comparisonToken.current === token) setComparison(result);
+    } catch {
+      if (comparisonToken.current === token) setFailed(true);
+    } finally {
+      if (comparisonToken.current === token) setComparing(false);
+    }
   }
 
   function moveEarlier(index: number) {
@@ -249,6 +288,7 @@ export function EcsPlayground({ language }: { language: "en" | "ko" }) {
         <h2>{labels.title}</h2>
         <p>{labels.scenes[config.scene][1]}</p>
       </header>
+      <fieldset disabled={comparing}>
       <div className="ecs-settings">
         <label>{labels.scene}
           <select value={config.scene} onChange={(event) => replace({ ...config, scene: event.target.value as Scene })}>
@@ -272,7 +312,7 @@ export function EcsPlayground({ language }: { language: "en" | "ko" }) {
           </select>
         </label>
       </div>
-      <Field frame={frame} config={config} center={center} radius={radius} labels={labels} elapsed={elapsed} />
+      <Field frame={frame} config={config} center={center} radius={radius} labels={labels} elapsed={elapsed} taskStart={taskStart} language={language} />
       {failed && <p role="alert">{labels.error}</p>}
       <div className="ecs-buttons">
         <button type="button" disabled={busy || playing} onClick={() => void tick()}>{labels.step}</button>
@@ -320,10 +360,20 @@ export function EcsPlayground({ language }: { language: "en" | "ko" }) {
         </fieldset>
       )}
       <div className="ecs-buttons">
-        <button type="button" disabled={!frame || busy} onClick={() => frame && setCheckpoint({ config, frame, rules, order, stateMode, center, radius })}>{labels.save}</button>
+        <button type="button" disabled={!frame || busy} onClick={() => frame && setCheckpoint({ config, frame, rules, order, stateMode, center, radius, taskStart: taskStart ?? frame })}>{labels.save}</button>
         <button type="button" disabled={!checkpoint} onClick={restore}>{labels.restore}</button>
+        <button type="button" disabled={!checkpoint || busy || playing} onClick={() => void compare()}>{language === "ko" ? "5틱 네 전략 비교" : "Compare four strategies for 5 ticks"}</button>
         {checkpoint && <span>{labels.saved} {checkpoint.frame.tick}</span>}
       </div>
+      </fieldset>
+      {comparing && <p role="status">{language === "ko" ? "비교 중" : "Comparing"}</p>}
+      {comparison && <div data-ecs-comparison role="status">
+        <p>{comparison.difference
+          ? `${comparison.difference.strategy} · ${labels.tick} ${comparison.difference.tick} · ID ${comparison.difference.id} · ${comparison.difference.field} · ${language === "ko" ? "기대/실제" : "Expected/actual"}: ${String(comparison.difference.expected)} / ${String(comparison.difference.actual)}`
+          : (language === "ko" ? "5틱 상태 일치" : "States match at all 5 ticks")}</p>
+        <p>{language === "ko" ? "완료시간 5틱 평균 · 마지막 틱 행/열 기록" : "Mean completion time over 5 ticks · last tick row/column records"}</p>
+        {comparison.strategies.map(row => <p key={row.strategy}>{row.strategy}: {row.averageMs.toFixed(2)} ms · {row.dirty ? row.dirty.slots.length : (language === "ko" ? "미지원" : "Unsupported")} / {row.dirty?.columns ? Object.entries(row.dirty.columns).map(([name, slots]) => `${name}:${slots.length}`).join(", ") || "0" : "—"}</p>)}
+      </div>}
     </section>
   );
 }

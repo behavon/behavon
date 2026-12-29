@@ -1,5 +1,7 @@
 # Demo app
 
+Each card and case opening shows a primary purpose alongside its difficulty: API learning focuses on calls and results; Integration on connecting APIs; Problem solving on a situation, action, and outcome; Architecture on design choices; Verification & experiments on reference values and comparisons. Start with selection and joins in `basic-selection`, then compare group totals and whole-data versus visible-data denominators in `selection-totals`.
+
 Browse, filter by multi-domain theme keywords, and run all 61 cases in one React app.
 
 ## Running

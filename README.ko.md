@@ -211,7 +211,7 @@ source.tick() // source 재평가 후 pulse(1) -> sink의 last가 1로 갱신
 
 ## 예제 쇼케이스
 
-[`examples/`](./examples/ko/README.md)에는 공개 API만으로 작성되어 타입 검사·린트·실행 테스트를 통과하는 61개 예제(기능별 기초 `Basic` 22 · 간단한 통합 `Integrated` 18 · 테마별 응용 `Showcase` 21)가 한·영으로 준비되어 있습니다(`cd examples && npm run demo:ko`로 브라우저에서 분류·API 검색과 함께 바로 실행).
+[`examples/`](./examples/ko/README.md)에는 공개 API만으로 작성되어 타입 검사·린트·실행 테스트를 통과하는 62개 예제(기능별 기초 `Basic` 22 · 간단한 통합 `Integrated` 19 · 테마별 응용 `Showcase` 21)가 한·영으로 준비되어 있습니다(`cd examples && npm run demo:ko`로 브라우저에서 분류·API 검색과 함께 바로 실행).
 
 - **[api-server](./examples/ko/api-server/)**: React 없이 Node HTTP 요청을 `Signal`로 받아 서비스·저장소 Model 그래프로 처리하고 안전하게 종료합니다.
 - **[bank-transfer](./examples/ko/bank-transfer/) & [library-circulation](./examples/ko/library-circulation/)**: 여러 계좌·대출 Model에 걸친 연쇄 `transaction` 원자적 롤백과 작업 단위 Undo/Redo 이력을 구현합니다.

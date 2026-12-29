@@ -15,6 +15,13 @@ const sources = {
   horizon: ["Realtime Horizon Chart", "https://observablehq.com/@d3/realtime-horizon-chart"],
 } as const;
 
+const lessons = {
+  letters: ["어떤 문자가 유지·제거·추가될까요?", "Which letters stay, leave and enter?", "ABC→BCD: B/C 유지, A 제거, D 추가 (750ms)", "ABC→BCD keeps B/C, removes A and adds D (750ms)"],
+  states: ["연령을 바꾸면 Alaska는 어디로 이동할까요?", "Where does Alaska move after changing age?", "18–24→14–17: Alaska 5위→1위", "18–24→14–17: Alaska rank 5→1"],
+  tree: ["analytics를 펼치면 무엇이 유지될까요?", "What stays when analytics expands?", "analytics 클릭: 35→42→35개, 부모 유지", "Click analytics: 35→42→35 nodes; parent stays"],
+  force: ["인물을 끌었다 놓으면 어떻게 움직일까요?", "What happens after dragging and releasing a character?", "77명·254개 관계: 드래그 해제 후 물리 이동 재개", "77 characters, 254 links: release resumes motion"],
+  horizon: ["밴드 수와 시간이 화면을 어떻게 바꿀까요?", "How do bands and time change the chart?", "밴드 변경, 20행·250ms 갱신 확인", "Change bands; observe 20 rows updating every 250ms"],
+};
 function Example({ kind, ko }: { kind: Case; ko: boolean }) {
   const [model, setModel] = useState<TypedModelRef<OriginalPort>>();
   useEffect(() => {
@@ -34,6 +41,8 @@ export function OriginalGallery({ ko }: { ko: boolean }) {
         aria-pressed={id === kind} onClick={() => choose(id)}>{sources[id][0]}</button>)}
     </nav>
     <p><a href={sources[kind][1]} target="_blank" rel="noreferrer">{ko ? "원본 열기" : "Open original"} ↗</a></p>
+    <p data-question="">{lessons[kind][ko ? 0 : 1]}</p>
+    <p data-expected="">{lessons[kind][ko ? 2 : 3]}</p>
     <Example key={kind} kind={kind} ko={ko} />
   </section>;
 }

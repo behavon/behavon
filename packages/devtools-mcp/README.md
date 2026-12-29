@@ -6,6 +6,8 @@ Model Context Protocol (MCP) server and WebSocket bridge host for debugging live
 
 ## Installation
 
+Remote `ping` and `control` update the listed recording revision and return the latest status in `session`. Updated hosts propagate recording revisions discovered by ping without resending the session inventory. With an older host, query recording status or ping before retrying control; older consumers may require upgrading for list-based revision recovery.
+
 ```bash
 npm install -D behavon-devtools-mcp
 ```
@@ -114,8 +116,8 @@ npx behavon-devtools-mcp --stdio --token my-dev-token
 | `--peer-pair-uri <uri>` | Pair with the listener in the URI, store the issued key, and connect to it (`host` connects back, `consumer` connects) |
 | `--peer-forget` | Delete the stored key for the given `--peer-listen` or `--peer-connect` address and exit |
 | `--peer-label <name>` | Optional peer display label shown on remote sessions |
-| `--block-after-delayed <n>` | Delayed-kind failures (wrong token, other version, timeout) in a row before an IP goes on the block list (default 3) |
-| `--block-after-permanent <n>` | Failures of the permanent kind (data not in Behavon's format) before an IP goes on the block list (default 1) |
+| `--block-after-delayed <n>` | Delayed-kind failures (wrong token, other version, timeout) in a row before an IP goes on the block list (default 3); integer from 1 to 1,000,000 |
+| `--block-after-permanent <n>` | Failures of the permanent kind (data not in Behavon's format) before an IP goes on the block list (default 1); integer from 1 to 1,000,000 |
 | `--verbose` | Log loaded `--session` offline files to stderr |
 
 Arguments not in this table, and options missing their value, print the argument to stderr and exit with code 1. Pass a value that starts with `--` in the `--opt=value` form (a token can also come from `BEHAVON_DEVTOOLS_TOKEN`).

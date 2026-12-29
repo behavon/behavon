@@ -925,7 +925,11 @@ export function createDevToolsSessionManager(
       assertQuerySupported(method, target.capabilities);
       data = await sendLiveRpc(target, method, params);
       if ((method === "ping" || method === "control") && typeof data === "object" && data !== null) {
+        const previousStatus = target.status;
         target.status = data as InspectionBridgeSessionStatus;
+        if (method === "ping" && previousStatus?.recording?.revision !== target.status.recording?.revision) {
+          peerController?.notifyLocalSessionStatusChanged(target.sessionId, target.status);
+        }
       }
     } else {
       data = executeInspectionQuery(target.collector, method, params, {
@@ -936,7 +940,9 @@ export function createDevToolsSessionManager(
       });
     }
     // Sent before the answer, so a remote consumer lists the new revision when its control returns.
-    if (method === "control") notifyPeerLocalSessions();
+    if (method === "control" && typeof data === "object" && data !== null) {
+      peerController?.notifyLocalSessionStatusChanged(target.sessionId, data as InspectionBridgeSessionStatus);
+    }
     return data;
   };
 
@@ -1273,7 +1279,9 @@ export function createDevToolsSessionManager(
           params,
         );
         return Object.freeze({
-          session: toRemoteSessionInfo(resolved.remote),
+          session: toRemoteSessionInfo((method === "ping" || method === "control") && typeof data === "object" && data !== null
+            ? { ...resolved.remote, descriptor: { ...resolved.remote.descriptor, status: data as InspectionBridgeSessionStatus } }
+            : resolved.remote),
           data,
         });
       }

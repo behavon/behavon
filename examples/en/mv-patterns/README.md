@@ -2,11 +2,15 @@
 
 Attaches MVP, MVVM, and MVA simultaneously to the exact same untouched domain Model (`Thermostat`) and compares them side by side.
 
+## Problem and design choice
+
+Changing domain behavior while comparing UI wiring obscures the cause of differences. Attach MVP, MVVM, and MVA to one Thermostat instance to compare their wiring. Reusing one Thermostat keeps temperature and mode shared across all panels. MVP drives an imperative Passive View, MVVM exposes a ViewModel Snapshot, and MVA mediates a two-way Adapter. The 19?20?21?C sequence exposes shared state through different wiring.
+
 ## Learning guide
 
 <!-- catalog-meta:start (generated from catalog.ts; npm run docs:demo-guide) -->
 - **ID**: `mv-patterns` · **Tier**: Showcase · Domain theme · **Topic**: Architecture and performance comparison
-- **When to read**: When comparing MVP, MVVM, and MVA side by side attached simultaneously to the exact same domain Model
+- **When to read**: When holding temperature and mode behavior fixed on one Thermostat to compare MVP, MVVM, and MVA UI wiring
 - **Keywords**: `#Architecture & benchmarks` `#React & UI binding` `#Model assembly & wiring`
 <!-- catalog-meta:end -->
 

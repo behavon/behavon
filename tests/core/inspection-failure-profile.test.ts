@@ -251,11 +251,10 @@ describe("failure context cache (BUG-137)", () => {
   }
 
   function withClock<T>(fn: (advance: (ms: number) => void) => Promise<T>): Promise<T> {
-    const realNow = performance.now.bind(performance);
-    let offset = 0;
-    const spy = vi.spyOn(performance, "now").mockImplementation(() => realNow() + offset);
+    let now = 100;
+    const spy = vi.spyOn(performance, "now").mockImplementation(() => now);
     return fn((ms) => {
-      offset += ms;
+      now += ms;
     }).finally(() => spy.mockRestore());
   }
 
@@ -267,14 +266,18 @@ describe("failure context cache (BUG-137)", () => {
         );
         try {
           const first = collector.getFailureContext({ modelId });
+          expect(first.generatedAt).toBe(100);
           expect(first.contexts[0]?.model?.inspection?.output).toBe(1);
+          expect(collector.getFailureContext({ modelId })).toBe(first);
+          advance(99);
           expect(collector.getFailureContext({ modelId })).toBe(first);
 
           collector.pause();
           holder.set(42);
           await settle();
-          advance(250);
+          advance(1);
           const next = collector.getFailureContext({ modelId });
+          expect(next.generatedAt).toBe(200);
           expect(next).not.toBe(first);
           expect(next.contexts[0]?.model?.inspection?.output).toBe(42);
 

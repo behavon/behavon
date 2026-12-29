@@ -1272,6 +1272,7 @@ export function ModelInspectorPanel({
     const modelEvals = evaluations.filter((e) => e.modelId === detail.model!.id);
     return (
       <LiveModelView
+        key={historySessionId}
         historySessionId={historySessionId}
         onValueHistory={onValueHistory}
         model={detail.model}
